@@ -38,8 +38,28 @@ pub fn sha256d(data: &[u8]) -> Hash {
 
 /// Display order used by the legacy client and RPC (uint256::ToString prints
 /// the internal bytes reversed).
+///
+/// (item 55) table-driven: one `String` of exactly 64 bytes, two digit
+/// pushes per input byte. It used to be `h.iter().rev().map(|b|
+/// format!("{:02x}", b)).collect()` — 32 `format!` calls and 32 throw-away
+/// strings per hash. The node formats txids with it throughout (the
+/// snapshot builder writes every wallet row's txid through it), and until
+/// item 55 every money RPC on the snapshot-pair path called it once per
+/// entry of the wallet view's spend map.
+///
+/// The output is BYTE-IDENTICAL to the former implementation — 64
+/// lower-case hex characters, internal byte 31 first — because it is
+/// written into balances.json and into every txid the RPC serves. Pinned by
+/// `hash_to_display_fixed_vector` and
+/// `hash_to_display_equals_the_former_implementation`.
 pub fn hash_to_display(h: &Hash) -> String {
-    h.iter().rev().map(|b| format!("{:02x}", b)).collect()
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(64);
+    for &b in h.iter().rev() {
+        s.push(HEX_LOWER[(b >> 4) as usize] as char);
+        s.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +408,111 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (item 55) The reference the table-driven encoder replaced — kept
+    /// here, verbatim, as the thing the new output is compared against.
+    fn former_hash_to_display(h: &Hash) -> String {
+        h.iter().rev().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    /// (item 55) The display form is a FIXED convention — 64 lower-case hex
+    /// characters, internal byte 31 first — written into balances.json and
+    /// into every txid the RPC serves. The expected strings are spelled
+    /// out, so this vector depends on no other code path.
+    #[test]
+    fn hash_to_display_fixed_vector() {
+        assert_eq!(hash_to_display(&[0u8; 32]), "0".repeat(64));
+        assert_eq!(hash_to_display(&[0xffu8; 32]), "f".repeat(64));
+        // one byte set: internal byte 31 is the FIRST display pair, byte 0
+        // the last — the reversal is the convention
+        let mut h = [0u8; 32];
+        h[31] = 0x2a;
+        assert_eq!(hash_to_display(&h), format!("2a{}", "0".repeat(62)));
+        h[31] = 0;
+        h[0] = 0x1c;
+        assert_eq!(hash_to_display(&h), format!("{}1c", "0".repeat(62)));
+        // both nibble columns of the table, both halves of the hash: bytes
+        // a0..af in internal 0..16 and 00..0f in internal 16..32 print as
+        // 0f..00 then af..a0
+        let mut h = [0u8; 32];
+        for i in 0..16usize {
+            h[i] = 0xa0 + i as u8;
+            h[16 + i] = i as u8;
+        }
+        assert_eq!(
+            hash_to_display(&h),
+            "0f0e0d0c0b0a09080706050403020100afaeadacabaaa9a8a7a6a5a4a3a2a1a0"
+        );
+        // a value that uses every digit class of the table
+        let mut h = [0u8; 32];
+        h[0] = 0x09;
+        h[1] = 0x0f;
+        h[2] = 0x10;
+        h[3] = 0x9f;
+        h[4] = 0xa5;
+        h[5] = 0xf0;
+        h[6] = 0xfe;
+        h[7] = 0x7f;
+        assert_eq!(
+            hash_to_display(&h),
+            format!("{}7ffef0a59f100f09", "0".repeat(48))
+        );
+        for v in [
+            [0u8; 32],
+            [0xffu8; 32],
+            [0x2au8; 32],
+            [0xa5u8; 32],
+            [0x5au8; 32],
+            [0x0fu8; 32],
+            [0xf0u8; 32],
+        ] {
+            let s = hash_to_display(&v);
+            assert_eq!(s.len(), 64, "always 64 characters: {v:?}");
+            assert!(
+                s.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+                "lower-case hex only: {s}"
+            );
+        }
+    }
+
+    /// (item 55) The table-driven encoder produces EXACTLY what the
+    /// implementation it replaced produced: every byte value in every
+    /// position, plus 512 hash-chain values.
+    #[test]
+    fn hash_to_display_equals_the_former_implementation() {
+        let mut cases: Vec<Hash> = Vec::new();
+        for b in 0..=255u8 {
+            for pos in 0..32 {
+                let mut h = [0u8; 32];
+                h[pos] = b;
+                cases.push(h);
+            }
+        }
+        let mut v = sha256d(b"item 55: hash_to_display equivalence");
+        for _ in 0..512 {
+            v = sha256d(&v);
+            cases.push(v);
+        }
+        assert_eq!(cases.len(), 32 * 256 + 512);
+        for h in &cases {
+            assert_eq!(
+                hash_to_display(h),
+                former_hash_to_display(h),
+                "internal bytes {h:?}"
+            );
+        }
+    }
+
+    /// (item 55) The point of the change: ONE allocation of the exact final
+    /// size, where the former code made 33 (32 per-byte strings plus the
+    /// collected one).
+    #[test]
+    fn hash_to_display_allocates_once() {
+        let s = hash_to_display(&[0x37u8; 32]);
+        assert_eq!(s.len(), 64);
+        assert_eq!(s.capacity(), 64, "with_capacity(64), never grown");
+    }
 
     /// Block::serialize must round-trip through Block::read byte-exactly —
     /// the P2P `block` payload tri7d serves to peers is produced by this

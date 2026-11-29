@@ -10197,25 +10197,109 @@ fn seed_short_snapshot(
     }
 }
 
-/// The wallet's own outputs as the LIVE view knows them (the ones it
-/// replayed in its window). A pure function of the live view so the merge
-/// below can be tested without a live node.
-fn live_rows_for(wl: &SharedWalletLive) -> (Vec<UtxoRow>, Vec<(String, u32, u64)>, u64) {
-    let Ok(g) = wl.lock() else { return (Vec::new(), Vec::new(), 0) };
-    let Some(w) = g.as_ref() else { return (Vec::new(), Vec::new(), 0) };
+/// (item 55) "Was this snapshot coin spent after the coverage height?" —
+/// what the merge asks about the live view's spend map.
+///
+/// The merge asks only about the WALLET's own snapshot rows (10 to 187
+/// `listunspent` rows on the fleet when this was measured). The map it asks
+/// about is the CHAIN's spend history since the view's seed base — every
+/// input of every block the view applied — so the answer must be a point
+/// lookup, never a walk. Until this change every money RPC copied that
+/// whole map into a list of display txids (one hex format and one
+/// allocation per entry, under the view mutex). Measured on 2026-11-29
+/// before the change, on the `snapshot-pair` path: 5.5–7.2 s of CPU per
+/// getbalance / getwalletinfo / getinfo / listunspent on DNS3 and the Pi,
+/// and 78.7% of the perf samples taken during one `listunspent` on DNS3
+/// had `hash_to_display` on the stack. DNS2 answered the same calls in
+/// 10 ms at that hour, its balance source being `live-index`.
+trait SpentLookup {
+    /// The height of the block that spent `(display_txid, n)`, if the view
+    /// saw that spend.
+    fn spent_height(&self, display_txid: &str, n: u32) -> Option<u64>;
+}
+
+/// The live view's own spend map: internal-hash keyed, so the row's display
+/// txid is decoded with the exact inverse of `internal_to_display`.
+impl SpentLookup for HashMap<(Hash, u32), u64> {
+    fn spent_height(&self, display_txid: &str, n: u32) -> Option<u64> {
+        let txid = display_txid_to_internal(display_txid)?;
+        self.get(&(txid, n)).copied()
+    }
+}
+
+/// No spend information at all (the view is absent, or its mutex cannot be
+/// taken): every lookup answers "not seen" — the snapshot rows are served
+/// unfiltered, exactly as before.
+struct NoSpends;
+impl SpentLookup for NoSpends {
+    fn spent_height(&self, _display_txid: &str, _n: u32) -> Option<u64> {
+        None
+    }
+}
+
+/// The former representation — a list of `(display txid, n, height)`
+/// triples — kept as the reference the map lookup is checked against in
+/// the tests. With duplicate outpoints the HIGHEST spend height answers,
+/// which is what the old set membership meant ("some spend of this
+/// outpoint sits above the coverage").
+///
+/// TEST-ONLY: a linear scan per lookup. It is compiled for the tests
+/// alone, so nothing in the node can take that cost by accident.
+#[cfg(test)]
+impl SpentLookup for Vec<(String, u32, u64)> {
+    fn spent_height(&self, display_txid: &str, n: u32) -> Option<u64> {
+        self.iter()
+            .filter(|(t, m, _)| t == display_txid && *m == n)
+            .map(|(_, _, h)| *h)
+            .max()
+    }
+}
+
+/// (item 55) The exact inverse of `internal_to_display`: 64 lower-case hex
+/// characters, decoded pairwise into internal bytes 31..0. Anything else —
+/// upper case, another length, a non-hex character — is not a string this
+/// node ever formatted, so it is not a txid the spend map can hold: None
+/// (the row is kept, exactly as the old string-set membership kept it).
+fn display_txid_to_internal(s: &str) -> Option<Hash> {
+    fn nibble(c: u8) -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        }
+    }
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = nibble(b[2 * i])?;
+        let lo = nibble(b[2 * i + 1])?;
+        out[31 - i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+/// The wallet's OWN rows in the live view.
+///
+/// (item 55) Ownership is decided BEFORE an address is encoded: the loop
+/// it replaces base58-encoded an address for every output the chain holds
+/// in the view and discarded the non-wallet ones afterwards. Same
+/// predicate, same iteration order (the map's), so the rows are the same
+/// rows in the same order — pinned by `wallet_live_rows_equal_the_former_loop`.
+fn wallet_live_rows(w: &WalletLive) -> Vec<UtxoRow> {
     let kb = w.key_by_payload();
     let mut rows: Vec<UtxoRow> = Vec::new();
     for ((txid, n), o) in w.live.iter() {
-        let addr = tri7_core::address::script_to_dest(&o.script)
-            .map(|d| tri7_core::address::payload_to_address(&d.payload()))
-            .filter(|a| {
-                tri7_core::address::script_to_dest(&o.script)
-                    .map(|d| kb.contains_key(&d.payload()))
-                    .unwrap_or(false)
-            })
-            .unwrap_or_default();
+        let addr = match tri7_core::address::script_to_dest(&o.script) {
+            Some(d) if kb.contains_key(&d.payload()) => {
+                tri7_core::address::payload_to_address(&d.payload())
+            }
+            _ => continue, // not ours
+        };
         if addr.is_empty() {
-            continue; // not ours
+            continue;
         }
         rows.push(UtxoRow {
             txid: tri7_core::p2p::internal_to_display(txid),
@@ -10244,20 +10328,7 @@ fn live_rows_for(wl: &SharedWalletLive) -> (Vec<UtxoRow>, Vec<(String, u32, u64)
             .into(),
         });
     }
-    // the spends this view saw, in display form, with the height of the
-    // spending block
-    let spends: Vec<(String, u32, u64)> = w
-        .spent
-        .iter()
-        .map(|((txid, n), height)| {
-            (
-                tri7_core::p2p::internal_to_display(txid),
-                *n,
-                *height,
-            )
-        })
-        .collect();
-    (rows, spends, w.base)
+    rows
 }
 
 /// Merge the replay snapshot (genesis..coverage) with the live view's
@@ -10269,7 +10340,7 @@ fn live_rows_for(wl: &SharedWalletLive) -> (Vec<UtxoRow>, Vec<(String, u32, u64)
 fn merge_whole_wallet_utxos(
     snapshot_rows: Vec<UtxoRow>,
     live_rows: Vec<UtxoRow>,
-    spends: Vec<(String, u32, u64)>,
+    spends: &dyn SpentLookup,
     coverage: u64,
     live_base: u64,
     has_snapshot: bool,
@@ -10292,11 +10363,16 @@ fn merge_whole_wallet_utxos(
     //
     // Only spends ABOVE the coverage count: a spend at or below the
     // coverage is already reflected in the snapshot itself.
-    let spent_after: std::collections::HashSet<(String, u32)> = spends
-        .into_iter()
-        .filter(|(_, _, h)| *h > coverage)
-        .map(|(txid, n, _)| (txid, n))
-        .collect();
+    //
+    // (item 55) A POINT LOOKUP per snapshot row replaced the copy of the
+    // whole spend list: the same question — was this outpoint spent above
+    // the coverage? — asked of the map directly, under the same mutex the
+    // rows were read under.
+    let spent_after = |r: &UtxoRow| {
+        spends
+            .spent_height(&r.txid, r.n)
+            .is_some_and(|h| h > coverage)
+    };
 
     // THE GAP.
     //
@@ -10323,7 +10399,7 @@ fn merge_whole_wallet_utxos(
 
     let mut rows: Vec<UtxoRow> = snapshot_rows
         .into_iter()
-        .filter(|r| !spent_after.contains(&(r.txid.clone(), r.n)))
+        .filter(|r| !spent_after(r))
         .collect();
     let mut fresh: Vec<UtxoRow> = live_rows
         .into_iter()
@@ -10609,21 +10685,35 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
         // split), keyed at the pair's coverage, and getwalletinfo labels
         // the tier `balance_partial=true`. The alternative — blocking on
         // the mutex for a whole replay (~70s) — stalls every money RPC.
-        let (live_rows, spends, live_base) = if live_view_rebuilding() {
-            (Vec::new(), Vec::new(), 0)
-        } else {
-            live_rows_for(&self.wl)
+        // (item 55) The merge runs UNDER the view mutex, asking the spend map
+        // by point lookup — a few hundred lookups and a sort, microseconds.
+        // The rows, the lookups and the base are one consistent read.
+        // Keep it that way: the block-apply path takes the same mutex, so
+        // nothing that walks the view (or formats txids per entry) belongs
+        // in this scope. Until item 55 this section copied the whole spend
+        // map here — seconds of CPU per money RPC on two of the fleet's
+        // three nodes.
+        let no_live = |snapshot_rows: Vec<UtxoRow>| {
+            merge_whole_wallet_utxos(snapshot_rows, Vec::new(), &NoSpends, coverage, 0, has_snapshot)
         };
-        merge_whole_wallet_utxos(
-            snapshot_rows,
-            live_rows,
-            spends,
-            coverage,
-            live_base,
-            has_snapshot,
-        )
+        if live_view_rebuilding() {
+            return no_live(snapshot_rows);
+        }
+        let Ok(g) = self.wl.lock() else {
+            return no_live(snapshot_rows);
+        };
+        match g.as_ref() {
+            Some(w) => merge_whole_wallet_utxos(
+                snapshot_rows,
+                wallet_live_rows(w),
+                &w.spent,
+                coverage,
+                w.base,
+                has_snapshot,
+            ),
+            None => no_live(snapshot_rows),
+        }
     }
-
 
     fn history(&self) -> Vec<tri7_core::history::HistoryRec> {
         // history.json is produced by the txhistory bin (one sequential pass
@@ -21064,7 +21154,7 @@ mod tests {
         // already knows it) and one NEW coin (after the coverage)
         let live = vec![row("cc", 150, 999), row("dd", 250, 333)];
 
-        let merged = merge_whole_wallet_utxos(snapshot, live, Vec::new(), 200, 100, true);
+        let merged = merge_whole_wallet_utxos(snapshot, live, &NoSpends, 200, 100, true);
         let total: i64 = merged.iter().map(|r| r.value_sats).sum();
         assert_eq!(
             merged.len(),
@@ -21115,7 +21205,32 @@ mod tests {
         // and the live view has one new coin
         let live = vec![row("dd", 0, 250, 333)];
 
-        let merged = merge_whole_wallet_utxos(snapshot, live, spends, 200, 100, true);
+        let merged = merge_whole_wallet_utxos(snapshot, live.clone(), &spends, 200, 100, true);
+        // (item 55) the same question through the live view's REAL spend map.
+        // That map is keyed by the INTERNAL hash, so the row has to carry
+        // the txid exactly as the node formats it (the former list matched
+        // the bare string "aa" only because its own triples were built from
+        // that same string).
+        let disp_aa = tri7_core::p2p::internal_to_display(&[0xaa; 32]);
+        let mut map: HashMap<(Hash, u32), u64> = HashMap::new();
+        map.insert(([0xaa; 32], 0), 260);
+        let by_map = merge_whole_wallet_utxos(
+            vec![row(&disp_aa, 0, 100, 100), row("bb", 1, 150, 200)],
+            live,
+            &map,
+            200,
+            100,
+            true,
+        );
+        assert!(
+            !by_map.iter().any(|r| r.txid == disp_aa),
+            "(item 55) the map lookup removes the coin spent after the coverage"
+        );
+        assert_eq!(by_map.len(), 2, "the other snapshot coin and the fresh coin stay");
+        // and a string the node never formatted is not a txid the map can
+        // hold: the row is kept, as the old string-set membership kept it
+        let bare = merge_whole_wallet_utxos(vec![row("aa", 0, 100, 100)], Vec::new(), &map, 200, 100, true);
+        assert_eq!(bare.len(), 1, "(item 55) an unformatted txid is never matched");
         let total: i64 = merged.iter().map(|r| r.value_sats).sum();
         assert!(
             !merged.iter().any(|r| r.txid == "aa"),
@@ -21145,8 +21260,16 @@ mod tests {
         }
         let snapshot = vec![row("aa", 100, 100)];
         let spends = vec![("aa".to_string(), 0u32, 150u64)];
-        let merged = merge_whole_wallet_utxos(snapshot, Vec::new(), spends, 200, 100, true);
+        let merged = merge_whole_wallet_utxos(snapshot, Vec::new(), &spends, 200, 100, true);
         assert_eq!(merged.len(), 1, "the snapshot is the authority below coverage");
+        // (item 55) the same through the REAL spend map, with the row's
+        // txid in the node's own display form
+        let disp_aa = tri7_core::p2p::internal_to_display(&[0xaa; 32]);
+        let mut map: HashMap<(Hash, u32), u64> = HashMap::new();
+        map.insert(([0xaa; 32], 0), 150);
+        let by_map =
+            merge_whole_wallet_utxos(vec![row(&disp_aa, 100, 100)], Vec::new(), &map, 200, 100, true);
+        assert_eq!(by_map.len(), 1, "(item 55) the map says the same: nothing removed");
     }
 
     /// THE REBUILD SCHEDULER.
@@ -21252,7 +21375,7 @@ mod tests {
             }
         }
         let live = vec![row("aa", 150, 999)];
-        let merged = merge_whole_wallet_utxos(Vec::new(), live, Vec::new(), 0, 0, false);
+        let merged = merge_whole_wallet_utxos(Vec::new(), live, &NoSpends, 0, 0, false);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].value_sats, 999);
     }
@@ -21282,7 +21405,7 @@ mod tests {
         let snapshot = vec![row("aa", 50, 100)];
         // the live view's window starts at h200 - the hole is h101..h199
         let live = vec![row("zz", 250, 333)];
-        let merged = merge_whole_wallet_utxos(snapshot, live, Vec::new(), 100, 200, true);
+        let merged = merge_whole_wallet_utxos(snapshot, live, &NoSpends, 100, 200, true);
         assert!(
             !merged.iter().any(|r| r.txid == "zz"),
             "with a hole between the two sources the merge is not trustworthy"
@@ -21314,7 +21437,7 @@ mod tests {
         let merged = merge_whole_wallet_utxos(
             vec![row("aa", 50, 100)],
             vec![row("zz", 250, 333)],
-            Vec::new(),
+            &NoSpends,
             200,
             100,
             true,
@@ -21326,7 +21449,7 @@ mod tests {
         let merged = merge_whole_wallet_utxos(
             vec![row("aa", 50, 100)],
             vec![row("zz", 250, 333)],
-            Vec::new(),
+            &NoSpends,
             200,
             200,
             true,
@@ -21338,13 +21461,286 @@ mod tests {
         let merged = merge_whole_wallet_utxos(
             vec![row("aa", 50, 100)],
             vec![row("zz", 250, 333)],
-            Vec::new(),
+            &NoSpends,
             200,
             202,
             true,
         );
         assert_eq!(merged.len(), 1, "a hole above the coverage rejects the merge");
         assert!(!merged.iter().any(|r| r.txid == "zz"));
+    }
+
+    // ---- item 55: the money RPCs ASK the spend map, they do not copy it ----
+
+    /// (item 55) The merge as it was before this change, VERBATIM in its
+    /// behaviour: the whole spend list filtered into a set, every snapshot
+    /// row's txid cloned for the membership test. The reference the point
+    /// lookup is checked against.
+    fn former_merge(
+        snapshot_rows: Vec<UtxoRow>,
+        live_rows: Vec<UtxoRow>,
+        spends: Vec<(String, u32, u64)>,
+        coverage: u64,
+        live_base: u64,
+        has_snapshot: bool,
+    ) -> Vec<UtxoRow> {
+        if !has_snapshot {
+            let mut rows = live_rows;
+            rows.sort_by(|a, b| b.height.cmp(&a.height));
+            return rows;
+        }
+        let spent_after: std::collections::HashSet<(String, u32)> = spends
+            .into_iter()
+            .filter(|(_, _, h)| *h > coverage)
+            .map(|(txid, n, _)| (txid, n))
+            .collect();
+        if live_base > coverage + 1 {
+            let mut rows = snapshot_rows;
+            rows.sort_by(|a, b| b.height.cmp(&a.height));
+            return rows;
+        }
+        let mut rows: Vec<UtxoRow> = snapshot_rows
+            .into_iter()
+            .filter(|r| !spent_after.contains(&(r.txid.clone(), r.n)))
+            .collect();
+        let mut fresh: Vec<UtxoRow> = live_rows
+            .into_iter()
+            .filter(|r| r.height > coverage)
+            .collect();
+        fresh.sort_by(|a, b| b.height.cmp(&a.height));
+        rows.append(&mut fresh);
+        rows.sort_by(|a, b| b.height.cmp(&a.height));
+        rows
+    }
+
+    /// (item 55) `live_rows_for` as it was before this change, VERBATIM in
+    /// its behaviour (minus the mutex): one address encoding for EVERY
+    /// output in the view, the whole spend map copied into display txids.
+    fn former_wallet_rows_and_spends(w: &WalletLive) -> (Vec<UtxoRow>, Vec<(String, u32, u64)>) {
+        let kb = w.key_by_payload();
+        let mut rows: Vec<UtxoRow> = Vec::new();
+        for ((txid, n), o) in w.live.iter() {
+            let addr = tri7_core::address::script_to_dest(&o.script)
+                .map(|d| tri7_core::address::payload_to_address(&d.payload()))
+                .filter(|a| {
+                    tri7_core::address::script_to_dest(&o.script)
+                        .map(|d| kb.contains_key(&d.payload()))
+                        .unwrap_or(false)
+                })
+                .unwrap_or_default();
+            if addr.is_empty() {
+                continue; // not ours
+            }
+            rows.push(UtxoRow {
+                txid: tri7_core::p2p::internal_to_display(txid),
+                n: *n,
+                address: addr,
+                script_hex: o.script.iter().map(|b| format!("{:02x}", b)).collect(),
+                value_sats: o.value,
+                height: o.height,
+                tx_time: o.created_epoch as i64,
+                prev_kind: if o.coinstake {
+                    "coinstake"
+                } else if o.coinbase {
+                    "coinbase"
+                } else if o.tx_time == 0 {
+                    "stake"
+                } else {
+                    "regular"
+                }
+                .into(),
+            });
+        }
+        let spends: Vec<(String, u32, u64)> = w
+            .spent
+            .iter()
+            .map(|((txid, n), height)| {
+                (
+                    tri7_core::p2p::internal_to_display(txid),
+                    *n,
+                    *height,
+                )
+            })
+            .collect();
+        (rows, spends)
+    }
+
+    fn item55_row(txid: &str, n: u32, height: u64, sats: i64) -> UtxoRow {
+        UtxoRow {
+            txid: txid.into(),
+            n,
+            address: "Told".into(),
+            script_hex: "51".into(),
+            value_sats: sats,
+            height,
+            tx_time: 1,
+            prev_kind: "regular".into(),
+        }
+    }
+
+    /// (item 55) The decoder is the EXACT inverse of what the node formats:
+    /// every hash round-trips, and nothing the node never formatted is
+    /// accepted as a txid (so such a row is kept, as the old string-set
+    /// membership kept it).
+    #[test]
+    fn display_txid_to_internal_is_the_exact_inverse_of_internal_to_display() {
+        // xorshift: deterministic, no external rng crate needed
+        let mut st = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            st
+        };
+        let mut hashes: Vec<Hash> = vec![[0u8; 32], [0xff; 32], [0x2a; 32], [0x01; 32]];
+        for _ in 0..2_000 {
+            let mut h = [0u8; 32];
+            for b in h.iter_mut() {
+                *b = (next() & 0xff) as u8;
+            }
+            hashes.push(h);
+        }
+        for h in &hashes {
+            let d = tri7_core::p2p::internal_to_display(h);
+            assert_eq!(d.len(), 64);
+            assert!(d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            assert_eq!(display_txid_to_internal(&d).as_ref(), Some(h));
+            // the node's own lenient decoder agrees on the canonical form
+            assert_eq!(tri7_core::p2p::display_to_internal(&d).as_ref(), Ok(h));
+        }
+        let s63 = "0".repeat(63);
+        let s65 = "0".repeat(65);
+        let upper = "A".repeat(64);
+        let odd = format!("{}g", "0".repeat(63));
+        let spaced = format!(" {}", "0".repeat(63));
+        for bad in ["", "00", s63.as_str(), s65.as_str(), upper.as_str(), odd.as_str(), spaced.as_str()] {
+            assert!(display_txid_to_internal(bad).is_none(), "must reject {bad:?}");
+        }
+    }
+
+    /// (item 55) THE QUESTION THE MERGE ASKS: for every snapshot row, the
+    /// point lookup says "spent above the coverage" exactly when the former
+    /// whole-list copy and set membership said it — checked against the
+    /// verbatim former merge for every coverage from 0 to 300, and again at
+    /// 998, 999 and 1000 (around the highest spend), for both spend
+    /// representations (the real map, and the old triple list).
+    #[test]
+    fn the_map_lookup_answers_what_the_former_set_membership_answered() {
+        let coin = |b: u8| [b; 32];
+        let disp = |b: u8| tri7_core::p2p::internal_to_display(&coin(b));
+        // 6 snapshot coins; the map holds 4 spends (the fifth coin is
+        // unspent, the sixth carries a txid the node never formatted)
+        let snapshot = vec![
+            item55_row(&disp(0xa1), 0, 100, 1),
+            item55_row(&disp(0xb2), 0, 110, 2),
+            item55_row(&disp(0xc3), 1, 120, 3),
+            item55_row(&disp(0xd4), 0, 130, 4),
+            item55_row(&disp(0xe5), 0, 140, 5),
+            item55_row("zz-not-a-txid", 0, 150, 6),
+        ];
+        let mut map: HashMap<(Hash, u32), u64> = HashMap::new();
+        map.insert((coin(0xa1), 0), 260);
+        map.insert((coin(0xb2), 0), 150);
+        map.insert((coin(0xc3), 1), 200);
+        map.insert((coin(0xd4), 0), 999);
+        // the same spends in the former representation
+        let triples: Vec<(String, u32, u64)> = vec![
+            (disp(0xa1), 0, 260),
+            (disp(0xb2), 0, 150),
+            (disp(0xc3), 1, 200),
+            (disp(0xd4), 0, 999),
+        ];
+        let live = vec![
+            item55_row(&disp(0xf6), 0, 250, 50),
+            item55_row(&disp(0x17), 0, 90, 60),
+        ];
+        let mut coverages: Vec<u64> = (0..=300).collect();
+        coverages.extend([998, 999, 1000]);
+        for coverage in coverages {
+            let by_map = merge_whole_wallet_utxos(snapshot.clone(), live.clone(), &map, coverage, 100, true);
+            let by_triples =
+                merge_whole_wallet_utxos(snapshot.clone(), live.clone(), &triples, coverage, 100, true);
+            let former = former_merge(snapshot.clone(), live.clone(), triples.clone(), coverage, 100, true);
+            fn shape(v: &[UtxoRow]) -> Vec<(&str, u32, i64, u64)> {
+                v.iter().map(|r| (r.txid.as_str(), r.n, r.value_sats, r.height)).collect()
+            }
+            assert_eq!(shape(&by_map), shape(&former), "coverage {coverage}: map vs former");
+            assert_eq!(shape(&by_triples), shape(&former), "coverage {coverage}: triples vs former");
+        }
+        // and the shape at the coverage this world was built for: h200
+        let by_map = merge_whole_wallet_utxos(snapshot, live, &map, 200, 100, true);
+        let kept: Vec<&str> = by_map.iter().map(|r| r.txid.as_str()).collect();
+        assert_eq!(kept.len(), 5, "6 coins - a1 (spent h260) - d4 (h999) + 1 fresh");
+        assert!(kept.contains(&disp(0xb2).as_str()) && kept.contains(&disp(0xc3).as_str()));
+        assert!(kept.contains(&disp(0xe5).as_str()) && kept.contains(&"zz-not-a-txid"));
+        assert!(kept.contains(&disp(0xf6).as_str()));
+        assert!(!kept.contains(&disp(0xa1).as_str()) && !kept.contains(&disp(0xd4).as_str()));
+        let total: i64 = by_map.iter().map(|r| r.value_sats).sum();
+        assert_eq!(total, 2 + 3 + 5 + 6 + 50, "16 = the coins that are really there");
+        // NoSpends: no spend information keeps EVERY snapshot row
+        let none = merge_whole_wallet_utxos(vec![item55_row(&disp(0xa1), 0, 100, 1)], Vec::new(), &NoSpends, 200, 100, true);
+        assert_eq!(none.len(), 1);
+        let none_fresh = merge_whole_wallet_utxos(vec![], vec![item55_row(&disp(0xf6), 0, 250, 50)], &NoSpends, 200, 0, false);
+        assert_eq!(none_fresh.len(), 1);
+    }
+
+    /// (item 55) The wallet's live rows are the same rows, in the same
+    /// order, as the loop this change replaced — including which outputs
+    /// are the wallet's and the coinstake/coinbase/regular labels.
+    #[test]
+    fn wallet_live_rows_equal_the_former_loop() {
+        let secp = secp256k1::Secp256k1::signing_only();
+        let mine = secp256k1::SecretKey::from_slice(&[3u8; 32]).unwrap();
+        let mine_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine).serialize().to_vec();
+        let mine2 = secp256k1::SecretKey::from_slice(&[5u8; 32]).unwrap();
+        let mine2_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine2).serialize().to_vec();
+        let theirs = secp256k1::SecretKey::from_slice(&[9u8; 32]).unwrap();
+        let theirs_pub = secp256k1::PublicKey::from_secret_key(&secp, &theirs).serialize().to_vec();
+        let outs = vec![
+            (([1u8; 32], 0), out(500, p2pkh_script(&mine_pub))),
+            (([2u8; 32], 1), out(1_000, p2pkh_script(&theirs_pub))),
+            (([3u8; 32], 0), LiveOut {
+                height: 10,
+                block_time: 1_700_000_000,
+                tx_time: 0,
+                tx_offset: 0,
+                value: 7_000,
+                script: p2pkh_script(&mine2_pub),
+                created_epoch: 1_700_000_000,
+                coinstake: true,
+                coinbase: false,
+            }),
+            (([4u8; 32], 0), LiveOut {
+                height: 11,
+                block_time: 1_700_000_100,
+                tx_time: 0,
+                tx_offset: 0,
+                value: 8_000,
+                script: p2pkh_script(&mine_pub),
+                created_epoch: 1_700_000_100,
+                coinstake: false,
+                coinbase: true,
+            }),
+            (([5u8; 32], 2), out(9_000, p2pkh_script(&theirs_pub))),
+        ];
+        let mut wl = wallet_live_with(&[mine_pub.clone(), mine2_pub], outs);
+        wl.spent.insert(([0xaa; 32], 0), 300);
+        wl.spent.insert(([0xbb; 32], 3), 301);
+
+        let rows = wallet_live_rows(&wl);
+        let (former_rows, former_spends) = former_wallet_rows_and_spends(&wl);
+        assert_eq!(rows.len(), 3, "the wallet's three coins; the two foreign outputs are not rows");
+        let shape = |v: &[UtxoRow]| {
+            v.iter()
+                .map(|r| (r.txid.clone(), r.n, r.address.clone(), r.script_hex.clone(), r.value_sats, r.height, r.tx_time, r.prev_kind.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&rows), shape(&former_rows));
+        // the spend triples this function no longer builds, for the record
+        assert_eq!(former_spends.len(), 2);
+        let labels: Vec<(&str, &str)> = rows.iter().map(|r| (r.txid.as_str(), r.prev_kind.as_str())).collect();
+        assert!(labels.iter().any(|(t, k)| *t == tri7_core::p2p::internal_to_display(&[3u8; 32]) && *k == "coinstake"));
+        assert!(labels.iter().any(|(t, k)| *t == tri7_core::p2p::internal_to_display(&[4u8; 32]) && *k == "coinbase"));
     }
 
     /// THE STARTUP SEEDING: a snapshot on disk that covers less than the
