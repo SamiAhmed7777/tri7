@@ -212,6 +212,10 @@ pub struct TxRowView {
     pub address_cell: String,
     /// legacy status enum (the page maps it to a colour)
     pub status: crate::legacy_rows::LegacyStatus,
+    /// legacy kind (the Transactions toolbar filters on it)
+    pub kind: crate::legacy_rows::LegacyKind,
+    /// true when the row is a coinstake (its "type" is the stake reward)
+    pub is_stake: bool,
     /// outgoing (amount in the red family)
     pub negative: bool,
 }
@@ -2562,6 +2566,58 @@ impl AppState {
     /// decomposeTransaction): stake rows show the legacy net nNet
     /// (GetCredit - GetDebit = the reward) via `stake_net`; sends render a
     /// leading "-"; received rows keep the "+" the tri7 design adds.
+    /// The Transactions toolbar's filter predicate — type, status, minimum
+    /// amount and the search box. ONE implementation: the page calls it while
+    /// building its cached rows, and the tests call it directly. It was
+    /// written after the toolbar was found wired to nothing (the combo values
+    /// and the search box were never read by the row build).
+    pub fn tx_row_passes_filters(
+        &self,
+        u: &crate::gui::state::UtxoRec,
+        view: &TxRowView,
+        type_filter: usize,
+        status_filter: usize,
+        min_amount_sats: i64,
+        search_lower: &str,
+    ) -> bool {
+        use crate::legacy_rows::{LegacyKind, LegacyStatus};
+        let type_ok = match type_filter {
+            // 1 = "Received with" (the legacy receive kinds)
+            1 => matches!(view.kind, LegacyKind::RecvWithAddress | LegacyKind::RecvFromOther),
+            // 2 = "Mined" — coinbase rows, NOT stakes
+            2 => matches!(view.kind, LegacyKind::Generated) && !view.is_stake,
+            // 3 = "Stake reward"
+            3 => view.is_stake,
+            _ => true,
+        };
+        if !type_ok {
+            return false;
+        }
+        let status_ok = match status_filter {
+            1 => view.status == LegacyStatus::Confirmed,
+            2 => view.status != LegacyStatus::Confirmed,
+            _ => true,
+        };
+        if !status_ok {
+            return false;
+        }
+        // the amount column shows the stake net when known; filter on what the
+        // user sees, in absolute sats
+        let amount = u.stake_net.unwrap_or(u.value_sats).abs();
+        if amount < min_amount_sats {
+            return false;
+        }
+        // normalize the NEEDLE here too: the caller passes the raw box text,
+        // and a mixed-case query must match no matter who called us
+        let needle = search_lower.trim().to_lowercase();
+        if needle.is_empty() {
+            return true;
+        }
+        u.address.to_lowercase().contains(&needle)
+            || view.label.to_lowercase().contains(&needle)
+            || u.txid_display().to_lowercase().contains(&needle)
+    }
+
     pub fn tx_row_view(&self, u: &crate::gui::state::UtxoRec, tip: u32) -> TxRowView {
         let lk = if !u.legacy_kind.is_empty() {
             match u.legacy_kind.as_str() {
@@ -2657,6 +2713,8 @@ impl AppState {
         TxRowView {
             status_text,
             amount_text,
+            kind: lk,
+            is_stake: u.prev_kind == "coinstake",
             tooltip,
             glyph_key,
             type_label,

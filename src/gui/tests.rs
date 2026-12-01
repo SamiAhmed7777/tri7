@@ -2809,6 +2809,77 @@ fn follow_mode_gap_is_reported_and_never_reads_as_syncing_forever() {
     assert!(!l3.contains("Syncing"), "{l3}");
 }
 
+/// Sami, 2026-12-01: the Transactions toolbar's type/status/min-amount/search
+/// controls were bound to state the row build never read — every control was
+/// inert. This pins the one shared predicate the page now applies.
+#[test]
+fn transactions_filters_select_what_the_toolbar_says() {
+    let st = crate::gui::app_state::AppState::new(gs::UiConfig::default());
+    let tip = 2_207_233u32;
+    let mk = |value_sats: i64, prev_kind: &str, legacy_kind: &str, stake_net: i64, addr: &str, height: u32| UtxoRec {
+        txid: [7u8; 32],
+        n: 0,
+        value_sats,
+        script: Vec::new(),
+        address: addr.into(),
+        height,
+        tx_time: 1_700_000_300,
+        prev_kind: prev_kind.into(),
+        legacy_kind: legacy_kind.into(),
+        stake_net: if stake_net == 0 { None } else { Some(stake_net) },
+    };
+    let mined = mk(2_000_000, "coinbase", "mined", 0, "TMinedAddr0000000000000000000000000001", tip - 100);
+    let stake = mk(33_372_923, "coinstake", "mined", 39_590, "TStakeAddr0000000000000000000000000001", tip - 100);
+    let recv = mk(1_500_000, "regular", "recv_with", 0, "TRecvAddr00000000000000000000000000001", tip - 100);
+    let pending = mk(700_000, "regular", "recv_with", 0, "TPendingAddr00000000000000000000000001", tip);
+
+    let passes = |u: &UtxoRec, tf: usize, sf: usize, min: i64, q: &str| {
+        let v = st.tx_row_view(u, tip);
+        st.tx_row_passes_filters(u, &v, tf, sf, min, q)
+    };
+
+    // type: 2 = Mined (coinbase only — NOT the stake), 3 = Stake reward
+    assert!(passes(&mined, 2, 0, 0, ""), "coinbase is Mined");
+    assert!(!passes(&stake, 2, 0, 0, ""), "a stake is not a plain Mined row");
+    assert!(passes(&stake, 3, 0, 0, ""), "stake reward filter keeps the stake");
+    assert!(!passes(&mined, 3, 0, 0, ""), "stake reward filter drops the coinbase");
+    // type: 1 = Received with
+    assert!(passes(&recv, 1, 0, 0, ""), "receive is Received with");
+    assert!(!passes(&stake, 1, 0, 0, ""), "a stake is not a receive");
+    // type 0 = all
+    for u in [&mined, &stake, &recv, &pending] {
+        assert!(passes(u, 0, 0, 0, ""), "All types keeps every row");
+    }
+
+    // status: 2 = Pending keeps only the row at the tip; 1 = Confirmed drops it
+    assert!(passes(&pending, 0, 2, 0, ""), "the tip-height row is pending");
+    assert!(!passes(&mined, 0, 2, 0, ""), "a 100-deep row is not pending");
+    assert!(passes(&mined, 0, 1, 0, ""), "a 100-deep row is confirmed");
+    assert!(!passes(&pending, 0, 1, 0, ""), "the tip-height row is not confirmed");
+
+    // min amount, in absolute sats: the stake shows its NET (0.039590 TRI)
+    assert!(passes(&stake, 0, 0, 30_000, ""), "stake net 0.039590 TRI clears 0.030 TRI");
+    assert!(!passes(&stake, 0, 0, 100_000, ""), "stake net 0.039590 TRI fails 0.1 TRI");
+    assert!(passes(&recv, 0, 0, 1_000_000, ""), "1.5 TRI clears 1 TRI");
+    assert!(!passes(&recv, 0, 0, 2_000_000, ""), "1.5 TRI fails 2 TRI");
+
+    // search: address (case-insensitive), label falls back to the address
+    assert!(passes(&recv, 0, 0, 0, "trecvaddr"), "address search, lowercased needle");
+    assert!(!passes(&recv, 0, 0, 0, "tminedaddr"), "another address does not match");
+    assert!(passes(&recv, 0, 0, 0, ""), "empty search keeps everything");
+    // the needle is normalized INSIDE the predicate: a mixed-case query works
+    // even when the caller passes the raw box text
+    assert!(passes(&recv, 0, 0, 0, "TRecvADDR"), "mixed-case needle is normalized");
+    assert!(passes(&recv, 0, 0, 0, "  TRecvAddr  "), "surrounding spaces are trimmed");
+    // txid search: every row here shares the txid bytes, so a 16-hex prefix
+    // matches all of them (the field is reachable, not just the address)
+    let txid_prefix = recv.txid_display()[..16].to_lowercase();
+    for u in [&mined, &stake, &recv, &pending] {
+        assert!(passes(u, 0, 0, 0, &txid_prefix), "txid search matches: {txid_prefix}");
+    }
+    assert!(!passes(&recv, 0, 0, 0, "deadbeefdeadbeef"), "a non-matching txid prefix filters out");
+}
+
 /// transactiontablemodel.cpp amount/tooltip parity for the shared row view:
 /// stake rows render the legacy net (the reward, NOT principal+reward),
 /// sends render a leading "-", and the tooltip is formatTooltip() verbatim

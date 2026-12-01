@@ -4367,15 +4367,32 @@ impl Tri7App {
                 hist_size,
                 tip,
                 min_amount_sats,
-                search,
+                search.clone(),
                 self.tx_type_filter,
                 self.tx_status_filter,
                 self.tx_sort_desc,
             );
             if self.tx_page.as_ref().map(|c| &c.key) != Some(&key) {
                 let merged = std::rc::Rc::new(self.st.merged_transaction_rows());
-                let mut rows: Vec<(usize, UtxoRec)> =
-                    merged.iter().cloned().enumerate().collect();
+                // the toolbar's filters apply HERE, once per build (they were
+                // previously wired to nothing): type, status, min amount and
+                // the search box, through the one shared predicate
+                let mut rows: Vec<(usize, UtxoRec)> = merged
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| {
+                        let view = self.st.tx_row_view(u, tip);
+                        self.st.tx_row_passes_filters(
+                            u,
+                            &view,
+                            self.tx_type_filter,
+                            self.tx_status_filter,
+                            min_amount_sats,
+                            &search,
+                        )
+                    })
+                    .map(|(i, u)| (i, u.clone()))
+                    .collect();
                 // date order: oldest<->newest. Keyed on the created epoch (the
                 // same stamp the row shows) with height as the tie-break, so the
                 // order always matches what the Date column says.
