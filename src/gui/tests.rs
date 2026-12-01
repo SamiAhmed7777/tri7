@@ -2546,6 +2546,7 @@ fn gui_sync_progress_drives_status_bar_and_fraction() {
         blocks_per_sec: 914.0,
         eta_secs: 1_104,
         syncing: true,
+        network_height: None,
     };
     let frac = s.fraction();
     assert!((frac - 0.560).abs() < 0.01, "fraction {}", frac);
@@ -2631,6 +2632,7 @@ fn attach_mode_sync_display_is_daemon_only() {
             blocks_per_sec: 914.0,
             eta_secs: 40,
             syncing: true,
+            network_height: None,
         }),
         ..DebugInfo::default()
     });
@@ -2657,6 +2659,7 @@ fn attach_mode_sync_display_is_daemon_only() {
         blocks_per_sec: 0.0,
         eta_secs: 0,
         syncing: false,
+        network_height: None,
     });
     let (progress2, label2) = st.daemon_sync_display();
     assert_eq!(progress2, 1.0, "daemon syncing:false must be green");
@@ -2691,6 +2694,104 @@ fn attach_mode_sync_display_is_daemon_only() {
     assert_eq!(progress4, 0.0);
     assert_eq!(label4, "Starting your node…");
     assert!(!label4.contains("2208662"), "local snapshot leaked: {}", label4);
+}
+
+/// Evidence for the smoothness change (Sami: "smoother and less stuttering"):
+/// times the OLD per-frame transactions path (re-read + re-parse the 10 MB
+/// history.json and merge 30k rows) against the NEW one (one metadata read +
+/// an Rc clone). Run with HIST_BENCH pointing at a real history.json:
+///   HIST_BENCH=/tmp/pc_history.json cargo test --lib --features gui \
+///     bench_transactions_page_cost -- --ignored --nocapture
+#[test]
+#[ignore]
+fn bench_transactions_page_cost() {
+    use crate::gui::app_state::AppState;
+
+    let src = std::env::var("HIST_BENCH").expect("set HIST_BENCH=/path/to/history.json");
+    let dir = std::env::temp_dir().join(format!("tri7-hist-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&src, crate::history::cache_path(&dir)).unwrap();
+    let mut cfg = gs::UiConfig::default();
+    cfg.wallet_path = dir.join("wallet.dat").to_string_lossy().to_string();
+    let st = AppState::new(cfg);
+
+    let t0 = std::time::Instant::now();
+    let mut n = 0usize;
+    for _ in 0..5 {
+        n = st.merged_transaction_rows().len();
+    }
+    let old_ms = t0.elapsed().as_secs_f64() / 5.0 * 1000.0;
+
+    let rows = std::rc::Rc::new(st.merged_transaction_rows());
+    let t1 = std::time::Instant::now();
+    for _ in 0..1000 {
+        let _ = std::rc::Rc::clone(&rows);
+        let _ = std::fs::metadata(crate::history::cache_path(&dir));
+    }
+    let new_ms = t1.elapsed().as_secs_f64() / 1000.0 * 1000.0;
+
+    println!("BENCH rows={n} OLD_per_frame={old_ms:.1}ms NEW_per_frame={new_ms:.3}ms speedup={:.0}x",
+             old_ms / new_ms.max(0.000001));
+    assert!(n > 1000, "bench needs a real history file, got {n} rows");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Sami, 2026-12-01 ("look at syncing is 2222138 accurate"): the status bar
+/// showed a FROZEN from-zero snapshot ("Syncing 2222138/2222137 (100%) ETA 0s")
+/// while the node sat at the live tip 2222941 — the poll only ever stored the
+/// snapshot while syncing:true and never cleared it. This covers the display
+/// half: a following daemon reports the MEASURED gap, and "Up to date" only
+/// appears when the peers' best claim is actually reached.
+#[test]
+fn follow_mode_gap_is_reported_and_never_reads_as_syncing_forever() {
+    use crate::gui::app_state::{AppState, DebugInfo, GuiSync};
+
+    let mut st = AppState::new(gs::UiConfig::default());
+    // following, but 408 blocks behind the peers' best claim
+    st.debug_info = Some(DebugInfo {
+        reachable: true,
+        connections: Some(2),
+        blocks: Some(2_221_174),
+        sync: Some(GuiSync {
+            height: 2_221_174,
+            target_height: 2_221_582,
+            blocks_per_sec: 0.0,
+            eta_secs: 0,
+            syncing: false,
+            network_height: Some(2_221_582),
+        }),
+        ..DebugInfo::default()
+    });
+    let (progress, label) = st.daemon_sync_display();
+    assert!(progress < 1.0, "a measured gap must not read as 100%: {progress}");
+    assert!(label.contains("2221174 / 2221582"), "{label}");
+    assert!(label.contains("408 blocks behind"), "{label}");
+
+    // at the tip (one block of normal propagation) → up to date
+    st.debug_info.as_mut().unwrap().sync = Some(GuiSync {
+        height: 2_221_581,
+        target_height: 2_221_582,
+        blocks_per_sec: 0.0,
+        eta_secs: 0,
+        syncing: false,
+        network_height: Some(2_221_582),
+    });
+    let (p2, l2) = st.daemon_sync_display();
+    assert_eq!(p2, 1.0);
+    assert!(l2.contains("Up to date (block 2221581)"), "{l2}");
+
+    // no peer height known → honest fallback, never a "Syncing" line
+    st.debug_info.as_mut().unwrap().sync = Some(GuiSync {
+        height: 2_221_581,
+        target_height: 2_221_581,
+        blocks_per_sec: 0.0,
+        eta_secs: 0,
+        syncing: false,
+        network_height: None,
+    });
+    let (p3, l3) = st.daemon_sync_display();
+    assert_eq!(p3, 1.0);
+    assert!(!l3.contains("Syncing"), "{l3}");
 }
 
 /// transactiontablemodel.cpp amount/tooltip parity for the shared row view:

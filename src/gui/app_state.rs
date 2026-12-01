@@ -350,9 +350,37 @@ pub struct GuiSync {
     pub blocks_per_sec: f64,
     pub eta_secs: u64,
     pub syncing: bool,
+    /// Best height any live peer claims (getsyncinfo network_height). None =
+    /// no peer height known yet. This is what makes a FOLLOW-mode gap
+    /// measurable: without it, "at the tip" and "800 blocks behind" both
+    /// arrive as syncing:false.
+    pub network_height: Option<u64>,
 }
 
+/// Blocks of lag tolerated before the counter calls a following daemon
+/// "behind": one block is normal propagation, two can be a race with a mint.
+pub const FOLLOW_GAP_TOLERANCE: u64 = 2;
+
 impl GuiSync {
+    /// Blocks this node is behind the best height any live peer claims.
+    pub fn behind(&self) -> Option<u64> {
+        self.network_height.map(|n| n.saturating_sub(self.height))
+    }
+
+    /// Follow-mode line for a measured gap:
+    /// "Syncing 2221174 / 2221582 (99%) · 408 blocks behind".
+    pub fn follow_label(&self, gap: u64, net: u64) -> String {
+        let pct = if net == 0 {
+            100
+        } else {
+            ((self.height as f64 / net as f64) * 100.0).min(100.0) as u32
+        };
+        format!(
+            "Syncing {} / {} ({}%) · {} blocks behind",
+            self.height, net, pct, gap
+        )
+    }
+
     /// 0.0..=1.0 progress fraction.
     pub fn fraction(&self) -> f32 {
         if self.target_height == 0 || self.height >= self.target_height {
@@ -2959,22 +2987,36 @@ impl AppState {
                     // live sync progress (Sami: "it should show this on the UI")
                     if let Ok(v3) = rpc_client::rpc_call(&addr, "getsyncinfo", &[]) {
                         let syncing = v3.get("syncing").and_then(|s| s.as_bool()).unwrap_or(false);
-                        if syncing {
-                            let body = v3.get("body").cloned().unwrap_or(serde_json::Value::Null);
-                            info.sync = Some(GuiSync {
-                                height: body.get("height").and_then(|h| h.as_u64()).unwrap_or(0),
-                                target_height: body
-                                    .get("target_height")
-                                    .and_then(|h| h.as_u64())
+                        let net_h = v3.get("network_height").and_then(|h| h.as_u64());
+                        let top_h = v3.get("height").and_then(|h| h.as_u64()).unwrap_or(0);
+                        let body = v3.get("body").cloned().unwrap_or(serde_json::Value::Null);
+                        // A from-zero answer carries its own walk figures; a
+                        // follow answer carries the LIVE height. Storing both
+                        // is what clears a finished walk — the old code set
+                        // info.sync only while syncing:true, so the last
+                        // from-zero snapshot (height, target, ETA 0) stayed on
+                        // the status bar forever and read "Syncing ... 100%".
+                        let (h, tgt) = if syncing {
+                            (
+                                body.get("height").and_then(|x| x.as_u64()).unwrap_or(top_h),
+                                body.get("target_height")
+                                    .and_then(|x| x.as_u64())
                                     .unwrap_or(0),
-                                blocks_per_sec: body
-                                    .get("blocks_per_sec")
-                                    .and_then(|r| r.as_f64())
-                                    .unwrap_or(0.0),
-                                eta_secs: body.get("eta_secs").and_then(|e| e.as_u64()).unwrap_or(0),
-                                syncing: true,
-                            });
-                        }
+                            )
+                        } else {
+                            (top_h, net_h.unwrap_or(top_h))
+                        };
+                        info.sync = Some(GuiSync {
+                            height: h,
+                            target_height: tgt,
+                            blocks_per_sec: body
+                                .get("blocks_per_sec")
+                                .and_then(|r| r.as_f64())
+                                .unwrap_or(0.0),
+                            eta_secs: body.get("eta_secs").and_then(|e| e.as_u64()).unwrap_or(0),
+                            syncing,
+                            network_height: net_h,
+                        });
                     }
                     // daemon-side unspent set for the Transactions page
                     // (fresh installs have no local snapshot; the daemon's
@@ -3692,7 +3734,24 @@ impl AppState {
                     if s.syncing {
                         return (s.fraction(), s.label());
                     }
-                    if let Some(b) = di.blocks {
+                    // Follow mode: not walking from zero, but the node can
+                    // still be BEHIND (stalled peers, slow body fetch). Report
+                    // the measured gap against the peers' best claim — the
+                    // old code said "Up to date" no matter how far behind.
+                    if let Some(gap) = s.behind() {
+                        if gap > FOLLOW_GAP_TOLERANCE {
+                            let net = s.network_height.unwrap_or(s.target_height);
+                            return (s.fraction(), s.follow_label(gap, net));
+                        }
+                    }
+                    // the sync answer's own height is the fresher figure; the
+                    // getinfo blocks counter can lag a poll behind it
+                    let shown = if s.height > 0 {
+                        Some(s.height)
+                    } else {
+                        di.blocks
+                    };
+                    if let Some(b) = shown {
                         return (1.0, format!("Up to date (block {})", b));
                     }
                     return (1.0, "Up to date".into());

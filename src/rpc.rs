@@ -2816,6 +2816,34 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
         "getsyncinfo" => {
             let t = deps.tip.tip();
             let sp = crate::sync_progress::snapshot();
+            // Network best-known height: the highest tip any live peer claims
+            // (claimed_tip from the tip-poll, else the handshake start_height).
+            // Without it the GUI cannot tell "following AT the tip" from
+            // "stalled 800 blocks behind" — both arrive as syncing:false, and
+            // the status bar claimed "Up to date" over a real gap.
+            let network_height: Option<i64> = match deps.ops {
+                Some(o) if o.ready() => match o.call("getpeerinfo", &json!([])) {
+                    Ok(v) => v
+                        .get("peers")
+                        .and_then(|p| p.as_array())
+                        .and_then(|rows| {
+                            rows.iter()
+                                .filter_map(|r| {
+                                    r.get("claimed_tip_height")
+                                        .and_then(|h| h.as_i64())
+                                        .filter(|h| *h > 0)
+                                        .or_else(|| {
+                                            r.get("start_height")
+                                                .and_then(|h| h.as_i64())
+                                                .filter(|h| *h > 0)
+                                        })
+                                })
+                                .max()
+                        }),
+                    Err(_) => None,
+                },
+                _ => None,
+            };
             let (syncing, phase_str, body) = match sp {
                 Some(s) => (
                     s.phase != crate::sync_progress::SyncPhase::Follow,
@@ -2833,6 +2861,8 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "syncing": syncing,
                 "phase": phase_str,
                 "height": t.height,
+                "network_height": network_height,
+                "behind": network_height.map(|n| (n - t.height as i64).max(0)),
                 "body": body,
             }))
         }

@@ -225,6 +225,18 @@ enum ExTab {
 // App
 // ---------------------------------------------------------------------------
 
+/// Transactions page rows, built ONCE per data/filter change. The page used to
+/// call `merged_transaction_rows()` — which re-reads and re-parses the 10 MB
+/// `history.json` (30k+ rows) — on EVERY FRAME, then sorted 30k rows and laid
+/// out every one of them. That was the window stutter (Sami: "smoother and
+/// less stuttering"). Key: (history mtime secs, history size, tip, min
+/// amount, search, type filter, status filter, sort order).
+struct TxPageCache {
+    key: (u64, u64, u32, i64, String, usize, usize, bool),
+    merged: std::rc::Rc<Vec<crate::gui::state::UtxoRec>>,
+    rows: std::rc::Rc<Vec<(usize, crate::gui::state::UtxoRec)>>,
+}
+
 pub struct Tri7App {
     st: AppState,
     tex: HashMap<String, TextureHandle>,
@@ -262,6 +274,9 @@ pub struct Tri7App {
     tx_min_amount: String,
     tx_type_filter: usize,
     tx_status_filter: usize,
+    /// see `TxPageCache` — the Transactions page never rebuilds its 30k rows
+    /// unless the data, the tip or a filter actually changed
+    tx_page: Option<TxPageCache>,
     ab_selected: Option<String>,
     ab_search: String,
     ab_source_filter: usize,
@@ -4302,27 +4317,6 @@ impl Tri7App {
             // derived data here was the second filter - on a machine without
             // wallet_utxos.json the page bailed out before reading history at
             // all, so only the live unspent window ever appeared.
-            let derived = self.st.derived.clone().unwrap_or_else(|| {
-                crate::gui::state::DerivedWallet {
-                    utxos: Vec::new(),
-                    balances: crate::gui::state::Balances {
-                        total_sats: 0,
-                        per_address: Vec::new(),
-                    },
-                    snapshot_height: 0,
-                    coverage_height: 0,
-                    reconcile: crate::gui::state::ReconcileReport {
-                        enabled: false,
-                        blocks_applied: 0,
-                        additions_found: 0,
-                        additions_kept: 0,
-                        spends_applied: 0,
-                        heights: (0, 0),
-                        source: "history".into(),
-                        note: "no local snapshot - history.json / daemon rows".into(),
-                    },
-                }
-            });
             // daemon height first: the local tipstate file is optional and a
             // missing one used to make tip 0, which marked every mined row as
             // "Generated but not accepted"
@@ -4342,24 +4336,69 @@ impl Tri7App {
                 .map(|v| (v * 1_000_000.0).round() as i64)
                 .unwrap_or(0);
             let search = self.tx_search.to_lowercase();
-            // newest first (existing order), then view filters
-            // Rows come from one shared helper (history file + live coins the
-            // file has not reached) so the page and the headless probe agree.
-            let base_rows: Vec<UtxoRec> = self.st.merged_transaction_rows();
-            let mut rows: Vec<(usize, UtxoRec)> =
-                base_rows.into_iter().enumerate().collect();
-            // date order: oldest<->newest. Keyed on the created epoch (the
-            // same stamp the row shows) with height as the tie-break, so the
-            // order always matches what the Date column says.
-            rows.sort_by(|a, b| {
-                let ka = (a.1.tx_time, a.1.height, a.1.txid, a.1.n);
-                let kb = (b.1.tx_time, b.1.height, b.1.txid, b.1.n);
-                if self.tx_sort_desc {
-                    kb.cmp(&ka)
-                } else {
-                    ka.cmp(&kb)
+            // ---- cached row build (Sami: "smoother and less stuttering") ----
+            // history.json is 10 MB / 30k+ rows. merged_transaction_rows()
+            // re-reads and re-parses it, and the old per-frame path did that
+            // plus a 30k-row sort and a 30k-row layout EVERY frame — the whole
+            // window hitched. Build once per (history mtime+size, tip,
+            // filters, sort) and reuse the Rc.
+            let (hist_mtime, hist_size) = {
+                let dir = std::path::Path::new(&self.st.cfg.wallet_path)
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                match std::fs::metadata(crate::history::cache_path(&dir)) {
+                    Ok(m) => (
+                        m.modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0),
+                        m.len(),
+                    ),
+                    Err(_) => (0, 0),
                 }
-            });
+            };
+            // `search` is stored already lowercased: a future case-sensitive
+            // search must lowercase the needle the same way or this key stops
+            // invalidating on text changes.
+            let key = (
+                hist_mtime,
+                hist_size,
+                tip,
+                min_amount_sats,
+                search,
+                self.tx_type_filter,
+                self.tx_status_filter,
+                self.tx_sort_desc,
+            );
+            if self.tx_page.as_ref().map(|c| &c.key) != Some(&key) {
+                let merged = std::rc::Rc::new(self.st.merged_transaction_rows());
+                let mut rows: Vec<(usize, UtxoRec)> =
+                    merged.iter().cloned().enumerate().collect();
+                // date order: oldest<->newest. Keyed on the created epoch (the
+                // same stamp the row shows) with height as the tie-break, so the
+                // order always matches what the Date column says.
+                rows.sort_by(|a, b| {
+                    let ka = (a.1.tx_time, a.1.height, a.1.txid, a.1.n);
+                    let kb = (b.1.tx_time, b.1.height, b.1.txid, b.1.n);
+                    if self.tx_sort_desc {
+                        kb.cmp(&ka)
+                    } else {
+                        ka.cmp(&kb)
+                    }
+                });
+                self.tx_page = Some(TxPageCache {
+                    key,
+                    merged,
+                    rows: std::rc::Rc::new(rows),
+                });
+            }
+            let rows = self
+                .tx_page
+                .as_ref()
+                .map(|c| c.rows.clone())
+                .unwrap_or_default();
             let w = ui.available_width();
             let addr_w = (w - 24.0 - 160.0 - 120.0 - 110.0).max(140.0);
             // legacy table: Status | Date | Type | Address | Amount
@@ -4409,7 +4448,19 @@ impl Tri7App {
                 );
             }
             let sel_idx = self.tx_selected;
-            for (i, (orig_idx, u)) in rows.iter().enumerate() {
+            // Virtualized list: only the visible ~30 rows are laid out per
+            // frame (the list holds 30k+). The row painter draws exactly 38 px
+            // and item spacing is zeroed inside the scroll area, so the
+            // show_rows stride is exactly the painted height.
+            let n_rows = rows.len();
+            egui::ScrollArea::vertical()
+                .id_source("tx_rows_scroll")
+                .auto_shrink([false, false])
+                .max_height((ui.available_height() - 12.0).max(160.0))
+                .show_rows(ui, 38.0, n_rows, |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for i in range {
+                        let (orig_idx, u) = &rows[i];
                 // ONE shared render computation (page == CSV == probe)
                 let view = self.st.tx_row_view(u, tip);
                 let glyph = glyph_for(view.glyph_key);
@@ -4464,7 +4515,8 @@ impl Tri7App {
                 if ir.inner {
                     self.tx_selected = Some(*orig_idx);
                 }
-            }
+                    }
+                });
         });
         // details drawer card below the table (single-column page)
         if let Some(idx) = self.tx_selected {
@@ -4478,8 +4530,17 @@ impl Tri7App {
         // clicked row and the shown details could be entirely unrelated
         // transactions, and it bailed out entirely on fresh installs with no
         // local snapshot.
-        let merged = self.st.merged_transaction_rows();
-        let Some(u) = merged.get(idx) else {
+        // the page already built this list this frame; never re-read the
+        // 10 MB history file from the details drawer. INVARIANT: `tx_selected`
+        // is an index into `merged` (the table's `orig_idx` enumerates the
+        // same list), never into the sorted `rows` — keep both derived from
+        // one build or the drawer shows a different transaction than clicked.
+        let row = self
+            .tx_page
+            .as_ref()
+            .and_then(|c| c.merged.get(idx))
+            .cloned();
+        let Some(u) = row else {
             self.tx_selected = None;
             return;
         };
@@ -4491,7 +4552,7 @@ impl Tri7App {
             .and_then(|d| d.blocks)
             .or_else(|| self.st.tip.as_ref().map(|x| x.height))
             .unwrap_or(0) as u32;
-        let view = self.st.tx_row_view(u, tip);
+        let view = self.st.tx_row_view(&u, tip);
         let depth = tip.saturating_sub(u.height);
         let confirmed = depth >= 6;
         let txid = u.txid_display().clone();
@@ -7030,6 +7091,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             tx_min_amount: String::new(),
             tx_type_filter: 0,
             tx_status_filter: 0,
+            tx_page: None,
             ab_selected: None,
             ab_search: String::new(),
             ab_source_filter: 0,
