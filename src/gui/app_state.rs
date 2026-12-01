@@ -3732,6 +3732,16 @@ impl AppState {
                 // into the syncing arm and stayed red forever).
                 if let Some(s) = &di.sync {
                     if s.syncing {
+                        // A walk whose target is already reached is NOT
+                        // progress: right after a restart the node publishes a
+                        // from-zero snapshot with 0 blocks to go while it
+                        // rebuilds its local index and balances, so
+                        // "Syncing 2222999/2222999 (100%) ETA 0s" sat on the
+                        // bar (Sami, 2026-12-01 screenshot). The chain is at
+                        // the tip; only the local rebuild is running.
+                        if s.target_height > 0 && s.height >= s.target_height {
+                            return (1.0, format!("Up to date (block {})", s.height));
+                        }
                         return (s.fraction(), s.label());
                     }
                     // Follow mode: not walking from zero, but the node can

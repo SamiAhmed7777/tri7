@@ -2767,6 +2767,21 @@ fn follow_mode_gap_is_reported_and_never_reads_as_syncing_forever() {
     assert!(label.contains("2221174 / 2221582"), "{label}");
     assert!(label.contains("408 blocks behind"), "{label}");
 
+    // a from-zero snapshot whose target is already reached (0 blocks to go —
+    // the post-restart local rebuild) must NOT read as "Syncing … 100%"
+    st.debug_info.as_mut().unwrap().sync = Some(GuiSync {
+        height: 2_222_999,
+        target_height: 2_222_999,
+        blocks_per_sec: 0.0,
+        eta_secs: 0,
+        syncing: true,
+        network_height: None,
+    });
+    let (pw, lw) = st.daemon_sync_display();
+    assert_eq!(pw, 1.0, "a reached target is not progress");
+    assert!(lw.contains("Up to date (block 2222999)"), "{lw}");
+    assert!(!lw.contains("Syncing"), "a reached target must not say Syncing: {lw}");
+
     // at the tip (one block of normal propagation) → up to date
     st.debug_info.as_mut().unwrap().sync = Some(GuiSync {
         height: 2_221_581,
