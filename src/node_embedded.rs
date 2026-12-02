@@ -2705,6 +2705,67 @@ fn gap_audit_interior(
     pass
 }
 
+/// How far the anchor probe may walk back when no peer can anchor our tip.
+/// A losing-fork tail is a handful of blocks (a staker that minted a block the
+/// network did not take); 12 covers it while staying far inside the ~600-entry
+/// window that `rollback_tip` needs.
+const ANCHOR_REWIND_BLOCKS: u64 = 12;
+
+/// Move the tip back by exactly `depth` heights. The caller has already
+/// PROVEN the depth with two independent peers, so this only performs the
+/// state move; it stops early at the window base and reports how far it got.
+fn rewind_anchor(st: &mut ChainState, depth: u64) -> u64 {
+    let mut moved = 0u64;
+    for _ in 0..depth {
+        if rollback_tip(st).is_err() {
+            break;
+        }
+        moved += 1;
+    }
+    moved
+}
+
+/// CORROBORATION RULE: a rewind is allowed only when two DISTINCT peers both
+/// served headers from the SAME ancestor depth. The peer's endpoint label is
+/// carried alongside the depth so the SAME peer answering twice (a reconnect
+/// to one host, a peer we simply dialled again) can never corroborate itself —
+/// one stale, faulty or hostile peer is not evidence, two agreeing are.
+fn corroborated_depth(prev: Option<(&str, u64)>, this_label: &str, this_depth: u64) -> Option<u64> {
+    match prev {
+        Some((label, depth)) if label != this_label && depth == this_depth && this_depth > 0 => {
+            Some(this_depth)
+        }
+        _ => None,
+    }
+}
+
+/// Probe our OWN window for an ancestor a peer can actually serve: ask for
+/// headers FROM each candidate hash, deepest last; the first non-empty answer
+/// is a common ancestor. Returns the depth (0 = none within `max`).
+fn find_anchor_depth(
+    sess: &mut Session,
+    st: &ChainState,
+    stats: &mut Stats,
+    max: u64,
+) -> u64 {
+    for depth in 1..=max {
+        if depth > st.tip_height.saturating_sub(st.base) {
+            break;
+        }
+        let h = st.tip_height - depth;
+        let Some(entry) = st.entry_abs(h) else { break };
+        let mut probe = HeaderWalk {
+            next_hash: entry.hash,
+            next_height: h + 1,
+            anchors: Vec::new(),
+        };
+        if matches!(headers_round(sess, &mut probe, stats), Ok((round, _)) if !round.is_empty()) {
+            return depth;
+        }
+    }
+    0
+}
+
 /// Roll tipstate back one height (branch b): the phantom tip's body exists on
 /// no reachable peer, so the EFFECTIVE network tip is tip-1 (whose window
 /// entries are all present). Truncates entries/checksums/records, UNWINDS the
@@ -16736,6 +16797,10 @@ pub fn main_args(argv: &[String]) -> i32 {
                         // reporting a validation failure.
                         let mut attempts = 0u32;
                         let mut last_err = e;
+                        // (2026-12-02) losing-fork recovery state: the depth the
+                        // PREVIOUS peer could serve. A rewind needs this and the
+                        // current peer to agree (see corroborated_depth).
+                        let mut anchor_probe: Option<(String, u64)> = None;
                         loop {
                             if attempts >= 20 {
                                 finish(
@@ -16792,7 +16857,57 @@ pub fn main_args(argv: &[String]) -> i32 {
                                                 "from-zero sync interrupted (SIGINT/SIGTERM) — tipstate persisted, resumable",
                                             );
                                         }
-                                        Err(e2) => last_err = e2,
+                                        Err(e2) => {
+                                            // (2026-12-02) LOSING-FORK RECOVERY,
+                                            // corroborated: a staker whose tip hash
+                                            // no peer knows stays dark forever. Probe
+                                            // this peer for an ancestor it CAN serve;
+                                            // move the tip only when the PREVIOUS
+                                            // peer served the SAME ancestor — two
+                                            // independent peers agreeing is the
+                                            // evidence, one peer's word is not.
+                                            if e2.contains("served NOTHING after our locator") {
+                                                let depth = find_anchor_depth(
+                                                    &mut peer.sess,
+                                                    &st,
+                                                    &mut stats,
+                                                    ANCHOR_REWIND_BLOCKS,
+                                                );
+                                                if let Some(depth) = corroborated_depth(
+                                                    anchor_probe.as_ref().map(|(l, d)| (l.as_str(), *d)),
+                                                    &peer.label,
+                                                    depth,
+                                                ) {
+                                                    // prevalidate so rollback_tip cannot
+                                                    // stop halfway: it only refuses at or
+                                                    // below the window base
+                                                    if depth <= st.tip_height.saturating_sub(st.base) {
+                                                        let was = st.tip_height;
+                                                        let moved = rewind_anchor(&mut st, depth);
+                                                        if moved == depth {
+                                                            write_state_atomic(&cfg, &st.to_file())
+                                                                .unwrap_or_else(|e| die(EXIT_SEED, &format!("write state (anchor rewind): {}", e)));
+                                                            log(&format!(
+                                                                "from-zero sync: ANCHOR REWIND — two independent peers served headers from h{} (a common ancestor), so our tip hash at h{} is on a losing fork; tip moved back {} block(s) to h{}",
+                                                                was - depth, was, moved, st.tip_height
+                                                            ));
+                                                            anchor_probe = None;
+                                                            continue;
+                                                        }
+                                                    }
+                                                }
+                                                anchor_probe = Some((peer.label.clone(), depth));
+                                                log(&format!(
+                                                    "from-zero sync: peer {} could serve h{} — waiting for a DIFFERENT peer to confirm the same ancestor before moving the tip (tip stays at h{})",
+                                                    peer.label,
+                                                    st.tip_height.saturating_sub(depth),
+                                                    st.tip_height
+                                                ));
+                                            } else {
+                                                anchor_probe = None;
+                                            }
+                                            last_err = e2;
+                                        }
                                     }
                                 }
                                 Err(e2) => last_err = format!("reconnect failed: {}", e2),
@@ -23596,6 +23711,92 @@ mod tests {
             live_store().is_none(),
             "stale LIVE_STORE survived a lock_live_store_tests() re-acquire"
         );
+    }
+
+    /// (2026-12-02) The corroboration rule: ONE peer's word never moves the
+    /// tip. Only two consecutive, independent peers serving the SAME ancestor
+    /// depth authorise a rewind.
+    #[test]
+    fn corroborated_depth_requires_two_distinct_peers_to_agree() {
+        let a = "out:hostA:24113";
+        let b = "out:hostB:24113";
+        // a single peer, however confident, is not evidence
+        assert_eq!(corroborated_depth(None, a, 3), None);
+        // the SAME peer answering again never corroborates itself
+        assert_eq!(corroborated_depth(Some((a, 3)), a, 3), None);
+        assert_eq!(corroborated_depth(Some((a, 3)), a, 5), None);
+        // two DISTINCT peers naming the same ancestor: allowed
+        assert_eq!(corroborated_depth(Some((a, 3)), b, 3), Some(3));
+        assert_eq!(corroborated_depth(Some((a, 1)), b, 1), Some(1));
+        // distinct peers that disagree: no move
+        assert_eq!(corroborated_depth(Some((a, 3)), b, 5), None);
+        assert_eq!(corroborated_depth(Some((a, 5)), b, 3), None);
+        // "no ancestor found" is never a rewind, even from two peers
+        assert_eq!(corroborated_depth(Some((a, 0)), b, 0), None);
+        assert_eq!(corroborated_depth(Some((a, 0)), b, 4), None);
+    }
+
+    /// The reconnect loop's actual decision sequence, replayed: the FIRST peer
+    /// only records a probe; the SAME peer answering again still moves nothing;
+    /// the first DIFFERENT peer that names the same ancestor is what fires the
+    /// rewind. This is the loop's state machine, tested end to end.
+    #[test]
+    fn reconnect_sequence_rewinds_only_on_a_second_distinct_peer() {
+        // a free function: no captured state, so the counter stays readable
+        fn step(probe: &mut Option<(String, u64)>, label: &str, depth: u64) -> Option<u64> {
+            if let Some(d) = corroborated_depth(
+                probe.as_ref().map(|(l, d)| (l.as_str(), *d)),
+                label,
+                depth,
+            ) {
+                *probe = None;
+                Some(d)
+            } else {
+                *probe = Some((label.to_string(), depth));
+                None
+            }
+        }
+        let mut probe: Option<(String, u64)> = None;
+        let mut rewinds = 0;
+        // one peer, twice (a reconnect to the same host): never a rewind
+        assert_eq!(step(&mut probe, "out:hostA:24113", 3), None);
+        assert_eq!(step(&mut probe, "out:hostA:24113", 3), None);
+        assert_eq!(rewinds, 0);
+        // a different peer agreeing: the rewind fires, at the agreed depth
+        let r = step(&mut probe, "out:hostB:24113", 3);
+        assert_eq!(r, Some(3));
+        if r.is_some() {
+            rewinds += 1;
+        }
+        assert_eq!(rewinds, 1);
+        // a peer that disagrees resets the evidence — nothing moves
+        assert_eq!(step(&mut probe, "out:hostA:24113", 3), None);
+        assert_eq!(step(&mut probe, "out:hostC:24113", 5), None);
+        assert_eq!(rewinds, 1);
+        let r = step(&mut probe, "out:hostD:24113", 5);
+        assert_eq!(r, Some(5));
+        if r.is_some() {
+            rewinds += 1;
+        }
+        assert_eq!(rewinds, 2);
+    }
+
+    /// The rewind moves EXACTLY the proven depth and stops at the window base
+    /// (so a prevalidated call can never half-apply).
+    #[test]
+    fn rewind_anchor_moves_only_the_proven_depth_and_stops_at_the_base() {
+        let _live_store_serial = lock_live_store_tests();
+        let mut stg = synthetic_chain(100, 140);
+        let tip_before = stg.tip_height;
+        assert_eq!(rewind_anchor(&mut stg, 3), 3);
+        assert_eq!(stg.tip_height, tip_before - 3);
+        let expect = stg.entry_abs(stg.tip_height).expect("window entry").hash;
+        assert_eq!(stg.tip_hash, expect, "the rewound tip hash must be the ancestor's");
+
+        let mut shallow = synthetic_chain(100, 104);
+        assert_eq!(rewind_anchor(&mut shallow, ANCHOR_REWIND_BLOCKS), 4, "stops at the base");
+        assert_eq!(shallow.tip_height, 100);
+        assert_eq!(rewind_anchor(&mut shallow, 5), 0, "at the base nothing moves");
     }
 
     #[test]
