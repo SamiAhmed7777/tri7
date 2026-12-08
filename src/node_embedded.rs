@@ -19957,13 +19957,61 @@ fn onetry_bookkeeping(state_dir: &std::path::Path, host: &str, port: u16, ok: bo
     });
 }
 
+/// Canonical form for endpoint comparison: one optional `out:`/`in:` prefix
+/// stripped, whitespace trimmed, IPv6 literals parsed and re-rendered
+/// canonically, hostnames lowercased. DNS is never resolved.
+///
+/// A port after an IPv6 literal must be bracketed (`[::1]:24114`); an
+/// unbracketed `::1:24114` is a valid IPv6 address in its own right, so it is
+/// canonicalised as an address and never guessed to carry a port.
+fn normalize_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("out:")
+        .or_else(|| trimmed.strip_prefix("in:"))
+        .unwrap_or(trimmed)
+        .trim();
+
+    // [v6]:port  or  [v6]
+    if let Some(rest) = body.strip_prefix('[') {
+        if let Some((inside, tail)) = rest.split_once(']') {
+            if let Ok(addr) = inside.parse::<std::net::Ipv6Addr>() {
+                let canonical = addr.to_string();
+                if let Some(port) = tail.strip_prefix(':') {
+                    if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+                        return format!("[{canonical}]:{port}");
+                    }
+                }
+                // No port: the brackets carry no information, so a bracketed
+                // literal must equal its bare form.
+                return canonical;
+            }
+        }
+    }
+
+    // bare IPv6 literal (no brackets, no port)
+    if body.matches(':').count() >= 2 {
+        if let Ok(addr) = body.parse::<std::net::Ipv6Addr>() {
+            return addr.to_string();
+        }
+    }
+
+    // host:port on the LAST colon
+    if let Some((host, port)) = body.rsplit_once(':') {
+        if !host.is_empty() && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            return format!("{}:{}", host.to_ascii_lowercase(), port);
+        }
+    }
+
+    body.to_ascii_lowercase()
+}
+
 /// Does a live session's label (`out:<endpoint>` / `in:<addr>`) or its table
-/// endpoint match a disconnectnode/addnode argument?
+/// endpoint match a disconnectnode/addnode argument? Both sides are compared in
+/// canonical form, so bracketed vs bare IPv6, compressed vs expanded IPv6 and
+/// hostname case differences all match.
 fn endpoint_matches(label: &str, endpoint: &str) -> bool {
-    label == endpoint
-        || label == format!("out:{endpoint}")
-        || label == format!("in:{endpoint}")
-        || label.trim_start_matches("out:").trim_start_matches("in:") == endpoint
+    normalize_endpoint(label) == normalize_endpoint(endpoint)
 }
 
 /// `disconnectnode <node>` (v5 rpcnet.cpp:186): drop the LIVE session by
@@ -20649,12 +20697,7 @@ fn live_outbound_endpoints(peers: &[Peer], now: Instant, fresh: Duration) -> Vec
                     .map(|idle| idle <= fresh)
                     .unwrap_or(true)
         })
-        .map(|p| {
-            p.label
-                .trim_start_matches("out:")
-                .trim_start_matches("in:")
-                .to_string()
-        })
+        .map(|p| normalize_endpoint(&p.label))
         .collect()
 }
 
@@ -31942,6 +31985,38 @@ addnode=host:notaport
         assert_eq!(isolation_risk(2, 1), "moderate");
         assert_eq!(isolation_risk(3, 0), "low");
         assert_eq!(isolation_risk(9, 2), "low");
+    }
+
+    /// endpoint_matches compares canonical forms, so expanded vs compressed
+    /// IPv6, hostname case and surrounding whitespace still identify the same
+    /// peer. A port after an IPv6 literal must be bracketed: `::1:24114` is
+    /// itself a valid IPv6 address, so it is not read as `::1` plus a port.
+    #[test]
+    fn endpoint_matches_normalizes_ipv6_and_case() {
+        // bracketed, compressed vs expanded
+        assert!(endpoint_matches("[::1]:24114", "[0:0:0:0:0:0:0:1]:24114"));
+        assert!(endpoint_matches("out:[::1]:24114", "[::1]:24114"));
+        // brackets carry no information without a port
+        assert!(endpoint_matches("[::1]", "::1"));
+        assert!(endpoint_matches("[2001:DB8::1]", "2001:db8::1"));
+        // case-insensitive IPv6, no port
+        assert!(endpoint_matches("2001:DB8::1", "2001:db8::1"));
+        // expanded vs compressed, no port
+        assert!(endpoint_matches(
+            "2001:0db8:0000:0000:0000:0000:0000:0001",
+            "2001:db8::1"
+        ));
+        // hostname case
+        assert!(endpoint_matches("SAMI-PC:24113", "sami-pc:24113"));
+        // a different port never matches
+        assert!(!endpoint_matches("10.0.0.4:24113", "10.0.0.4:24114"));
+        assert!(!endpoint_matches("[::1]:24114", "[::1]:24115"));
+        // onion/i2p hosts with no port, including surrounding whitespace
+        let onion = "aaabbbcccdddeeefffggghhhiiijjjkkklllmmmnnnooopppqqqrrrsss4444.onion";
+        assert!(endpoint_matches(onion, onion));
+        assert!(endpoint_matches(&format!("out:{onion} "), onion));
+        // a different host never matches
+        assert!(!endpoint_matches("out:10.0.0.4:24113", "10.0.0.5:24113"));
     }
 
     /// disconnectnode/addnode endpoint matching against live session labels
