@@ -38,6 +38,17 @@ pub const FALLBACK_PEER: &str = FLEET_I2P_SEED;
 /// immediately (dialled through the tor SOCKS port by follow_tip).
 pub const FLEET_ONION_SEED: &str =
     "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113";
+/// FULL-FLEET onion seeds (2026-12-07, live-verified per host: hostname files
+/// + torrc + i2pd webconsole): every fleet node's overlay endpoint, so a
+/// wallet conf names ALL peers it could ever reach — all-to-all connectivity
+/// from a cold start, not just the DNS2 pair. Mirrors
+/// node_embedded::DEFAULT_PEER_SEEDS (keep the two in lockstep).
+pub const FLEET_ONION_SEEDS: &[&str] = &[
+    "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113", // dns2
+    "brudzmft5zvvrvlzfeywy2n7gh4bu7egsbjab4ois6xwxgnqjitxywid.onion:24113", // dns3
+    "ra32xf5ogzq2ialyjyptodb6ibhs4owcfvvzkvind2mz4ntrbijqk2yd.onion:24112", // pi
+    "tuu7h65jykj327um6jfcecqmgyq6mjn3psiay5mtald2olsswk4jcrad.onion:24113", // sami-pc
+];
 /// Fleet i2p bootstrap seed (Sami, standing: I2P IS FIRST-CLASS — the fleet
 /// is dual-network): written as an `addnode=` conf line whenever i2pd is
 /// live so a wallet has an .b32.i2p route immediately (dialled through the
@@ -46,6 +57,16 @@ pub const FLEET_ONION_SEED: &str =
 /// against i2pd's own state; it mirrors node_embedded::DEFAULT_PEER_SEEDS.
 pub const FLEET_I2P_SEED: &str =
     "ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113";
+/// FULL-FLEET i2p seeds (2026-12-07, live-verified per host against each
+/// host's i2pd webconsole destinations / server-tunnel keys): mirrors
+/// node_embedded::DEFAULT_PEER_SEEDS. dns3 + pi server tunnels verified live
+/// on their hosts; sami-pc pair is the 2026-11-11 fleet-registry record.
+pub const FLEET_I2P_SEEDS: &[&str] = &[
+    "ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113", // dns2
+    "vwvfrbucnndmvo6lwmpeefpucvqzmwnj5xy2gviebbmyu5qjtdia.b32.i2p:24113", // dns3
+    "yomtrxhe7whbmvc2sjp75hs4lijc75hxxssakdeuzzzdmifkd5dq.b32.i2p:24112", // pi
+    "mb3ox52uzwh7d7u6ct6mdapcsyqcxiffz53hlydwsr7cwhvys5za.b32.i2p:24113", // sami-pc
+];
 /// Well-known system tor SOCKS port — probed FIRST (already-answer rule: a
 /// user's own tor is used, never a second one spawned).
 pub const SYSTEM_TOR_PORT: u16 = 9050;
@@ -2361,7 +2382,13 @@ impl EmbeddedNode {
             }
         };
         let socks_line = format!("socks=127.0.0.1:{socks_port}");
-        let seed_line = format!("addnode={FLEET_ONION_SEED}");
+        // FULL-FLEET (2026-12-07): write EVERY fleet onion seed, not just the
+        // DNS2 pair, so a cold-start wallet conf names all-to-all overlay
+        // endpoints (mirrors node_embedded::DEFAULT_PEER_SEEDS).
+        let seed_lines: Vec<String> = FLEET_ONION_SEEDS
+            .iter()
+            .map(|s| format!("addnode={s}"))
+            .collect();
         let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
         let mut changed = false;
         match lines.iter().position(|l| l.trim().starts_with("socks=")) {
@@ -2377,9 +2404,11 @@ impl EmbeddedNode {
                 changed = true;
             }
         }
-        if !lines.iter().any(|l| l.trim() == seed_line) {
-            lines.push(seed_line.clone());
-            changed = true;
+        for seed_line in &seed_lines {
+            if !lines.iter().any(|l| l.trim() == *seed_line) {
+                lines.push(seed_line.clone());
+                changed = true;
+            }
         }
         if !changed {
             return;
@@ -2412,12 +2441,24 @@ impl EmbeddedNode {
                 return;
             }
         };
-        let seed_line = format!("addnode={FLEET_I2P_SEED}");
+        // FULL-FLEET (2026-12-07): write EVERY fleet i2p seed, not just the
+        // DNS2 one, so a cold-start wallet conf names all-to-all overlay
+        // endpoints (mirrors ensure_tor_conf_lines and DEFAULT_PEER_SEEDS).
+        let seed_lines: Vec<String> = FLEET_I2P_SEEDS
+            .iter()
+            .map(|s| format!("addnode={s}"))
+            .collect();
         let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-        if lines.iter().any(|l| l.trim() == seed_line) {
+        let mut changed = false;
+        for seed_line in &seed_lines {
+            if !lines.iter().any(|l| l.trim() == *seed_line) {
+                lines.push(seed_line.clone());
+                changed = true;
+            }
+        }
+        if !changed {
             return;
         }
-        lines.push(seed_line.clone());
         let mut out = lines.join("\n");
         if !out.ends_with('\n') {
             out.push('\n');
@@ -4901,11 +4942,21 @@ mod tests {
         let text2 = std::fs::read_to_string(&conf).unwrap();
         assert!(text2.contains("socks=127.0.0.1:31777"));
         assert!(!text2.contains("socks=127.0.0.1:31551"), "old port gone");
+        // FULL-FLEET MESH (2026-12-07): the conf names EVERY fleet onion seed,
+        // so a cold-start wallet can reach any node — not just the DNS2 pair.
+        // One line per seed, and no seed duplicated.
         assert_eq!(
             text2.matches("addnode=").count(),
-            1,
-            "exactly one onion seed line"
+            FLEET_ONION_SEEDS.len(),
+            "one addnode line per fleet onion seed"
         );
+        for seed in FLEET_ONION_SEEDS {
+            assert_eq!(
+                text2.matches(&format!("addnode={seed}")).count(),
+                1,
+                "seed {seed} must appear exactly once: {text2}"
+            );
+        }
         // tor UNAVAILABLE in prod never calls ensure_tor_conf_lines (the
         // caller gates on Some): the base conf stays honest — no socks line
         let base = dir.join("base.conf");
@@ -5862,7 +5913,18 @@ mod tests {
             text,
             "ensure_i2p_conf_lines must be idempotent"
         );
-        assert_eq!(text.matches("addnode=").count(), 1, "exactly one i2p seed line");
+        assert_eq!(
+            text.matches("addnode=").count(),
+            FLEET_I2P_SEEDS.len(),
+            "one addnode line per fleet i2p seed (FULL-FLEET MESH)"
+        );
+        for seed in FLEET_I2P_SEEDS {
+            assert_eq!(
+                text.matches(&format!("addnode={seed}")).count(),
+                1,
+                "seed {seed} must appear exactly once: {text}"
+            );
+        }
         // a tor-less AND i2p-less session never writes dead seed lines
         let base = dir.join("base.conf");
         EmbeddedNode::ensure_conf(&base, 19191);

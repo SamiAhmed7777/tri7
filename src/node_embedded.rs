@@ -3564,7 +3564,17 @@ fn usage() -> ! {
 ///   - DNS2 i2p    = the live tri7d server-tunnel destination, derived from
 ///     /var/lib/i2pd/tri7d-p2p-keys.dat (base32(sha256(dest))) and verified
 ///     against i2pd's own `destinations/` state on this host.
+// FULL-FLEET SEED FLOOR (2026-12-07): every fleet node that runs a live
+// overlay endpoint is a seed, so any node can reach any other node from a
+// cold start — dns2, dns3, pi (hetzner) and sami-pc, each over BOTH tor and
+// i2p. Every address was live-verified 2026-12-07 against the host's own
+// state: tor hostnames read from /var/lib/tor/*/hostname + torrc, i2p b32
+// values confirmed present in each host's i2pd webconsole destinations
+// (server tunnels: dns2 tri7d-p2p, dns3/hetzner tri7-p2p). sami-pc's pair
+// is the 2026-11-11 fleet-registry record (onion + handshake-verified b32).
+// DNS2 stays first: it is the canonical chain server and is always up.
 pub const DEFAULT_PEER_SEEDS: &[(&str, &str)] = &[
+    // dns2 (canonical chain server)
     (
         "tor",
         "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113",
@@ -3572,6 +3582,33 @@ pub const DEFAULT_PEER_SEEDS: &[(&str, &str)] = &[
     (
         "i2p",
         "ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113",
+    ),
+    // dns3
+    (
+        "tor",
+        "brudzmft5zvvrvlzfeywy2n7gh4bu7egsbjab4ois6xwxgnqjitxywid.onion:24113",
+    ),
+    (
+        "i2p",
+        "vwvfrbucnndmvo6lwmpeefpucvqzmwnj5xy2gviebbmyu5qjtdia.b32.i2p:24113",
+    ),
+    // pi (hetzner arm64 seed node; listens 443, advertised 24112)
+    (
+        "tor",
+        "ra32xf5ogzq2ialyjyptodb6ibhs4owcfvvzkvind2mz4ntrbijqk2yd.onion:24112",
+    ),
+    (
+        "i2p",
+        "yomtrxhe7whbmvc2sjp75hs4lijc75hxxssakdeuzzzdmifkd5dq.b32.i2p:24112",
+    ),
+    // sami-pc (desktop wallet node,advertised 24113 over both overlays)
+    (
+        "tor",
+        "tuu7h65jykj327um6jfcecqmgyq6mjn3psiay5mtald2olsswk4jcrad.onion:24113",
+    ),
+    (
+        "i2p",
+        "mb3ox52uzwh7d7u6ct6mdapcsyqcxiffz53hlydwsr7cwhvys5za.b32.i2p:24113",
     ),
 ];
 fn seed_targets(socks: &(String, u16), i2p_socks: &(String, u16)) -> Vec<PeerTarget> {
@@ -18034,12 +18071,20 @@ pub fn main_args(argv: &[String]) -> i32 {
             // a 29-minute freeze while every transport seed was dialable, and
             // every GUI restart re-dialled instantly — the burst-sync
             // behavior this gate now owns continuously.
-            let have_outbound =
-                fresh_outbound_present(&peers, Instant::now(), OUTBOUND_FRESH_WINDOW);
-            if !have_outbound {
-                // headless/peerless: retry the outbound rotation each tick —
-                // QUEUED to the connector thread, never dialled inline
-                dialer.request(height_for_attach, outbound_start);
+            //
+            // FULL-FLEET MESH (2026-12-07): the gate is no longer "do we have
+            // ANY healthy outbound" — that is exactly the condition that made
+            // a mesh impossible. One healthy peer satisfied it and the node
+            // never dialed a second target again. We now ask "which known
+            // endpoints lack a live session" and hand that set to the fan-out,
+            // which dials every missing one concurrently. The freshness test
+            // is unchanged, so the stale-entry freeze above stays fixed.
+            let live_now =
+                live_outbound_endpoints(&peers, Instant::now(), OUTBOUND_FRESH_WINDOW);
+            let missing = mesh_targets_missing(&cfg, &live_now);
+            if !missing.is_empty() {
+                // queued to the connector thread, never dialled inline
+                dialer.request(height_for_attach, outbound_start, live_now);
             }
             if !peers.is_empty() {
                 {
@@ -18364,20 +18409,24 @@ pub fn main_args(argv: &[String]) -> i32 {
 
         // OUTBOUND-DIAL-BLOCKS-LOOP: consume a finished background dial. The
         // tick never waits for it — `poll` is a try_recv.
-        if let Some(res) = dialer.poll() {
-            match res {
-                Ok((p, idx)) => {
-                    log(&format!("outbound re-attached: {}", p.label));
-                    outbound_start = (idx + 1) % cfg.peers.len().max(1);
-                    peers.push(p);
-                    // (item 34) one session per endpoint: a fresh handshake
-                    // to an endpoint we already hold replaces the old session
-                    for line in evict_duplicate_peers(&mut peers) {
-                        log(&line);
-                    }
-                    st_shared.lock().unwrap().last_peer_utc = Some(now_iso());
-                }
-                Err(e) => log(&format!("outbound dial failed: {}", e)),
+        //
+        // FULL-FLEET MESH (2026-12-07): a finished job now yields MANY peers
+        // (the fan-out dials every missing target at once), so every one is
+        // adopted and the dedupe pass runs once over the whole batch.
+        if let Some(batch) = dialer.poll() {
+            if batch.is_empty() {
+                log("outbound mesh fan-out: no target answered");
+            }
+            for (p, idx) in batch {
+                log(&format!("outbound attached: {}", p.label));
+                outbound_start = (idx + 1) % cfg.peers.len().max(1);
+                peers.push(p);
+                st_shared.lock().unwrap().last_peer_utc = Some(now_iso());
+            }
+            // (item 34) one session per endpoint: a fresh handshake
+            // to an endpoint we already hold replaces the old session
+            for line in evict_duplicate_peers(&mut peers) {
+                log(&line);
             }
         }
 
@@ -18723,7 +18772,12 @@ pub fn main_args(argv: &[String]) -> i32 {
                             "adoption body ESCALATION: no connected peer could serve the adopted branch — dialling a fresh transport seed",
                         );
                         let tip_now = st_shared.lock().unwrap().tip_height;
-                        dialer.request(tip_now, outbound_start);
+                        let live_now = live_outbound_endpoints(
+                            &peers,
+                            Instant::now(),
+                            OUTBOUND_FRESH_WINDOW,
+                        );
+                        dialer.request(tip_now, outbound_start, live_now);
                     }
                 } else {
                     body_no_server_since = None;
@@ -20501,27 +20555,32 @@ impl InboundHs {
     }
 }
 
-/// OUTBOUND-DIAL-BLOCKS-LOOP: one connector thread. `try_connect` dials EVERY
+/// OUTBOUND-DIAL-BLOCKS-LOOP: connector threads. `try_connect` dials EVERY
 /// rotation target inline (90s SOCKS + 60s handshake each on i2p), freezing
 /// the follow loop for minutes. Here the loop only queues a job and consumes
 /// whatever finished; it never waits more than a `try_recv`.
+///
+/// FULL-FLEET MESH (2026-12-07): the job now carries the set of endpoints we
+/// already hold live sessions to, and the connector runs `connect_mesh` —
+/// every missing target in parallel — instead of `connect_and_handshake`'s
+/// single-peer rotation. A job therefore yields MANY peers, and `inflight`
+/// still gates one job at a time (the fan-out inside it is already bounded).
 struct Dialer {
-    job_tx: std::sync::mpsc::Sender<(u64, usize)>,
-    res_rx: std::sync::mpsc::Receiver<(Result<(Peer, usize), String>, usize)>,
+    job_tx: std::sync::mpsc::Sender<(u64, usize, Vec<String>)>,
+    res_rx: std::sync::mpsc::Receiver<Vec<(Peer, usize)>>,
     inflight: bool,
 }
 
 impl Dialer {
     fn new(cfg: Config) -> Dialer {
-        let (job_tx, job_rx) = std::sync::mpsc::channel::<(u64, usize)>();
+        let (job_tx, job_rx) = std::sync::mpsc::channel::<(u64, usize, Vec<String>)>();
         let (res_tx, res_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("dialer".into())
             .spawn(move || {
-                let mut stats = Stats::default();
-                while let Ok((height, start)) = job_rx.recv() {
-                    let res = connect_and_handshake(&cfg, &mut stats, height, start);
-                    if res_tx.send((res, start)).is_err() {
+                while let Ok((height, start, skip)) = job_rx.recv() {
+                    let peers = connect_mesh(&cfg, height, start, &skip);
+                    if res_tx.send(peers).is_err() {
                         break; // loop gone
                     }
                 }
@@ -20539,27 +20598,64 @@ impl Dialer {
         }
     }
 
-    /// Queue a dial unless one is already running (one at a time: the
-    /// rotation walks targets in order anyway).
-    fn request(&mut self, height: u64, start: usize) {
+    /// Queue a mesh fan-out unless one is already running (one at a time: the
+    /// fan-out itself already covers every missing target).
+    fn request(&mut self, height: u64, start: usize, skip: Vec<String>) {
         if self.inflight {
             return;
         }
-        if self.job_tx.send((height, start)).is_ok() {
+        if self.job_tx.send((height, start, skip)).is_ok() {
             self.inflight = true;
         }
     }
 
-    /// Nonblocking: the finished dial, if any.
-    fn poll(&mut self) -> Option<Result<(Peer, usize), String>> {
+    /// Nonblocking: the finished fan-out's peers, if any.
+    fn poll(&mut self) -> Option<Vec<(Peer, usize)>> {
         match self.res_rx.try_recv() {
-            Ok((res, _start)) => {
+            Ok(peers) => {
                 self.inflight = false;
-                Some(res)
+                Some(peers)
             }
             Err(_) => None,
         }
     }
+}
+
+/// FULL-FLEET MESH (2026-12-07): the endpoints we currently hold a LIVE
+/// outbound session to. Fed to `Dialer::request` as the skip set so the
+/// fan-out only dials genuinely missing links — without this the node would
+/// re-dial every target every tick and `evict_duplicate_peers` would churn
+/// the sessions it just established.
+///
+/// The skip entries MUST be full `host:port` endpoints, because that is what
+/// `PeerTarget::endpoint()` yields on the other side of the comparison.
+/// `Peer::advertised` is the identity HOST only (it exists for session
+/// dedupe, which keys on host), so using it here produced host-only entries
+/// that `endpoint_matches` never matched against `host:port` — every target
+/// stayed "missing" forever and the fan-out re-dialed the whole fleet each
+/// tick. The outbound label is always `out:{host}:{port}`, so it is the
+/// authoritative full endpoint.
+///
+/// "Live" uses the same freshness window the old single-peer gate used, so a
+/// stale-but-present session does not suppress a link we actually need.
+fn live_outbound_endpoints(peers: &[Peer], now: Instant, fresh: Duration) -> Vec<String> {
+    peers
+        .iter()
+        .filter(|p| {
+            p.outbound
+                && !p.dead
+                && now
+                    .checked_duration_since(p.last_traffic)
+                    .map(|idle| idle <= fresh)
+                    .unwrap_or(true)
+        })
+        .map(|p| {
+            p.label
+                .trim_start_matches("out:")
+                .trim_start_matches("in:")
+                .to_string()
+        })
+        .collect()
 }
 
 /// Server-side handshake for an accepted inbound connection: the client
@@ -20713,34 +20809,20 @@ fn accept_handshake(
     })
 }
 
-fn connect_and_handshake(
-    cfg: &Config,
-    stats: &mut Stats,
-    height: u64,
-    start: usize,
-) -> Result<(Peer, usize), String> {
-    // Dial order (BRIEF_TOR_V2 item 3): peers that have answered before and
-    // are out of backoff first, then fresh store entries, then the
-    // configured targets (seeds last — they are the network's last resort).
-    // Store hosts are reconstructed .onion hostnames / .b32.i2p destinations
-    // (dialable through their overlay SOCKS); leftover legacy hex-tor-key
-    // entries and clearnet quads are relay-only and are never dialed: the
-    // network has no clearnet P2P.
-    // MED-4d: our self-advertised listening address for version addr_me —
-    // the overlay identity (i2p destination / onion hostname) when the node
-    // listens and one is known, else the historical loopback placeholder
-    // (byte-identical to the pre-lane wire bytes; filtered by every peer's
-    // advertised-store gate).
-    let our_addr = overlay_addr_me(&cfg.state_dir, cfg.listen_port).unwrap_or_else(|| {
-        tri7_core::p2p::WireAddr::ipv4(
-            127,
-            0,
-            0,
-            1,
-            tri7_core::p2p::DEFAULT_PORT,
-            tri7_core::p2p::NODE_NETWORK,
-        )
-    });
+/// FULL-FLEET MESH (2026-12-07): the dial-target list, built once and shared
+/// by BOTH the single-peer rotation (`connect_and_handshake`) and the mesh
+/// fan-out (`connect_mesh`). Extracted verbatim from the old inline body so
+/// the two paths cannot drift — the mesh needs the SAME ordering, the SAME
+/// self-filter, and the SAME dedupe the rotation always used.
+///
+/// Dial order (BRIEF_TOR_V2 item 3): peers that have answered before and
+/// are out of backoff first, then fresh store entries, then the
+/// configured targets (seeds last — they are the network's last resort).
+/// Store hosts are reconstructed .onion hostnames / .b32.i2p destinations
+/// (dialable through their overlay SOCKS); leftover legacy hex-tor-key
+/// entries and clearnet quads are relay-only and are never dialed: the
+/// network has no clearnet P2P.
+fn build_dial_targets(cfg: &Config) -> Vec<PeerTarget> {
     let mut targets: Vec<PeerTarget> = Vec::new();
     let now = tri7_core::peers::unix_now();
     // (item 34) DIAL-TIME self filter: a self entry that slipped past the
@@ -20791,64 +20873,235 @@ fn connect_and_handshake(
             targets.push(t.clone());
         }
     }
+    targets
+}
+
+/// MED-4d: our self-advertised listening address for version addr_me —
+/// the overlay identity (i2p destination / onion hostname) when the node
+/// listens and one is known, else the historical loopback placeholder
+/// (byte-identical to the pre-lane wire bytes; filtered by every peer's
+/// advertised-store gate).
+fn our_addr_me(cfg: &Config) -> tri7_core::p2p::WireAddr {
+    overlay_addr_me(&cfg.state_dir, cfg.listen_port).unwrap_or_else(|| {
+        tri7_core::p2p::WireAddr::ipv4(
+            127,
+            0,
+            0,
+            1,
+            tri7_core::p2p::DEFAULT_PORT,
+            tri7_core::p2p::NODE_NETWORK,
+        )
+    })
+}
+
+/// One dial attempt against ONE target: connect, handshake, build the Peer.
+/// Shared by the rotation and the mesh fan-out so a single code path owns
+/// the handshake + store bookkeeping for every outbound session.
+fn dial_one(
+    cfg: &Config,
+    stats: &mut Stats,
+    height: u64,
+    target: &PeerTarget,
+    our_addr: &tri7_core::p2p::WireAddr,
+) -> Result<Peer, String> {
+    let now = tri7_core::peers::unix_now();
+    match Session::connect_target(target) {
+        Ok(mut sess) => match handshake(&mut sess, stats, height, target, our_addr) {
+            Ok(peer) => {
+                log(&format!(
+                    "handshake ok: {} — peer version {} ({}) start height {} services {}",
+                    target.endpoint(),
+                    peer.version,
+                    peer.subver,
+                    peer.start_height,
+                    peer.services
+                ));
+                record_peer_ok(cfg, &target.endpoint(), peer.services, peer.advertised.clone());
+                Ok(Peer {
+                    label: format!("out:{}", target.endpoint()),
+                    outbound: true,
+                    sess,
+                    last_traffic: Instant::now(),
+                    connected_at: Instant::now(),
+                    buffered: VecDeque::new(),
+                    dead: false,
+                    transport: target.transport,
+                    version: peer.version,
+                    subver: peer.subver.clone(),
+                    start_height: peer.start_height,
+                    claimed_tip: None,
+                    msgs_in: 0,
+                    msgs_out: 0,
+                    connected_utc: now_iso(),
+                    // (item 34) the dialed endpoint host IS this
+                    // peer's identity for the session dedupe
+                    advertised: Some(target.host.clone()),
+                })
+            }
+            Err(e) => {
+                log(&format!("handshake {} failed: {}", target.endpoint(), e));
+                record_peer_fail(cfg, &target.endpoint());
+                sess.shutdown();
+                Err(e)
+            }
+        },
+        Err(e) => {
+            log(&format!("connect {} failed: {}", target.endpoint(), e));
+            record_peer_fail(cfg, &target.endpoint());
+            Err(e)
+        }
+    }
+}
+
+fn connect_and_handshake(
+    cfg: &Config,
+    stats: &mut Stats,
+    height: u64,
+    start: usize,
+) -> Result<(Peer, usize), String> {
+    let our_addr = our_addr_me(cfg);
+    let targets = build_dial_targets(cfg);
     let n = targets.len();
     for off in 0..n {
         let idx = (start + off) % n;
         let target = &targets[idx];
-        match Session::connect_target(target) {
-            Ok(mut sess) => match handshake(&mut sess, stats, height, target, &our_addr) {
-                Ok(peer) => {
-                    log(&format!(
-                        "handshake ok: {} — peer version {} ({}) start height {} services {}",
-                        target.endpoint(),
-                        peer.version,
-                        peer.subver,
-                        peer.start_height,
-                        peer.services
-                    ));
-                    record_peer_ok(
-                        cfg,
-                        &target.endpoint(),
-                        peer.services,
-                        peer.advertised.clone(),
-                    );
-                    return Ok((
-                        Peer {
-                            label: format!("out:{}", target.endpoint()),
-                            outbound: true,
-                            sess,
-                            last_traffic: Instant::now(),
-                            connected_at: Instant::now(),
-                            buffered: VecDeque::new(),
-                            dead: false,
-                            transport: target.transport,
-                            version: peer.version,
-                            subver: peer.subver.clone(),
-                            start_height: peer.start_height,
-                            claimed_tip: None,
-                            msgs_in: 0,
-                            msgs_out: 0,
-                            connected_utc: now_iso(),
-                            // (item 34) the dialed endpoint host IS this
-                            // peer's identity for the session dedupe
-                            advertised: Some(target.host.clone()),
-                        },
-                        idx,
-                    ));
-                }
-                Err(e) => {
-                    log(&format!("handshake {} failed: {}", target.endpoint(), e));
-                    record_peer_fail(cfg, &target.endpoint());
-                    sess.shutdown();
-                }
-            },
-            Err(e) => {
-                log(&format!("connect {} failed: {}", target.endpoint(), e));
-                record_peer_fail(cfg, &target.endpoint());
-            }
+        if let Ok(peer) = dial_one(cfg, stats, height, target, &our_addr) {
+            return Ok((peer, idx));
         }
     }
     Err(format!("no outbound target reachable ({} tried)", n))
+}
+
+/// FULL-FLEET MESH (2026-12-07): dial EVERY known target that we do not
+/// already hold a live session to, concurrently, and return every success.
+///
+/// This is the fix for the structural blocker that kept the fleet from ever
+/// forming a mesh: `connect_and_handshake` returns on the FIRST successful
+/// handshake, and the poll tick only requested a dial while NO healthy
+/// outbound existed. One healthy peer therefore satisfied both conditions
+/// and the node stopped dialing forever — a 4-node fleet could never hold
+/// more than one outbound link per node, no matter how many seeds were
+/// configured. The seed floor added alongside this is useless without it.
+///
+/// `skip` carries the endpoints we already hold a live session to, so the
+/// fan-out only pays circuit-build cost for genuinely missing links.
+///
+/// Concurrency is bounded by `MESH_MAX_PARALLEL`: each overlay dial can
+/// burn 90s SOCKS + 60s handshake, so serial fan-out over 8 fleet targets
+/// would take ~20 minutes to close a mesh that parallel fan-out closes in
+/// one handshake window. Each worker owns its own `Stats` (the follow loop's
+/// `&mut Stats` cannot cross threads); the shared peer-store writes are
+/// already serialized by `peer_store_io_guard`.
+fn mesh_dial_order(targets: &[PeerTarget], start: usize, skip: &[String]) -> Vec<usize> {
+    let n = targets.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // Rotate the starting point so repeated ticks do not always pay the same
+    // target first.
+    let mut order: Vec<usize> = (0..n).map(|off| (start + off) % n).collect();
+    order.retain(|idx| {
+        let t = &targets[*idx];
+        !skip.iter().any(|e| endpoint_matches(e, &t.endpoint()))
+    });
+    // FULL COVERAGE: every surviving target is returned. The caller windows
+    // this into MESH_MAX_PARALLEL-sized batches, so the bound limits
+    // CONCURRENCY ONLY. Do NOT truncate here — a fleet or peer store larger
+    // than the window would silently lose nodes, which is the all-to-all
+    // failure this function exists to prevent (Codex gate, 2026-12-07).
+    order
+}
+
+fn connect_mesh(
+    cfg: &Config,
+    height: u64,
+    start: usize,
+    skip: &[String],
+) -> Vec<(Peer, usize)> {
+    let our_addr = our_addr_me(cfg);
+    let targets = build_dial_targets(cfg);
+    let n = targets.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let order = mesh_dial_order(&targets, start, skip);
+    if order.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    // Dial EVERY missing target, not just the first MESH_MAX_PARALLEL: process
+    // the full order in windows of at most MESH_MAX_PARALLEL concurrent
+    // workers. Truncating here would silently leave fleet nodes unconnected
+    // whenever the known-target set (seeds + addnode + peer store) exceeds the
+    // concurrency bound — the exact all-to-all failure this function exists to
+    // prevent. Concurrency stays bounded; coverage does not.
+    for window in order.chunks(MESH_MAX_PARALLEL) {
+        let (tx, rx) = std::sync::mpsc::channel::<(Peer, usize)>();
+        let mut spawned = 0usize;
+        for idx in window {
+            // `idx` borrows from `order`; copy it so the worker can own it.
+            let idx = *idx;
+            let target = targets[idx].clone();
+            let cfg_w = cfg.clone();
+            let our_addr_w = our_addr.clone();
+            let tx_w = tx.clone();
+            let built = std::thread::Builder::new()
+                .name("mesh-dial".into())
+                .spawn(move || {
+                    let mut stats = Stats::default();
+                    if let Ok(peer) = dial_one(&cfg_w, &mut stats, height, &target, &our_addr_w)
+                    {
+                        let _ = tx_w.send((peer, idx));
+                    }
+                });
+            if let Err(e) = built {
+                log(&format!("mesh: cannot spawn dial worker for {idx}: {e}"));
+                continue;
+            }
+            spawned += 1;
+        }
+        drop(tx);
+
+        // Collect every worker in this window that succeeded. A worker that
+        // failed simply never sends — its record_peer_fail already drove the
+        // store backoff.
+        for _ in 0..spawned {
+            match rx.recv() {
+                Ok((peer, idx)) => out.push((peer, idx)),
+                Err(_) => break, // all senders gone: remaining workers died
+            }
+        }
+    }
+    log(&format!(
+        "mesh: {}/{} dialed target(s) connected ({} already live, {} known)",
+        out.len(),
+        order.len(),
+        skip.len(),
+        n
+    ));
+    out
+}
+
+/// Max SIMULTANEOUS mesh dial workers. 8 covers the whole 4-node fleet over
+/// BOTH transports in one window; it is also small enough that a dead fleet
+/// cannot spawn unbounded tor circuit builds. This bounds concurrency only —
+/// every missing target is still dialed, in successive windows.
+const MESH_MAX_PARALLEL: usize = 8;
+
+/// FULL-FLEET MESH (2026-12-07): the known dial targets that do NOT yet have
+/// a live outbound session. This is the gate the poll tick uses to decide
+/// whether to queue a fan-out — the replacement for the old "any healthy
+/// outbound at all" test that let one peer satisfy the whole fleet.
+///
+/// Cheap enough to call every tick: it reads the seed list and the peer
+/// store, both of which the connector would read anyway.
+fn mesh_targets_missing(cfg: &Config, live: &[String]) -> Vec<String> {
+    build_dial_targets(cfg)
+        .iter()
+        .map(|t| t.endpoint())
+        .filter(|ep| !live.iter().any(|l| endpoint_matches(l, ep)))
+        .collect()
 }
 
 /// True when a peer-store host is dialable through an overlay transport:
@@ -28018,6 +28271,211 @@ addnode=host:notaport
             connected_utc: now_iso(),
             advertised: None,
         }
+    }
+
+    /// FULL-FLEET MESH (2026-12-07): the skip-set builder. This is the piece
+    /// that makes the mesh gate work — it must return ONLY live outbound
+    /// endpoints, because every endpoint it omits gets re-dialed on the next
+    /// tick and `evict_duplicate_peers` would churn the session it just made.
+    /// The dead/stale/inbound cases are the same defect shapes the old
+    /// single-peer gate guarded against; they must stay excluded here too.
+    /// FULL-FLEET MESH (Codex gate, 2026-12-07): the first cut truncated the
+    /// dial order to MESH_MAX_PARALLEL, so a fleet or peer store larger than
+    /// the window silently lost nodes. This exercises the PRODUCTION order
+    /// function and asserts every non-skipped target survives — the property
+    /// `connect_mesh` depends on when it windows `order` into batches.
+    #[test]
+    fn mesh_dial_order_covers_every_target_beyond_the_parallel_window() {
+        let socks = ("127.0.0.1".to_string(), 9050u16);
+        let i2p_socks = ("127.0.0.1".to_string(), 4447u16);
+        // Deliberately MORE targets than MESH_MAX_PARALLEL: 20 > 8.
+        let targets: Vec<PeerTarget> = (0..20)
+            .map(|i| {
+                PeerTarget::parse(
+                    &format!("node{i}.onion:24113"),
+                    &socks,
+                    &i2p_socks,
+                )
+                .expect("onion target parses")
+            })
+            .collect();
+
+        // No live peers: every target must be dialed, not just the first 8.
+        let order = mesh_dial_order(&targets, 0, &[]);
+        assert_eq!(
+            order.len(),
+            targets.len(),
+            "truncating to MESH_MAX_PARALLEL would silently drop fleet nodes"
+        );
+        assert_eq!(MESH_MAX_PARALLEL, 8);
+        // Every index appears exactly once (rotation must not duplicate or drop).
+        let mut seen = order.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), targets.len(), "no target dialed twice");
+
+        // Windowing still bounds CONCURRENCY without losing coverage.
+        let batches: Vec<&[usize]> = order.chunks(MESH_MAX_PARALLEL).collect();
+        assert_eq!(batches.len(), 3, "20 targets -> 8 + 8 + 4");
+        assert_eq!(batches.iter().map(|b| b.len()).sum::<usize>(), 20);
+
+        // Rotation shifts which target leads, but never changes the coverage.
+        let rotated = mesh_dial_order(&targets, 5, &[]);
+        assert_eq!(rotated.len(), targets.len());
+        assert_eq!(rotated[0], 5, "rotation start is honoured");
+        let mut rseen = rotated.clone();
+        rseen.sort_unstable();
+        assert_eq!(rseen, (0..20).collect::<Vec<usize>>());
+
+        // Skip entries (full host:port endpoints) are excluded, and the
+        // survivors are still all returned.
+        let live = vec!["node0.onion:24113".to_string(), "node9.onion:24113".into()];
+        let filtered = mesh_dial_order(&targets, 0, &live);
+        assert_eq!(filtered.len(), 18, "two live endpoints are skipped");
+        assert!(!filtered.contains(&0) && !filtered.contains(&9));
+    }
+
+    #[test]
+    fn mesh_skip_set_contains_only_live_outbound_endpoints() {
+        let now = Instant::now();
+        let fresh = OUTBOUND_FRESH_WINDOW;
+        // nothing connected: nothing to skip, the fan-out dials everything
+        assert!(live_outbound_endpoints(&[], now, fresh).is_empty());
+
+        // a fresh healthy outbound peer IS skipped (no re-dial churn).
+        // The skip entry must be the FULL host:port endpoint — that is what
+        // PeerTarget::endpoint() yields on the comparison side. Using the
+        // host-only `advertised` field here was a real bug caught by this
+        // test: nothing matched, so every target stayed "missing" forever
+        // and the fan-out re-dialed the whole fleet on every tick.
+        let mut ok = gate_peer(true, false, now);
+        ok.label = "out:aaa.onion:24113".into();
+        ok.advertised = Some("aaa.onion".into());
+        assert_eq!(
+            live_outbound_endpoints(&[ok], now, fresh),
+            vec!["aaa.onion:24113".to_string()],
+            "skip entries must be host:port, not the host-only advertised identity"
+        );
+
+        // a DEAD-flagged outbound is NOT skipped: the link is gone and the
+        // fan-out must be free to re-dial it (defect shape 1)
+        let mut dead = gate_peer(true, true, now);
+        dead.label = "out:bbb.onion:24113".into();
+        dead.advertised = Some("bbb.onion".into());
+        assert!(live_outbound_endpoints(&[dead], now, fresh).is_empty());
+
+        // a STALE outbound is NOT skipped (defect shape 2: hung session)
+        let mut stale = gate_peer(
+            true,
+            false,
+            now - OUTBOUND_FRESH_WINDOW - Duration::from_secs(1),
+        );
+        stale.label = "out:ccc.onion:24113".into();
+        stale.advertised = Some("ccc.onion".into());
+        assert!(live_outbound_endpoints(&[stale], now, fresh).is_empty());
+
+        // an INBOUND peer is NOT skipped: the fan-out dials OUTBOUND targets,
+        // and an inbound-only set must keep dialing toward the full mesh
+        let mut inbound = gate_peer(false, false, now);
+        inbound.label = "in:ddd.onion:24113".into();
+        inbound.advertised = Some("ddd.onion".into());
+        assert!(live_outbound_endpoints(&[inbound], now, fresh).is_empty());
+
+        // a label with no direction prefix passes through unchanged, so
+        // endpoint_matches still resolves it against a target endpoint
+        let mut bare = gate_peer(true, false, now);
+        bare.label = "eee.onion:24113".into();
+        bare.advertised = None;
+        assert_eq!(
+            live_outbound_endpoints(&[bare], now, fresh),
+            vec!["eee.onion:24113".to_string()]
+        );
+    }
+
+    /// FULL-FLEET MESH (2026-12-07): the regression this whole change exists
+    /// to fix. The OLD gate was `fresh_outbound_present` — ONE healthy
+    /// outbound peer suppressed all further dialing, so a node could never
+    /// hold more than one outbound link and the fleet could never form a
+    /// mesh. The NEW gate asks which known targets lack a live session, so
+    /// one healthy peer must NOT make the missing set empty while other
+    /// targets remain undialed.
+    #[test]
+    fn mesh_gate_keeps_dialing_while_any_known_target_lacks_a_session() {
+        const A: &str = "aaa.onion:24113";
+        const B: &str = "bbb.onion:24113";
+        const C: &str = "ccc.onion:24113";
+        let known = vec![A.to_string(), B.to_string(), C.to_string()];
+
+        // the OLD behaviour, for contrast: one live peer suppresses all
+        let mut one = gate_peer(true, false, Instant::now());
+        one.label = format!("out:{A}");
+        one.advertised = Some("aaa.onion".into());
+        assert!(
+            fresh_outbound_present(&[one], Instant::now(), OUTBOUND_FRESH_WINDOW),
+            "old gate: one healthy peer suppressed the entire rotation"
+        );
+
+        // the NEW behaviour: one live peer leaves B and C still missing.
+        // `live` carries FULL host:port endpoints — the shape
+        // live_outbound_endpoints actually returns.
+        let live = vec![A.to_string()];
+        let missing: Vec<String> = known
+            .iter()
+            .filter(|ep| !live.iter().any(|l| endpoint_matches(l, ep)))
+            .cloned()
+            .collect();
+        assert_eq!(missing, vec![B.to_string(), C.to_string()]);
+
+        // two live: only C remains
+        let live = vec![A.to_string(), B.to_string()];
+        let missing: Vec<String> = known
+            .iter()
+            .filter(|ep| !live.iter().any(|l| endpoint_matches(l, ep)))
+            .cloned()
+            .collect();
+        assert_eq!(missing, vec![C.to_string()]);
+
+        // full mesh reached: nothing missing, no fan-out queued
+        let live = vec![A.to_string(), B.to_string(), C.to_string()];
+        let missing: Vec<String> = known
+            .iter()
+            .filter(|ep| !live.iter().any(|l| endpoint_matches(l, ep)))
+            .cloned()
+            .collect();
+        assert!(missing.is_empty(), "a complete mesh queues no further dial");
+    }
+
+    /// FULL-FLEET MESH (2026-12-07): the seed floor. Every fleet node must be
+    /// a seed on BOTH transports, with the port each host actually listens
+    /// on — the C++ side forces one GetDefaultPort() for every seed, so a
+    /// mismatch here is exactly the class that made the 24113 nodes
+    /// unreachable from a 24112 default. This pins the port per host.
+    #[test]
+    fn default_peer_seeds_cover_the_whole_fleet_on_both_transports() {
+        let tor: Vec<&str> = DEFAULT_PEER_SEEDS
+            .iter()
+            .filter(|(k, _)| *k == "tor")
+            .map(|(_, v)| *v)
+            .collect();
+        let i2p: Vec<&str> = DEFAULT_PEER_SEEDS
+            .iter()
+            .filter(|(k, _)| *k == "i2p")
+            .map(|(_, v)| *v)
+            .collect();
+        // 4 fleet nodes x 2 transports
+        assert_eq!(tor.len(), 4, "every fleet node has a tor seed: {tor:?}");
+        assert_eq!(i2p.len(), 4, "every fleet node has an i2p seed: {i2p:?}");
+        // the fleet is NOT uniform: dns2/dns3/sami-pc are 24113, pi is 24112
+        assert!(tor.iter().any(|s| s.ends_with(":24113")));
+        assert!(tor.iter().any(|s| s.ends_with(":24112")));
+        // every seed is a real overlay endpoint, never a bare quad
+        assert!(tor.iter().all(|s| s.contains(".onion:")));
+        assert!(i2p.iter().all(|s| s.contains(".b32.i2p:")));
+        // no duplicate endpoints
+        let mut all: Vec<&str> = tor.iter().chain(i2p.iter()).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 8, "no seed endpoint is repeated");
     }
 
     /// (fleet-resilience) The dial-rotation gate must count only FRESH,
