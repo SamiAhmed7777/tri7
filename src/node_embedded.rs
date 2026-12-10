@@ -37307,11 +37307,16 @@ mod maturity_tests {
     /// then falls through to `.bak`, which opens ANOTHER migration store
     /// against that SAME index dir — two concurrent writers on one index.
     ///
-    /// The fix builds on THIS thread (`build_blocking`): the store is
-    /// guaranteed Ready-or-Failed before the reader can exist. This test
-    /// proves the guarantee the migration relies on — a blocking build
-    /// settles before returning, and a SECOND store over the same index dir
-    /// (the `.bak` fallback) still builds and serves without a race.
+    /// The fix builds on THIS thread (`build_blocking`). What this test
+    /// PROVES, and nothing more: (a) after `build_blocking` returns the store
+    /// has settled — Ready for a valid fixture, never Building; and (b) a
+    /// SECOND store over the same index dir (the `.bak`-fallback shape) still
+    /// builds to Ready and serves the genuine body.
+    ///
+    /// What it does NOT prove: that no builder thread survives. That property
+    /// is structural, not timing-tested — `build_blocking` contains no
+    /// `thread::spawn`, so there is no worker to survive it; a timing probe on
+    /// a one-frame fixture could pass even for the old detached build.
     #[test]
     fn migration_store_settles_before_returning_no_second_writer() {
         let b47 = block_from_hex(REAL_H2204147);
@@ -37336,16 +37341,18 @@ mod maturity_tests {
             Some(index.clone()),
         );
         store1.build_blocking(Some(mk_oracle()));
-        match store1.status() {
-            tri7_core::blockindex::StoreStatus::Ready { .. }
-            | tri7_core::blockindex::StoreStatus::Failed(_) => {}
-            tri7_core::blockindex::StoreStatus::Building { .. } => {
-                panic!("build_blocking must not return with the store still Building")
-            }
-            tri7_core::blockindex::StoreStatus::Unconfigured => {
-                panic!("store was configured; Unconfigured is impossible")
-            }
-        }
+        // A valid fixture must reach Ready INLINE — the build completed on
+        // this thread before the call returned. `Failed` here would mean the
+        // settlement happened but the store was unusable, which the migration
+        // could not distinguish from a timeout.
+        assert!(
+            matches!(
+                store1.status(),
+                tri7_core::blockindex::StoreStatus::Ready { .. }
+            ),
+            "build_blocking must return with the store Ready, got {:?}",
+            store1.status()
+        );
 
         // 2) the `.bak`-fallback scenario: a SECOND store over the SAME
         //    index dir must still build and serve — no concurrent writer.
