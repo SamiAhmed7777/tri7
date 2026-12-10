@@ -121,10 +121,30 @@ pub struct StakeCandidate {
     pub block_time: u32,
     pub tx_time: u32,
     pub tx_offset: u32,
+    /// Kind of the transaction that CREATED this prevout. Drives the
+    /// nCoinbaseMaturity gate: a coinbase/coinstake output may not be spent
+    /// until `spend_height - block_height >= COINBASE_MATURITY`.
+    pub source_kind: crate::kernel::SourceKind,
     /// Wallet key owning the prevout script (resolved before the search — the
     /// C++ keystore lookup inside CreateCoinStake would break the coin).
     pub secret: [u8; 32],
     pub pubkey: Vec<u8>,
+}
+
+/// Is this prevout spendable as a coinstake input at `new_height`?
+///
+/// Mirrors the C++ rule at main.cpp:2005-2012 — a coinbase/coinstake output may
+/// not be spent until `new_height - creation_height >= nCoinbaseMaturity`.
+/// Ordinary outputs are never gated.
+///
+/// Lives in the library (not inline in the miner) so it is directly testable:
+/// an inline filter had no test exercising it and a mutation disabling it
+/// survived review.
+pub fn candidate_is_mature(c: &StakeCandidate, new_height: usize) -> bool {
+    if !c.source_kind.is_gated() {
+        return true;
+    }
+    new_height.saturating_sub(c.block_height) >= crate::spend::COINBASE_MATURITY as usize
 }
 
 impl StakeCandidate {
@@ -236,6 +256,14 @@ pub fn create_coinstake(
     // wallet.cpp:2264-2364 — per-coin loop; the first solving coin wins.
     for coin in candidates {
         rep.coins_considered += 1;
+
+        // nCoinbaseMaturity (main.cpp:2005-2012): a coinbase/coinstake prevout
+        // cannot be spent until next_height - creation >= 7. Enforced HERE as
+        // well as at candidate selection so no caller can bypass it — a block
+        // built on an immature coinstake would be refused by the live guard.
+        if !candidate_is_mature(coin, next_height) {
+            continue;
+        }
 
         // THE CONTAINING BLOCK TIME COMES FROM THE CHAIN INDEX — the exact
         // expression check_proof_of_stake evaluates (kernel.rs
@@ -914,6 +942,7 @@ mod tests {
             block_time: BLOCK_TIME,
             tx_time: BLOCK_TIME,
             tx_offset: 181,
+            source_kind: crate::kernel::SourceKind::Ordinary,
             secret,
             pubkey: pubkey.to_vec(),
         }
@@ -929,6 +958,7 @@ mod tests {
                     tx_offset: c.tx_offset,
                     tx_time: c.tx_time,
                     value: c.value,
+                    source_kind: tri7_core::kernel::SourceKind::Ordinary,
                 },
             );
         }
@@ -1358,6 +1388,7 @@ mod tests {
             block_time: BLOCK_TIME,
             tx_time: BLOCK_TIME,
             tx_offset: 181,
+            source_kind: crate::kernel::SourceKind::Ordinary,
             secret,
             pubkey,
         };
@@ -1382,6 +1413,7 @@ mod tests {
             block_time: BLOCK_TIME,
             tx_time: BLOCK_TIME,
             tx_offset: 181,
+            source_kind: crate::kernel::SourceKind::Ordinary,
             secret,
             pubkey,
         };
@@ -1408,6 +1440,7 @@ mod tests {
             block_time: BLOCK_TIME,
             tx_time: BLOCK_TIME,
             tx_offset: 181,
+            source_kind: crate::kernel::SourceKind::Ordinary,
             secret,
             pubkey: pubkey.clone(),
         };

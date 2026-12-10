@@ -19,9 +19,10 @@
 //! pre-seam span, the seam and deep post-seam heights (see validate_pos).
 
 use crate::consensus::{
-    stake_kernel_hash, stake_weight_era, COIN, MODIFIER_INTERVAL, STAKE_MIN_AGE,
+    stake_kernel_hash, stake_weight_era, tx_is_coin_stake, COIN, MODIFIER_INTERVAL,
+    STAKE_MIN_AGE,
 };
-use crate::legacy::{sha256d, Block, Hash};
+use crate::legacy::{sha256d, Block, Hash, Tx};
 use crate::replay::ReplayIndex;
 use primitive_types::{U256, U512};
 
@@ -328,6 +329,18 @@ pub struct UtxoMeta {
     pub tx_offset: u32,
     pub tx_time: u32,
     pub value: i64,
+    /// What kind of tx created this output — only `Coinbase` and `Coinstake`
+    /// outputs must reach nCoinbaseMaturity depth before they may be spent
+    /// (main.cpp:2007-2011, `entry.fCoinBase || entry.fCoinStake`).
+    /// Without this the maturity rule cannot be applied to a prevout, because
+    /// the map is keyed by (txid, n) and the creating tx is not otherwise
+    /// reachable. Set at every construction site from the creating tx's shape.
+    ///
+    /// This mirrors C++'s TWO independent flags rather than one bool, because
+    /// the refusal message names the kind (`entry.fCoinBase ? "coinbase" :
+    /// "coinstake"`) and that string is what an operator reads when a block is
+    /// refused. It must describe the CREATING tx — never the spending tx.
+    pub source_kind: SourceKind,
 }
 
 /// UTXO set keyed by (txid, n), built during forward replay. Empty-marker
@@ -359,6 +372,78 @@ fn set_addr(
             addrs.remove(key);
         }
     }
+}
+
+/// What kind of transaction created an output. Mirrors C++'s pair of entry
+/// flags `fCoinBase` / `fCoinStake` (main.h:478) — kept as ONE enum because
+/// they are mutually exclusive and the refusal message needs to name which.
+///
+/// Serialized as a STRING (not a variant index) because it is persisted inside
+/// `BlockRec.immature_outs` in tipstate.json: a variant-index encoding would
+/// silently reinterpret every stored record if a variant were ever inserted
+/// or reordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SourceKind {
+    /// An ordinary output: no maturity gate.
+    Ordinary,
+    /// Created by a coinbase (`CTransaction::IsCoinBase()`, main.h:624).
+    Coinbase,
+    /// Created by a coinstake (`CTransaction::IsCoinStake()`, main.h:627).
+    Coinstake,
+}
+
+impl SourceKind {
+    /// Does an output of this kind carry the nCoinbaseMaturity spend gate?
+    pub fn is_gated(self) -> bool {
+        matches!(self, SourceKind::Coinbase | SourceKind::Coinstake)
+    }
+    /// The noun C++ prints in the refusal (main.cpp:2010).
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::Coinbase => "coinbase",
+            SourceKind::Coinstake => "coinstake",
+            SourceKind::Ordinary => "ordinary",
+        }
+    }
+    /// Parse the `prev_kind` string the wallet UTXO dump carries.
+    ///
+    /// Returns `None` for an unknown/missing value. Callers MUST treat `None`
+    /// as "cannot classify" and FAIL CLOSED — an earlier version mapped unknown
+    /// to `Ordinary`, which let a miner stake a coin it could not prove was
+    /// spendable, bypassing the maturity gate entirely.
+    pub fn from_prev_kind(s: &str) -> Option<Self> {
+        match s {
+            "coinbase" => Some(SourceKind::Coinbase),
+            "coinstake" => Some(SourceKind::Coinstake),
+            "ordinary" | "regular" => Some(SourceKind::Ordinary),
+            _ => None,
+        }
+    }
+}
+
+/// Classify the CREATING tx of an output. Mirrors `CTransaction::IsCoinBase()`
+/// / `IsCoinStake()` (main.h:624-628) exactly: a coinstake is a non-coinbase tx
+/// with >= 2 outputs whose first output is EMPTY (value 0 AND empty script).
+///
+/// ORDER MATTERS: a coinbase is checked first, exactly as C++ does, so a
+/// null-input tx is never misreported as a coinstake.
+pub fn tx_source_kind(tx: &Tx) -> SourceKind {
+    let is_coinbase = tx.vin.len() == 1
+        && tx.vin[0].prev_hash == [0u8; 32]
+        && tx.vin[0].prev_n == u32::MAX;
+    if is_coinbase {
+        SourceKind::Coinbase
+    } else if tx_is_coin_stake(tx) {
+        SourceKind::Coinstake
+    } else {
+        SourceKind::Ordinary
+    }
+}
+
+/// True when `tx` is a coinbase or a coinstake — the two creating-tx kinds
+/// whose outputs carry the nCoinbaseMaturity spend gate (main.cpp:2007-2011).
+pub fn tx_is_immature_source(tx: &Tx) -> bool {
+    tx_source_kind(tx).is_gated()
 }
 
 impl UtxoSet {
@@ -398,6 +483,7 @@ impl UtxoSet {
                     self.addrs.remove(&key);
                 }
             }
+            let source_kind = tx_source_kind(tx);
             for (n, vout) in tx.vout.iter().enumerate() {
                 let is_empty = vout.value == 0 && vout.script_pubkey.is_empty();
                 if !is_empty {
@@ -409,6 +495,7 @@ impl UtxoSet {
                             tx_offset: offset,
                             tx_time: tx.time,
                             value: vout.value,
+                            source_kind,
                         },
                     );
                     set_addr(&mut self.addrs, &key, &vout.script_pubkey);
@@ -490,6 +577,7 @@ impl UtxoSet {
                     }
                 }
             }
+            let source_kind = tx_source_kind(tx);
             for (n, vout) in tx.vout.iter().enumerate() {
                 let is_empty = vout.value == 0 && vout.script_pubkey.is_empty();
                 if !is_empty {
@@ -503,6 +591,7 @@ impl UtxoSet {
                                 tx_offset: offset,
                                 tx_time: tx.time,
                                 value: vout.value,
+                                source_kind,
                             },
                         )
                         .is_some()
@@ -594,6 +683,7 @@ impl OutputIndex {
                     }
                 }
             }
+            let source_kind = tx_source_kind(tx);
             for (n, vout) in tx.vout.iter().enumerate() {
                 let is_empty = vout.value == 0 && vout.script_pubkey.is_empty();
                 if !is_empty {
@@ -607,6 +697,7 @@ impl OutputIndex {
                                 tx_offset: offset,
                                 tx_time: tx.time,
                                 value: vout.value,
+                                source_kind,
                             },
                         )
                         .is_some()
