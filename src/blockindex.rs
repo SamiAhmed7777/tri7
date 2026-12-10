@@ -1398,6 +1398,20 @@ impl BlockStore {
             .expect("spawn blockidx thread");
     }
 
+    /// Build the index ON THE CALLING THREAD and publish it before returning.
+    ///
+    /// `spawn_build` DETACHES: its worker can outlive the caller and keep
+    /// writing `<cache_dir>` long after the caller gave up. A caller that must
+    /// not leave a writer behind uses this instead — the legacy-state
+    /// migration opens a SECOND store over the same blocks file, and a
+    /// detached builder that survived a readiness timeout could still be
+    /// writing the shared index dir when the node's own store starts (or when
+    /// the `.bak` fallback opens yet another migration store). When this
+    /// returns, the store is Ready or Failed and NO thread survives it.
+    pub fn build_blocking(self: &Arc<Self>, oracle: Option<BuildOracle>) {
+        Arc::clone(self).build(oracle);
+    }
+
     fn build(self: Arc<Self>, oracle: Option<BuildOracle>) {
         let started = Instant::now();
         let outcome: Result<IndexBuild, String> = (|| {
