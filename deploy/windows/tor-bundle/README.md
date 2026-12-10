@@ -14,11 +14,11 @@ client-only torrc.
 
 | field | value |
 |---|---|
-| version | **16.0.3** (latest torbrowser release shipping a Windows expert bundle; 16.0.2 is Android-only; 16.0.1 was removed from dist.torproject.org on/before 2026-11-25 — the pinned URL began 404ing, which is what forced this bump) |
-| file | `tor-expert-bundle-windows-x86_64-16.0.3.tar.gz` |
-| URL | `https://dist.torproject.org/torbrowser/16.0.3/tor-expert-bundle-windows-x86_64-16.0.3.tar.gz` |
-| SHA256 | `b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1` |
-| source of digest | official signed `sha256sums-signed-build.txt` for 16.0.3 (digest cross-checked against a local HTTPS download 2026-11-25) |
+| version | **16.0.4** (latest torbrowser release shipping a Windows expert bundle; 16.0.2 is Android-only; 16.0.1 was removed from dist.torproject.org on/before 2026-11-25 and 16.0.3 on/before 2026-12-10 — each pinned URL began 404ing, which is what forced these bumps) |
+| file | `tor-expert-bundle-windows-x86_64-16.0.4.tar.gz` |
+| URL | `https://dist.torproject.org/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz` |
+| SHA256 | `a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9` |
+| source of digest | official signed `sha256sums-signed-build.txt` for 16.0.4 (digest cross-checked against a local HTTPS download 2026-12-10, 23,887,396 bytes) |
 
 To bump: change the version + digest in **both** the CI step (hardcoded
 `$ver` / `$want`) and this file, verify the digest against the signed
@@ -26,7 +26,7 @@ To bump: change the version + digest in **both** the CI step (hardcoded
 
 ## What ships
 
-`tor.exe` only. The 16.0.3 windows expert bundle tor binary is statically
+`tor.exe` only. The 16.0.4 windows expert bundle tor binary is statically
 linked (no DLLs); geoip data, pluggable transports and docs from the bundle
 are deliberately not shipped — the wallet uses tor as a client-only SOCKS
 provider, nothing else.
