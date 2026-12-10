@@ -7450,7 +7450,7 @@ impl std::fmt::Display for LoadError {
 
 fn load_state(cfg: &Config) -> Result<ChainState, LoadError> {
     let path = state_path(cfg);
-    match load_state_from(&path) {
+    match load_state_from(&path, cfg) {
         Ok(st) => Ok(st),
         Err(e) => {
             // A migration refusal is NOT a durability problem — never let the
@@ -7463,7 +7463,7 @@ fn load_state(cfg: &Config) -> Result<ChainState, LoadError> {
             // for this. Only when BOTH fail does the error escape (and the
             // caller then takes the seed path instead of dying).
             let bak = path.with_extension("json.bak");
-            match load_state_from(&bak) {
+            match load_state_from(&bak, cfg) {
                 Ok(st) => {
                     log(&format!(
                         "tipstate.json unusable ({}): recovered from {} (previous good state)",
@@ -7543,23 +7543,167 @@ fn rebuild_record_from_block(rec: &mut BlockRec, block: &Block) {
     rec.immature_outs = immature_outs;
 }
 
-/// Production body source: the local block store.
-fn body_from_live_store(h: u64) -> Option<Block> {
-    let store = live_store();
-    store.as_ref().and_then(|s| match s.raw_body_by_height(h) {
-        Ok(Some(raw)) => {
-            let mut reader = Reader::new(&raw);
-            match Block::read(&mut reader) {
-                Ok(b) if reader.expect_done().is_ok() => Some(b),
-                _ => None,
+/// How long the migration waits for its dedicated block store to finish
+/// building before failing closed. Cache-first: a warm index returns at once,
+/// a cold ~1 GB store needs a full scan.
+const MIGRATION_STORE_READY_SECS: u64 = 900;
+
+/// BOOT-ORDER FIX (deployment blocker, 2026-12-09): the migration reads block
+/// bodies through the local store, but at `load_state` time the global
+/// `LIVE_STORE` is NOT registered — `set_live_store` runs later in
+/// `main_args`. Reading through `live_store()` therefore ALWAYS yielded `None`
+/// and every legacy node refused to start with "block bodies unavailable",
+/// even with a complete store on disk (proven against a copy of live state).
+///
+/// Open a DEDICATED store here and build it with an oracle derived from the
+/// state file itself — the same window the node will thread — then wait for
+/// Ready before reading. This runs before the main store exists, so there is
+/// never a second writer.
+///
+/// FAIL CLOSED: if the store cannot be resolved, built, or readied, the
+/// reader yields `None` for every height and `migrate_legacy_records_with`
+/// refuses to start the node. Never silently unenforced.
+fn migration_body_reader(cfg: &Config, f: &TipStateFile) -> Box<dyn Fn(u64) -> Option<Block>> {
+    let unavailable: Box<dyn Fn(u64) -> Option<Block>> = Box::new(|_| None);
+
+    let Some(blocks) = resolve_blocks_file(cfg) else {
+        log("records migration: no blocks file configured — cannot rebuild maturity evidence");
+        return unavailable;
+    };
+
+    // ORACLE CONTIGUITY (fail closed). `BuildOracle` is documented as
+    // `hashes[h - base]` for h in [base..=tip], and `build_index` reads it by
+    // that index (`o.hashes[(cand - o.base) as usize]`) and builds its
+    // hash->height map as `hashes[i] -> base + i`. A window whose entries are
+    // NOT contiguous from `window_base` would therefore thread the WRONG block
+    // onto a height — and the migration would rebuild maturity evidence from a
+    // body that is not the block at that height. That is a silent consensus
+    // fail-open, so refuse instead of guessing.
+    let mut hashes = Vec::with_capacity(f.entries.len());
+    for (i, rec) in f.entries.iter().enumerate() {
+        let want_height = f.window_base + i as u64;
+        if rec.height != want_height {
+            log(&format!(
+                "records migration: window is not contiguous — entry {i} is h{} but the \
+                 oracle needs h{want_height}; refusing to rebuild evidence from misaligned \
+                 heights",
+                rec.height
+            ));
+            return unavailable;
+        }
+        match tri7_core::p2p::display_to_internal(&rec.hash) {
+            Ok(h) => hashes.push(h),
+            Err(e) => {
+                log(&format!(
+                    "records migration: unreadable entry hash at h{}: {e}",
+                    rec.height
+                ));
+                return unavailable;
             }
         }
-        _ => None,
+    }
+    if hashes.is_empty() {
+        log("records migration: state window is empty — cannot rebuild maturity evidence");
+        return unavailable;
+    }
+    let oracle_base = f.window_base;
+    let oracle_tip = oracle_base + (hashes.len() as u64) - 1;
+    let oracle_hashes = hashes.clone();
+    let oracle = tri7_core::blockindex::BuildOracle {
+        base: oracle_base,
+        tip: oracle_tip,
+        hashes,
+    };
+
+    let store = tri7_core::blockindex::BlockStore::new(
+        Some(blocks.clone()),
+        Some(cfg.index_dir.clone()),
+    );
+    store.spawn_build(Some(oracle));
+
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(MIGRATION_STORE_READY_SECS);
+    loop {
+        match store.status() {
+            tri7_core::blockindex::StoreStatus::Ready { .. } => break,
+            tri7_core::blockindex::StoreStatus::Failed(e) => {
+                log(&format!("records migration: block store build failed: {e}"));
+                return unavailable;
+            }
+            tri7_core::blockindex::StoreStatus::Unconfigured => {
+                log("records migration: block store unconfigured — cannot rebuild evidence");
+                return unavailable;
+            }
+            tri7_core::blockindex::StoreStatus::Building { .. } => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            log(&format!(
+                "records migration: block store not ready after {MIGRATION_STORE_READY_SECS}s — \
+                 cannot rebuild maturity evidence"
+            ));
+            return unavailable;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    log(&format!(
+        "records migration: block store ready — rebuilding maturity evidence from {}",
+        blocks.display()
+    ));
+    // BODY-vs-ORACLE (fail closed). `raw_body_by_height` proves the body only
+    // against the height map the build derived FROM THIS SAME ORACLE, so a
+    // mis-threaded index would pass its own check. Re-verify the decoded
+    // block's hash against the state window's hash for that height — the
+    // migration must never rebuild a record from a body that is not the block
+    // the state says is at that height.
+    Box::new(move |h: u64| {
+        if h < oracle_base {
+            return None;
+        }
+        let idx = (h - oracle_base) as usize;
+        let Some(want) = oracle_hashes.get(idx).copied() else {
+            return None; // outside the verified window
+        };
+        let raw = match store.raw_body_by_height(h) {
+            Ok(Some(raw)) => raw,
+            _ => return None,
+        };
+        decode_body_for_window(&raw, &want, h)
     })
 }
 
-fn migrate_legacy_records(f: &mut TipStateFile, base: u64) -> Result<usize, String> {
-    migrate_legacy_records_with(f, base, body_from_live_store)
+/// Decode a stored frame body and prove it IS the block the state window names
+/// at height `h`.
+///
+/// Fail closed on every path: an undecodable body, trailing bytes, or a hash
+/// that is not the window's hash yields `None`, which makes
+/// `migrate_legacy_records_with` refuse the migration rather than rebuild a
+/// record from the wrong block.
+fn decode_body_for_window(raw: &[u8], want: &Hash, h: u64) -> Option<Block> {
+    let mut reader = Reader::new(raw);
+    let block = match Block::read(&mut reader) {
+        Ok(b) if reader.expect_done().is_ok() => b,
+        _ => return None,
+    };
+    if block.hash() != *want {
+        log(&format!(
+            "records migration: body at h{h} is not the block the state window names \
+             ({} != {}) — refusing this height",
+            tri7_core::p2p::internal_to_display(&block.hash()),
+            tri7_core::p2p::internal_to_display(want)
+        ));
+        return None;
+    }
+    Some(block)
+}
+
+fn migrate_legacy_records(
+    f: &mut TipStateFile,
+    base: u64,
+    cfg: &Config,
+) -> Result<usize, String> {
+    let reader = migration_body_reader(cfg, f);
+    migrate_legacy_records_with(f, base, |h| reader(h))
 }
 
 fn migrate_legacy_records_with(
@@ -7594,7 +7738,7 @@ fn migrate_legacy_records_with(
     Ok(rebuilt)
 }
 
-fn load_state_from(path: &Path) -> Result<ChainState, LoadError> {
+fn load_state_from(path: &Path, cfg: &Config) -> Result<ChainState, LoadError> {
     let text = std::fs::read_to_string(path).map_err(|e| LoadError::Unusable(e.to_string()))?;
     let mut f: TipStateFile =
         serde_json::from_str(&text).map_err(|e| LoadError::Unusable(e.to_string()))?;
@@ -7608,7 +7752,7 @@ fn load_state_from(path: &Path) -> Result<ChainState, LoadError> {
         // `f` is mutably borrowed by the call
         let window_base = f.window_base;
         let prior_schema = f.records_schema;
-        let rebuilt = migrate_legacy_records(&mut f, window_base)
+        let rebuilt = migrate_legacy_records(&mut f, window_base, cfg)
             .map_err(LoadError::MigrationRefused)?;
         log(&format!(
             "records migration: rebuilt maturity evidence for {} record(s) from block bodies \
@@ -37068,8 +37212,12 @@ mod maturity_tests {
         assert_eq!(meta.height as u64 + 2_204_100, 2_204_147);
     }
 
-    /// When block bodies are unavailable the migration must REFUSE, never
-    /// continue with maturity evidence absent.
+    /// When block bodies are unavailable the PRODUCTION migration must REFUSE,
+    /// never continue with maturity evidence absent.
+    ///
+    /// Drives `migrate_legacy_records` (the production entry, which resolves and
+    /// builds its own store) against a cfg with no blocks file, so the body
+    /// reader is unavailable for every height.
     #[test]
     fn migration_refuses_when_bodies_are_unavailable() {
         let mut f: TipStateFile = serde_json::from_value(serde_json::json!({
@@ -37081,7 +37229,9 @@ mod maturity_tests {
             "blocks": [{"height": 999_999_999u64, "spends": [], "outs": []}],
         }))
         .expect("legacy file must deserialize");
-        let err = migrate_legacy_records(&mut f, 100)
+        let dir = crate::testsupport::test_dir("tri7-mig-refuse");
+        let cfg = migration_test_cfg(&dir.path().join("blk0001.dat"), &dir.path().join("index"));
+        let err = migrate_legacy_records(&mut f, 100, &cfg)
             .expect_err("a height with no body must stop the migration");
         assert!(
             err.contains("cannot be migrated"),
@@ -37095,6 +37245,211 @@ mod maturity_tests {
             f.records_schema, 0,
             "a failed migration must NOT stamp the file as current"
         );
+    }
+
+    /// THE BOOT-ORDER REGRESSION (deployment blocker, 2026-12-09).
+    ///
+    /// The production migration used to read bodies through `live_store()`,
+    /// which is only registered AFTER `load_state` in `main_args`. Every
+    /// legacy node therefore refused to start with "block bodies unavailable"
+    /// even with a complete store on disk. This test drives the PRODUCTION
+    /// entry against a REAL on-disk store and requires it to SUCCEED — it
+    /// fails against the old `live_store()` reader.
+    #[test]
+    fn production_migration_reads_bodies_from_its_own_store() {
+        let b47 = block_from_hex(REAL_H2204147);
+        let dir = crate::testsupport::test_dir("tri7-mig-ownstore");
+        let blocks = dir.path().join("blk0001.dat");
+        let index = dir.path().join("index");
+
+        // a REAL on-disk store holding the real h2204147 frame — exactly what
+        // the node finds at boot. The production migration must open it ITSELF
+        // (the old `live_store()` reader never saw one at `load_state` time).
+        std::fs::write(&blocks, frame_of(&b47)).expect("write the fixture store");
+
+        let mut f: TipStateFile = serde_json::from_value(serde_json::json!({
+            "height": 2_204_147u64,
+            "blockhash": "d5eb9ff48ed26d3f4a356ab31f55fcb02ee6fc918e2d481fbfa367e3532b23a0",
+            "updated_utc": "",
+            "window_base": 2_204_147u64,
+            "entries": [{
+                "height": 2_204_147u64,
+                "hash": "d5eb9ff48ed26d3f4a356ab31f55fcb02ee6fc918e2d481fbfa367e3532b23a0",
+                "prev": "00",
+                "time": 0u32, "bits": 0u32, "pos": true, "entropy": 0u8,
+                "modifier": 0u64, "generated": false, "proof": "00", "checksum": 0u32,
+            }],
+            "blocks": [{"height": 2_204_147u64, "spends": [], "outs": []}],
+        }))
+        .expect("legacy file must deserialize");
+
+        let cfg = migration_test_cfg(&blocks, &index);
+        let rebuilt = migrate_legacy_records(&mut f, 2_204_147, &cfg)
+            .expect("the PRODUCTION migration must read its own store and succeed");
+        assert_eq!(rebuilt, 1);
+        assert_eq!(f.records_schema, RECORDS_SCHEMA_VERSION);
+        assert!(
+            !f.blocks[0].immature_outs.is_empty(),
+            "the production path must actually rebuild the gated output"
+        );
+        assert!(
+            f.blocks[0]
+                .immature_outs
+                .iter()
+                .any(|(_, _, k)| *k == tri7_core::kernel::SourceKind::Coinstake),
+            "the real h2204147 coinstake output must come back as Coinstake"
+        );
+    }
+
+    /// A body that is NOT the block the state window names must be refused —
+    /// the migration may never rebuild a record from the wrong block. This is
+    /// the check `raw_body_by_height` cannot make for itself: it proves a body
+    /// against the height map the build derived from the SAME oracle.
+    #[test]
+    fn body_that_is_not_the_window_block_is_refused() {
+        let b47 = block_from_hex(REAL_H2204147);
+        let b51 = block_from_hex(REAL_H2204151);
+        let raw47 = b47.serialize();
+
+        // the right body for the right hash
+        assert!(
+            decode_body_for_window(&raw47, &b47.hash(), 2_204_147).is_some(),
+            "the genuine body must decode against its own hash"
+        );
+        // the right body against the WRONG window hash — must refuse
+        assert!(
+            decode_body_for_window(&raw47, &b51.hash(), 2_204_147).is_none(),
+            "a body whose hash is not the window's hash must be refused"
+        );
+        // trailing garbage must refuse, not silently truncate
+        let mut padded = raw47.clone();
+        padded.push(0x00);
+        assert!(
+            decode_body_for_window(&padded, &b47.hash(), 2_204_147).is_none(),
+            "a body with trailing bytes must be refused"
+        );
+        // an undecodable body must refuse
+        assert!(
+            decode_body_for_window(&[0x01, 0x02, 0x03], &b47.hash(), 2_204_147).is_none(),
+            "an undecodable body must be refused"
+        );
+    }
+
+    /// A window whose entries are NOT contiguous from `window_base` must be
+    /// refused: `BuildOracle` is `hashes[h - base]` and `build_index` builds
+    /// its hash->height map as `hashes[i] -> base + i`, so a gap would thread
+    /// the wrong block onto a height.
+    #[test]
+    fn non_contiguous_window_is_refused() {
+        let b47 = block_from_hex(REAL_H2204147);
+        let dir = crate::testsupport::test_dir("tri7-mig-gap");
+        let blocks = dir.path().join("blk0001.dat");
+        let index = dir.path().join("index");
+        std::fs::write(&blocks, frame_of(&b47)).expect("write the fixture store");
+
+        // entries claim h2204147 then h2204149 — a hole at h2204148.
+        // BOTH hashes are REAL, VALID display hex: the only thing that may
+        // refuse here is the contiguity guard. (An earlier version used an
+        // unparseable hash and passed for the wrong reason — mutant N3
+        // survived it.)
+        let h47 = "d5eb9ff48ed26d3f4a356ab31f55fcb02ee6fc918e2d481fbfa367e3532b23a0";
+        let h51 = "a4cd2adc7566f5718e1c04f0cf41b83ba8b326f0acb532d883e9d1cef9799aad";
+        assert!(
+            tri7_core::p2p::display_to_internal(h47).is_ok()
+                && tri7_core::p2p::display_to_internal(h51).is_ok(),
+            "both fixture hashes must parse — otherwise this test proves nothing"
+        );
+        let mut f: TipStateFile = serde_json::from_value(serde_json::json!({
+            "height": 2_204_149u64,
+            "blockhash": "aa",
+            "updated_utc": "",
+            "window_base": 2_204_147u64,
+            "entries": [
+                {
+                    "height": 2_204_147u64,
+                    "hash": h47,
+                    "prev": "00",
+                    "time": 0u32, "bits": 0u32, "pos": true, "entropy": 0u8,
+                    "modifier": 0u64, "generated": false, "proof": "00", "checksum": 0u32,
+                },
+                {
+                    "height": 2_204_149u64,
+                    "hash": h51,
+                    "prev": "00",
+                    "time": 0u32, "bits": 0u32, "pos": true, "entropy": 0u8,
+                    "modifier": 0u64, "generated": false, "proof": "00", "checksum": 0u32,
+                },
+            ],
+            "blocks": [{"height": 2_204_147u64, "spends": [], "outs": []}],
+        }))
+        .expect("legacy file must deserialize");
+
+        let cfg = migration_test_cfg(&blocks, &index);
+        let err = migrate_legacy_records(&mut f, 2_204_147, &cfg)
+            .expect_err("a non-contiguous window must refuse, never mis-thread heights");
+        assert!(
+            err.contains("cannot be migrated"),
+            "the refusal must be explicit: {err}"
+        );
+        assert_eq!(
+            f.records_schema, 0,
+            "a refused migration must NOT stamp the file as current"
+        );
+    }
+
+    /// A cfg for the migration tests: only the store paths matter.
+    fn migration_test_cfg(blocks: &Path, index: &Path) -> Config {
+        Config {
+            no_proxy: true,
+            peers: Vec::new(),
+            socks: ("127.0.0.1".into(), 9050),
+            listen_bind: "127.0.0.1".into(),
+            listen_port: None,
+            static_mode: true,
+            peer_quiet_secs: 600,
+            advance_quiet_secs: 1800,
+            rpc_host: "127.0.0.1".into(),
+            rpc_port: 19112,
+            conf_path: PathBuf::from("/tmp/tri7-mig-test/conf"),
+            archive: String::new(),
+            state_dir: blocks.parent().unwrap().to_path_buf(),
+            seconds: 0,
+            backfill_headers: 0,
+            backfill_blocks: 0,
+            reseed: false,
+            forever: false,
+            status: false,
+            max_write_age: 600,
+            summary_out: None,
+            rpc_enabled: false,
+            rpc_bind: "127.0.0.1".into(),
+            rpc_listen_port: 0,
+            rpc_max_body: 1 << 20,
+            rpc_debug: false,
+            proxy_timeout_secs: 5,
+            blocks_file: Some(blocks.to_path_buf()),
+            balances_path: PathBuf::from("/tmp/tri7-mig-test/balances.json"),
+            balances_build: false,
+            balances_file_order: false,
+            wallet_utxos_path: PathBuf::from("/tmp/tri7-mig-test/wallet_utxos.json"),
+            index_dir: index.to_path_buf(),
+            stake: None,
+            reserve_sats: 0,
+            stake_tick_secs: 15,
+            wallet_path: None,
+            i2p_socks: ("127.0.0.1".into(), 4447),
+            sync_from_zero: false,
+            explicit_peers: false,
+            new_wallet: None,
+            sync_workers: 8,
+            full_validate: false,
+        }
+    }
+
+    /// The on-disk frame envelope the store expects: `Block::serialize()` is
+    /// exactly the frame body, `encode_frame` adds the magic+len envelope.
+    fn frame_of(b: &Block) -> Vec<u8> {
+        tri7_core::blockindex::encode_frame(&b.serialize())
     }
 
     #[test]
