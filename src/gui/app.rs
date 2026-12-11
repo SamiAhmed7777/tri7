@@ -2068,8 +2068,9 @@ impl eframe::App for Tri7App {
         // default — an unfocused/covered window froze every poll cadence
         // (refresh, ensure_running/token handoff, status) until the operator
         // interacted, which is exactly the "GUI doesn't match the daemon"
-        // class. A 2s repaint keeps every cadence live in the background.
-        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        // class. A 1s repaint lets the lightweight 2s chain-height poll move
+        // the green status number promptly after every accepted block.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         self.poll_ticker = self.poll_ticker.wrapping_add(1);
         // live-panel polling: staking + peers — by TIME, at least 5 s apart
         // (2026-11-28). This was `poll_ticker % 10 == 0`, once per ten frames,
@@ -2083,10 +2084,13 @@ impl eframe::App for Tri7App {
         if self.st.maybe_peers_poll() {
             self.st.peers_poll_action();
         }
-        // live sync progress: poll getsyncinfo every ~5s so the status bar
-        // tracks the daemon's from-zero walk in near-real-time (Sami: "it
-        // should show this on the UI") — also on the load screen: the daemon
-        // syncs regardless of whether a wallet is open
+        // The bottom green line is a live block-height display. Poll only
+        // getsyncinfo every 2s so a newly accepted block updates promptly,
+        // without running the expensive wallet/history refresh each time.
+        if self.st.maybe_sync_height_poll() {
+            self.st.refresh_sync_height_action();
+        }
+        // Full status/balance/UTXO refresh stays on its slower cadence.
         if self.poll_ticker % 10 == 5 {
             self.st.refresh_debug_info_action();
         }

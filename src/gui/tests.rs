@@ -5327,9 +5327,11 @@ fn live_polls_are_due_by_time_not_by_frame_count() {
     // never polled: due at once
     assert!(st.maybe_staking_poll(), "first staking poll is due immediately");
     assert!(st.maybe_peers_poll(), "first peers poll is due immediately");
+    assert!(st.maybe_sync_height_poll(), "first height poll is due immediately");
     // just polled: not due
     assert!(!st.maybe_staking_poll());
     assert!(!st.maybe_peers_poll());
+    assert!(!st.maybe_sync_height_poll());
 
     // the pure rule at its edges
     let now = Instant::now();
@@ -5340,11 +5342,62 @@ fn live_polls_are_due_by_time_not_by_frame_count() {
     assert!(!AppState::live_poll_due(Some(now + Duration::from_secs(60)), now));
     assert_eq!(AppState::LIVE_POLL_EVERY_SECS, 5.0);
 
-    // two independent clocks: staking overdue, peers fresh
+    // Status height has its own shorter, exact two-second cadence: this is
+    // what makes "Up to date (block N)" move after every accepted block.
+    assert!(AppState::sync_height_poll_due(None, now));
+    assert!(!AppState::sync_height_poll_due(Some(now), now));
+    assert!(!AppState::sync_height_poll_due(
+        Some(now - Duration::from_millis(1_900)),
+        now
+    ));
+    assert!(AppState::sync_height_poll_due(
+        Some(now - Duration::from_millis(2_100)),
+        now
+    ));
+    assert_eq!(AppState::SYNC_HEIGHT_POLL_EVERY_SECS, 2.0);
+
+    // three independent clocks: staking overdue, peers and height fresh
     st.last_staking_poll = Some(Instant::now() - Duration::from_secs(6));
     st.last_peers_poll = Some(Instant::now() - Duration::from_secs(1));
+    st.last_sync_height_poll = Some(Instant::now() - Duration::from_secs(1));
     assert!(st.maybe_staking_poll());
     assert!(!st.maybe_peers_poll());
+    assert!(!st.maybe_sync_height_poll());
+}
+
+#[test]
+fn live_sync_rpc_updates_the_exact_green_status_height() {
+    use crate::gui::app_state::AppState;
+    use crate::gui::state as gs;
+
+    let mut st = AppState::new(gs::UiConfig::default());
+    st.apply_sync_height_value(&serde_json::json!({
+        "syncing": false,
+        "phase": "follow",
+        "height": 2_229_862u64,
+        "network_height": 2_229_862u64,
+        "body": {}
+    }));
+    assert_eq!(
+        st.daemon_sync_display(),
+        (1.0, "Up to date (block 2229862)".to_string())
+    );
+    assert_eq!(st.status_blocks_label(), "Up to date (block 2229862)");
+
+    // The next accepted block replaces the same lightweight status fields;
+    // no balance, history, UTXO, or peer refresh is involved.
+    st.apply_sync_height_value(&serde_json::json!({
+        "syncing": false,
+        "phase": "follow",
+        "height": 2_229_863u64,
+        "network_height": 2_229_863u64,
+        "body": {}
+    }));
+    assert_eq!(
+        st.daemon_sync_display(),
+        (1.0, "Up to date (block 2229863)".to_string())
+    );
+    assert_eq!(st.status_blocks_label(), "Up to date (block 2229863)");
 }
 
 /// the header must not promise a restart that cannot happen. The witness

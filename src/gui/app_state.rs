@@ -652,6 +652,10 @@ pub struct AppState {
     /// needs; five seconds is plenty for a panel.
     pub last_staking_poll: Option<std::time::Instant>,
     pub last_peers_poll: Option<std::time::Instant>,
+    /// Lightweight status-bar height poll. Separate from the full wallet
+    /// refresh so each accepted block can move the green block number without
+    /// re-fetching history, UTXOs, peers and balances.
+    pub last_sync_height_poll: Option<std::time::Instant>,
 
     /// last time the full wallet history was pulled (multi-MB payload —
     /// fetched at most every 30 s, not on every status tick)
@@ -803,6 +807,7 @@ impl AppState {
             last_auto_refresh: None,
             last_staking_poll: None,
             last_peers_poll: None,
+            last_sync_height_poll: None,
             dialogs: Dialogs::default(),
             status_log,
             explorer,
@@ -2929,6 +2934,70 @@ impl AppState {
     pub(crate) fn live_poll_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
         last.map(|t| now.saturating_duration_since(t).as_secs_f32() >= Self::LIVE_POLL_EVERY_SECS)
             .unwrap_or(true)
+    }
+
+    /// The bottom status bar is a live chain-height instrument, not a cached
+    /// summary. Two seconds is short enough to show the next accepted block
+    /// promptly while the call itself remains one small getsyncinfo RPC.
+    pub const SYNC_HEIGHT_POLL_EVERY_SECS: f32 = 2.0;
+
+    pub(crate) fn sync_height_poll_due(
+        last: Option<std::time::Instant>,
+        now: std::time::Instant,
+    ) -> bool {
+        last.map(|t| {
+            now.saturating_duration_since(t).as_secs_f32() >= Self::SYNC_HEIGHT_POLL_EVERY_SECS
+        })
+        .unwrap_or(true)
+    }
+
+    /// True when the caller should make the lightweight height poll now.
+    pub fn maybe_sync_height_poll(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if !Self::sync_height_poll_due(self.last_sync_height_poll, now) {
+            return false;
+        }
+        self.last_sync_height_poll = Some(now);
+        true
+    }
+
+    /// Read only the daemon's live sync/height answer and replace only the
+    /// status-bar fields. The heavyweight debug refresh stays on its slower
+    /// cadence; a new block never waits for that work before appearing.
+    pub fn refresh_sync_height_action(&mut self) {
+        let Some(addr) = self.cfg.rpc_addr.clone() else { return };
+        let Ok(v) = rpc_client::rpc_call(&addr, "getsyncinfo", &[]) else { return };
+        self.apply_sync_height_value(&v);
+    }
+
+    /// Apply one real `getsyncinfo` result to the exact fields rendered by the
+    /// green status line. Kept separate from transport so the daemon response
+    /// contract and successive accepted-block updates can be regression-tested.
+    pub(crate) fn apply_sync_height_value(&mut self, v: &serde_json::Value) {
+        let syncing = v.get("syncing").and_then(|x| x.as_bool()).unwrap_or(false);
+        let network_height = v.get("network_height").and_then(|x| x.as_u64());
+        let top_height = v.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
+        let body = v.get("body").cloned().unwrap_or(serde_json::Value::Null);
+        let (height, target_height) = if syncing {
+            (
+                body.get("height").and_then(|x| x.as_u64()).unwrap_or(top_height),
+                body.get("target_height").and_then(|x| x.as_u64()).unwrap_or(0),
+            )
+        } else {
+            (top_height, network_height.unwrap_or(top_height))
+        };
+        let sync = GuiSync {
+            height,
+            target_height,
+            blocks_per_sec: body.get("blocks_per_sec").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            eta_secs: body.get("eta_secs").and_then(|x| x.as_u64()).unwrap_or(0),
+            syncing,
+            network_height,
+        };
+        let info = self.debug_info.get_or_insert_with(DebugInfo::default);
+        info.reachable = true;
+        info.blocks = Some(height);
+        info.sync = Some(sync);
     }
 
     /// (2026-11-28) staking panel poll, by TIME. True when the caller should
