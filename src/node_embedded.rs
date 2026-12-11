@@ -4029,6 +4029,32 @@ fn is_host_port_shape(spec: &str) -> bool {
     }
 }
 
+/// Normalize the `staking` RPC argument. JSON booleans and numeric 0/1 name
+/// the same intent as the strings "on"/"off"; other numbers are passed
+/// through as text so the verb's own match rejects them (-8). Only an
+/// ABSENT param or JSON null is `None` = a bare call, which reports the
+/// current state instead of changing it.
+///
+/// Why this exists: the dispatch used `ps(0)`, which returns `None` for any
+/// non-string param, so `staking [false]` from a JSON client was treated as a
+/// BARE call and answered with the CURRENT state — the request to turn
+/// staking off was silently ignored (observed live on the TRI-PI seed node,
+/// 2026-12-11: `params:[false]` -> `{"staking":true}`).
+///
+/// Validation deliberately stays in the verb (one source of truth): this
+/// helper never invents a decision for a value the verb would reject.
+fn staking_arg(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Bool(true) => Some("on".to_string()),
+        serde_json::Value::Bool(false) => Some("off".to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        // arrays/objects are not an intent — let the verb answer -8
+        other => Some(other.to_string()),
+    }
+}
+
 /// The `reservebalance <amount>` verb's set path, factored out so the
 /// contract is testable without a live OpsAdapter: v5 ParseMoney parity on
 /// the raw string (NO trim — a leading space is a rejection, as in
@@ -14034,8 +14060,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             }
             "staking" => {
                 // staking [on|off] — persisted to the conf file; bare call
-                // returns the current state
-                let arg = ps(0);
+                // returns the current state. Boolean/numeric params are
+                // normalized (STAKE-ARG-SHAPE): `false` must mean OFF, not
+                // "no argument".
+                let arg = params.get(0).and_then(staking_arg);
                 let stake_st = self.stake_st.lock().unwrap();
                 match arg.as_deref() {
                     None => Ok(serde_json::json!({
@@ -29901,6 +29929,34 @@ addnode=host:notaport
         tri7_core::stake::set_reserve_balance(0);
     }
 
+    // ---- STAKE-ARG-SHAPE (2026-12-11): boolean/numeric `staking` params ----
+
+    #[test]
+    fn staking_arg_accepts_bool_and_numeric_forms() {
+        // Live defect on the TRI-PI seed node: `staking [false]` answered
+        // {"staking":true} because ps(0) is as_str()-only, so a JSON boolean
+        // collapsed to None and the verb was read as a bare state query.
+        // Intent must survive every shape a JSON client can send.
+        assert_eq!(staking_arg(&serde_json::json!("on")).as_deref(), Some("on"));
+        assert_eq!(staking_arg(&serde_json::json!("off")).as_deref(), Some("off"));
+        assert_eq!(staking_arg(&serde_json::json!(true)).as_deref(), Some("on"));
+        assert_eq!(staking_arg(&serde_json::json!(false)).as_deref(), Some("off"));
+        // numbers are handed to the verb as text: 0/1 resolve there, and
+        // anything else is rejected there rather than silently reporting state
+        assert_eq!(staking_arg(&serde_json::json!(1)).as_deref(), Some("1"));
+        assert_eq!(staking_arg(&serde_json::json!(0)).as_deref(), Some("0"));
+        assert_eq!(staking_arg(&serde_json::json!(2)).as_deref(), Some("2"));
+        assert_eq!(staking_arg(&serde_json::json!(-1)).as_deref(), Some("-1"));
+        assert_eq!(staking_arg(&serde_json::json!(1.5)).as_deref(), Some("1.5"));
+        // only an ABSENT param or JSON null is a bare state query
+        assert_eq!(staking_arg(&serde_json::json!(null)), None);
+        // a non-scalar is not an intent either — the verb answers -8
+        assert_eq!(staking_arg(&serde_json::json!([true])).as_deref(), Some("[true]"));
+        // an empty string is passed through so the verb rejects it (-8),
+        // not silently reinterpreted as "report state"
+        assert_eq!(staking_arg(&serde_json::json!("")).as_deref(), Some(""));
+    }
+
 
     #[test]
     fn smsg_options_cmd_matches_legacy_shapes() {
@@ -32664,6 +32720,53 @@ addnode=host:notaport
         format!(
             "tri7test{n:04}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:24113"
         )
+    }
+
+    /// STAKE-ARG-SHAPE (2026-12-11), dispatch level: the `staking` verb must
+    /// read a JSON boolean/number as intent, not as "no argument". Before the
+    /// fix, `ps(0)` (as_str-only) returned None for `[false]`, so the verb
+    /// answered with the CURRENT state and the request to stop staking was
+    /// silently dropped — observed live on the TRI-PI seed node.
+    #[test]
+    fn staking_via_nodeops_honours_boolean_params() {
+        let state = rpcops_state_dir("staking-arg");
+        let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
+        std::fs::write(&adapter.conf_path, "stake=1\n").unwrap();
+        adapter.stake_st.lock().unwrap().enabled = true;
+
+        // THE DEFECT: [false] must mean OFF, not a bare state query.
+        let off = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([false]))
+            .expect("staking [false] succeeds");
+        assert_eq!(off["staking"], serde_json::json!(false), "false must mean OFF");
+        assert!(!adapter.stake_st.lock().unwrap().enabled, "state flipped off");
+        let conf = std::fs::read_to_string(&adapter.conf_path).unwrap();
+        assert!(conf.contains("stake=0"), "conf persisted off, got: {conf}");
+
+        // and the symmetric case still turns it back on
+        let on = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([true]))
+            .expect("staking [true] succeeds");
+        assert_eq!(on["staking"], serde_json::json!(true));
+        assert!(adapter.stake_st.lock().unwrap().enabled);
+        let conf = std::fs::read_to_string(&adapter.conf_path).unwrap();
+        assert!(conf.contains("stake=1"), "conf persisted on, got: {conf}");
+
+        // numeric 0/1 are the same intent
+        let off = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([0]))
+            .expect("staking [0] succeeds");
+        assert_eq!(off["staking"], serde_json::json!(false));
+        assert!(!adapter.stake_st.lock().unwrap().enabled);
+
+        // a bare call still REPORTS state and changes nothing
+        let bare = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([]))
+            .expect("bare staking succeeds");
+        assert_eq!(bare["staking"], serde_json::json!(false), "bare call reports, not toggles");
+        assert!(bare.get("conf").is_some());
+        assert!(!adapter.stake_st.lock().unwrap().enabled);
+
+        // an unusable argument is a -8, never a silent no-op
+        let err = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([2]))
+            .unwrap_err();
+        assert_eq!(err.0, -8, "2 has no defined meaning: {:?}", err.1);
     }
 
     /// addnode add/remove through NodeOps::call: peers.json is the source of
