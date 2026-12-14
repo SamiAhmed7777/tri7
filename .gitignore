@@ -14,3 +14,5 @@ ev_artifact_digest.txt
 ev_gui_refresh.txt
 deploy/checks/__pycache__/
 __pycache__/
+ev_commit_msgs.txt
+ev_head_cargo.txt
