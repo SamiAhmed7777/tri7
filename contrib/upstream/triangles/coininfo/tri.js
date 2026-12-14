@@ -45,7 +45,7 @@ var main = Object.assign({}, common, {
       private: 0x0488ade4
     },
     // PUBKEY_ADDRESS = 65, SCRIPT_ADDRESS = 28
-    bip44: 2222,
+    bip44: 2223,
     // No SegWit in the source, so no bip49/84/141 entries.
     private: 0xc1,
     public: 0x41,

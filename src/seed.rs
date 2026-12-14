@@ -51,12 +51,36 @@ use zeroize::Zeroize;
 
 /// BIP32 hardened-offset flag.
 pub const HARDENED: u32 = 0x8000_0000;
-/// TRI coin type (SLIP44 is unregistered for Triangles; 2222 is the
-/// de-facto namespace shared with the TRIdock web wallet — documented and
-/// deterministic so any implementation can reproduce it).
-pub const TRI_COIN_TYPE: u32 = 2222;
+/// Registered SLIP-44 coin type for TRI.
+///
+/// 2223, not 2222: SLIP-44 number 2222 is allocated to Coinweb (CWEB). Two coins
+/// sharing a coin type derive the *same* keys from the same mnemonic, so the
+/// number cannot be shared. 2223 was the free slot immediately above it — the
+/// closest possible to what shipped, so the migration is "shift by one".
+pub const TRI_COIN_TYPE: u32 = 2223;
+/// The legacy, never-registered coin type.
+///
+/// Every wallet created before the SLIP-44 registration derived at 2222. Those
+/// wallets must keep working forever, so this path stays: it is tried as a
+/// fallback on restore, never used for new wallets.
+pub const TRI_COIN_TYPE_LEGACY: u32 = 2222;
 /// Human-readable derivation path (account 0 / change 0 fixed, like legacy).
-pub const DERIVATION_PATH: &str = "m/44'/2222'/0'/0/i";
+pub const DERIVATION_PATH: &str = "m/44'/2223'/0'/0/i";
+/// The pre-registration path, kept so old wallets can still be described.
+pub const DERIVATION_PATH_LEGACY: &str = "m/44'/2222'/0'/0/i";
+
+/// One derivation candidate for a mnemonic.
+///
+/// Restoring a seed is ambiguous once a coin type changes: the same words can
+/// mean the registered path or the legacy one, and only the chain knows which
+/// holds funds. Rather than guess, derivation returns both candidates and the
+/// caller probes. The cost is one extra derivation; the alternative is telling
+/// a user their funds are gone.
+pub struct DerivationCandidate {
+    pub coin_type: u32,
+    pub path: String,
+    pub secret: [u8; 32],
+}
 
 /// A BIP32 extended private key (private scalar + chain code) — port of
 /// hd::ExtKey.
@@ -351,8 +375,31 @@ pub fn derive_path(master: &ExtKey, path: &[u32]) -> Result<ExtKey, String> {
     Ok(cur)
 }
 
-/// Derive the 32-byte private scalar for m/44'/2222'/account'/change/index —
-/// byte-exact port of hd::DeriveTriangles. The mnemonic is used byte-exact.
+/// Derive the 32-byte private scalar for m/44'/<coin_type>'/account'/change/index.
+///
+/// The single implementation every other entry point funnels through, so the
+/// path shape can never drift between callers.
+pub fn derive_triangles_with_coin_type(
+    mnemonic: &str,
+    passphrase: &str,
+    account: u32,
+    change: u32,
+    index: u32,
+    coin_type: u32,
+) -> Result<[u8; 32], String> {
+    let seed = mnemonic_to_seed(mnemonic, passphrase);
+    let master = master_from_seed(&seed)?;
+    let path = [
+        44 | HARDENED,
+        coin_type | HARDENED,
+        account | HARDENED,
+        change,
+        index,
+    ];
+    Ok(derive_path(&master, &path)?.key)
+}
+
+/// Derive the 32-byte private scalar at the registered coin type (2223).
 pub fn derive_triangles(
     mnemonic: &str,
     passphrase: &str,
@@ -360,16 +407,62 @@ pub fn derive_triangles(
     change: u32,
     index: u32,
 ) -> Result<[u8; 32], String> {
-    let seed = mnemonic_to_seed(mnemonic, passphrase);
-    let master = master_from_seed(&seed)?;
-    let path = [
-        44 | HARDENED,
-        TRI_COIN_TYPE | HARDENED,
-        account | HARDENED,
+    derive_triangles_with_coin_type(
+        mnemonic, passphrase, account, change, index, TRI_COIN_TYPE,
+    )
+}
+
+/// Derive at the legacy coin type (2222).
+///
+/// Exists so pre-registration wallets can be recovered explicitly. New wallets
+/// must never use this.
+pub fn derive_triangles_legacy_2222(
+    mnemonic: &str,
+    passphrase: &str,
+    account: u32,
+    change: u32,
+    index: u32,
+) -> Result<[u8; 32], String> {
+    derive_triangles_with_coin_type(
+        mnemonic,
+        passphrase,
+        account,
         change,
         index,
-    ];
-    Ok(derive_path(&master, &path)?.key)
+        TRI_COIN_TYPE_LEGACY,
+    )
+}
+
+/// Both derivation candidates for a seed, registered first then legacy.
+///
+/// A seed alone cannot say which coin type it was created under; only the chain
+/// can. Return both and let the caller probe balances: silently choosing one is
+/// how a user ends up staring at an empty wallet believing their funds are lost.
+pub fn derive_candidates(
+    mnemonic: &str,
+    passphrase: &str,
+    account: u32,
+    change: u32,
+    index: u32,
+) -> Result<Vec<DerivationCandidate>, String> {
+    let mut out = Vec::with_capacity(2);
+    for (coin_type, template) in [
+        (TRI_COIN_TYPE, DERIVATION_PATH),
+        (TRI_COIN_TYPE_LEGACY, DERIVATION_PATH_LEGACY),
+    ] {
+        let secret = derive_triangles_with_coin_type(
+            mnemonic, passphrase, account, change, index, coin_type,
+        )?;
+        // The templates describe the index as `i`; fill in the real one so a
+        // logged path is the path that was actually derived.
+        let path = template.replace('i', &index.to_string());
+        out.push(DerivationCandidate {
+            coin_type,
+            path,
+            secret,
+        });
+    }
+    Ok(out)
 }
 
 /// Secret-string wrapper that zeroes its buffer on drop (the legacy
@@ -841,11 +934,14 @@ mod tests {
             "41ff3b300d834dfbb6362bf28c5e2ba661e3c0afc98024fef63e382b39b20639",
         ];
         for (i, want) in tri12.iter().enumerate() {
-            let got = derive_triangles(MN12, "", 0, 0, i as u32).unwrap();
-            assert_eq!(hex(&got), *want, "TRI12 index {}", i);
+            // oracle values were printed by the legacy wallet, which derived at
+            // 2222 — so this test pins the LEGACY path forever. That is the
+            // guarantee old wallets keep restoring to the same keys.
+            let got = derive_triangles_legacy_2222(MN12, "", 0, 0, i as u32).unwrap();
+            assert_eq!(hex(&got), *want, "TRI12 legacy index {}", i);
         }
         // passphrase changes the keys (their "25th word" semantics)
-        let got = derive_triangles(MN12, "TREZOR", 0, 0, 0).unwrap();
+        let got = derive_triangles_legacy_2222(MN12, "TREZOR", 0, 0, 0).unwrap();
         assert_eq!(
             hex(&got),
             "d1072445dc49e63805371dd7a736e16b07403c7812cfc607482c04f9b23c316a"
@@ -862,10 +958,10 @@ mod tests {
             "11b9c95efd1c7654b0dfb95e82f6e14153abaadb83ee674f6ab8e3c9ad0751bd",
         ];
         for (i, want) in tri24.iter().enumerate() {
-            let got = derive_triangles(MN24, "", 0, 0, i as u32).unwrap();
-            assert_eq!(hex(&got), *want, "TRI24 index {}", i);
+            let got = derive_triangles_legacy_2222(MN24, "", 0, 0, i as u32).unwrap();
+            assert_eq!(hex(&got), *want, "TRI24 legacy index {}", i);
         }
-        let got = derive_triangles(MN24, "tri7", 0, 0, 3).unwrap();
+        let got = derive_triangles_legacy_2222(MN24, "tri7", 0, 0, 3).unwrap();
         assert_eq!(
             hex(&got),
             "9e835876af45c5e8450e948cc82351f02587fc11cf98352c1ed6f13bedaaa835"
@@ -907,7 +1003,9 @@ mod tests {
         // keys byte-for-byte — tri7 does this only for mnemonics LOADED from
         // a wallet row (hdmnemonic), never for user-typed restores.
         let raw = "abandon\tabandon abandon\nabandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let got = derive_triangles(raw, "", 0, 0, 0).unwrap();
+        // legacy wallet derived at 2222 — this quirk is a legacy-wallet
+        // compatibility promise, so it is pinned on the legacy path.
+        let got = derive_triangles_legacy_2222(raw, "", 0, 0, 0).unwrap();
         assert_eq!(
             hex(&got),
             "0a25e1a1de7d396262cc5535c89b5256d0abcb38d965b7dc72e7d9d7bd256cb3"
@@ -925,5 +1023,61 @@ mod tests {
         // and a dropped SecretString must not panic (zeroize runs on drop)
         let s2 = SecretString("more words".to_string());
         drop(s2);
+    }
+
+    // ---- coin type: SLIP-44 registration and the legacy fallback ----
+
+    #[test]
+    fn registered_coin_type_is_2223() {
+        // 2222 is Coinweb's SLIP-44 allocation; 2223 is the registered free
+        // slot immediately above it. If this ever changes it changes in one
+        // place and this test is the tripwire.
+        assert_eq!(TRI_COIN_TYPE, 2223);
+        assert_eq!(TRI_COIN_TYPE_LEGACY, 2222);
+        assert_ne!(TRI_COIN_TYPE, TRI_COIN_TYPE_LEGACY);
+    }
+
+    #[test]
+    fn legacy_derivation_is_unchanged_by_the_registration() {
+        // The whole point of the fallback: a wallet created before the change
+        // must derive byte-identical keys afterwards. This pins the legacy
+        // path against the constant, so a future edit that breaks old wallets
+        // fails here rather than on a user's restored seed.
+        let via_legacy_const = derive_triangles_with_coin_type(MN12, "", 0, 0, 0, 2222).unwrap();
+        let via_named_fn = derive_triangles_legacy_2222(MN12, "", 0, 0, 0).unwrap();
+        assert_eq!(via_legacy_const, via_named_fn);
+        // and it must DIFFER from the new path, or the fallback is pointless
+        let new_path = derive_triangles(MN12, "", 0, 0, 0).unwrap();
+        assert_ne!(via_named_fn, new_path);
+    }
+
+    #[test]
+    fn generic_derivation_matches_the_named_functions() {
+        // derive_triangles must be exactly the generic call at the registered
+        // type — not a separate code path that could drift.
+        assert_eq!(
+            derive_triangles(MN24, "x", 0, 0, 3).unwrap(),
+            derive_triangles_with_coin_type(MN24, "x", 0, 0, 3, TRI_COIN_TYPE).unwrap()
+        );
+    }
+
+    #[test]
+    fn derive_or_recover_tries_registered_then_legacy() {
+        // The signature is the fallback contract: both candidate secrets are
+        // returned, registered first, legacy second, and neither is hidden.
+        // Callers probe the chain and pick whichever holds funds.
+        let cands = derive_candidates(MN12, "", 0, 0, 0).unwrap();
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].coin_type, TRI_COIN_TYPE, "registered first");
+        assert_eq!(cands[1].coin_type, TRI_COIN_TYPE_LEGACY, "legacy second");
+        assert_eq!(cands[0].secret, derive_triangles(MN12, "", 0, 0, 0).unwrap());
+        assert_eq!(
+            cands[1].secret,
+            derive_triangles_legacy_2222(MN12, "", 0, 0, 0).unwrap()
+        );
+        // distinct keys, same mnemonic — the collision the registry prevents
+        assert_ne!(cands[0].secret, cands[1].secret);
+        assert_eq!(cands[0].path, "m/44'/2223'/0'/0/0");
+        assert_eq!(cands[1].path, "m/44'/2222'/0'/0/0");
     }
 }

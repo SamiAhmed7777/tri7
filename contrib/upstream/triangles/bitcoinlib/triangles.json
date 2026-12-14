@@ -13,7 +13,7 @@
     ["0488ADE4", "xprv", "private", false, "legacy", "p2pkh"],
     ["0488ADE4", "xprv", "private", true, "legacy", "p2sh"]
   ],
-  "bip44_cointype": 2222,
+  "bip44_cointype": 2223,
   "denominator": 1e-08,
   "dust_amount": 10000,
   "fee_default": 10000000,
