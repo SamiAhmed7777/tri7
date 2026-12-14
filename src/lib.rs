@@ -10,6 +10,7 @@ extern crate self as tri7_core;
 
 pub mod address;
 pub mod balances_build;
+pub mod blob;
 pub mod blkfile;
 pub mod blockindex;
 pub mod consensus;
