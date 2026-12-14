@@ -130,7 +130,10 @@ impl fmt::Display for LwError {
         match self {
             LwError::Config(s) => write!(f, "config: {s}"),
             LwError::Transport(s) => write!(f, "transport: {s}"),
-            LwError::Status(c) => write!(f, "unexpected HTTP status {c} (redirects are never followed)"),
+            LwError::Status(c) => write!(
+                f,
+                "unexpected HTTP status {c} (redirects are never followed)"
+            ),
             LwError::ContentType(s) => write!(f, "unexpected content type: {s}"),
             LwError::BodyTooLarge { cap } => write!(f, "response body exceeds cap {cap} bytes"),
             LwError::Malformed(s) => write!(f, "malformed response: {s}"),
@@ -291,8 +294,8 @@ fn split_host_port(host_port: &str) -> Result<(String, Option<u16>), String> {
 
 /// Validate a TRI mainnet P2PKH address (base58check + version byte).
 pub fn validate_address(s: &str) -> Result<(), String> {
-    let payload = crate::address::address_to_payload(s)
-        .map_err(|e| format!("invalid address {s}: {e}"))?;
+    let payload =
+        crate::address::address_to_payload(s).map_err(|e| format!("invalid address {s}: {e}"))?;
     if payload[0] != PUBKEY_ADDRESS_VERSION {
         return Err(format!(
             "address {s} is not a mainnet P2PKH address (version byte {} != {}); v1 watches P2PKH only",
@@ -397,10 +400,16 @@ fn is_hex64(s: &str) -> bool {
 fn validate_utxos(utxos: &[RestUtxo], addr: &str) -> Result<(), LwError> {
     for u in utxos {
         if !is_hex64(&u.txid) {
-            return Err(LwError::Malformed(format!("utxo txid not 64-hex: {}", u.txid)));
+            return Err(LwError::Malformed(format!(
+                "utxo txid not 64-hex: {}",
+                u.txid
+            )));
         }
         if u.satoshis < 0 {
-            return Err(LwError::Malformed(format!("utxo negative satoshis: {}", u.satoshis)));
+            return Err(LwError::Malformed(format!(
+                "utxo negative satoshis: {}",
+                u.satoshis
+            )));
         }
         if u.height == 0 {
             return Err(LwError::Malformed("utxo height == 0".into()));
@@ -498,8 +507,7 @@ fn attempt_address(
 ) -> Result<AttemptData, LwError> {
     let bal: AddressBalance = fetch_json(http, &format!("{base}/rest/address/{addr}/balance"))?;
     let bal = bal.validate()?;
-    let utxos: Vec<RestUtxo> =
-        fetch_json(http, &format!("{base}/rest/address/{addr}/utxos"))?;
+    let utxos: Vec<RestUtxo> = fetch_json(http, &format!("{base}/rest/address/{addr}/utxos"))?;
     validate_utxos(&utxos, addr)?;
     let txids: Vec<String> = fetch_json(http, &format!("{base}/rest/address/{addr}/txids"))?;
     validate_txids(&txids)?;
@@ -609,12 +617,20 @@ fn refresh_address(
     let (verdict, note) = if last.contains("inconsistent view") {
         (
             Verdict::Inconsistent,
-            format!("{} attempts: {}", observations.len(), observations.join("; ")),
+            format!(
+                "{} attempts: {}",
+                observations.len(),
+                observations.join("; ")
+            ),
         )
     } else {
         (
             Verdict::Unavailable,
-            format!("{} attempts: {}", observations.len(), observations.join("; ")),
+            format!(
+                "{} attempts: {}",
+                observations.len(),
+                observations.join("; ")
+            ),
         )
     };
     AddressReport {
@@ -766,11 +782,7 @@ pub fn render_human(r: &RefreshReport) -> String {
 
 /// JSON output for agents (same data, machine-readable).
 pub fn render_json(r: &RefreshReport) -> String {
-    serde_json::to_string_pretty(r).unwrap_or_else(|e| {
-        format!(
-            "{{\"error\":\"render: {e}\"}}"
-        )
-    })
+    serde_json::to_string_pretty(r).unwrap_or_else(|e| format!("{{\"error\":\"render: {e}\"}}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -890,7 +902,13 @@ mod tests {
         format!("[{}]", items.join(","))
     }
     fn txids_json(ids: &[String]) -> String {
-        format!("[{}]", ids.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(","))
+        format!(
+            "[{}]",
+            ids.iter()
+                .map(|t| format!("\"{t}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
     }
     fn hex_id(i: usize) -> String {
         format!("{i:064x}")
@@ -907,7 +925,11 @@ mod tests {
     }
 
     fn count(hits: &Arc<Mutex<Vec<String>>>, suffix: &str) -> usize {
-        hits.lock().unwrap().iter().filter(|p| p.ends_with(suffix)).count()
+        hits.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.ends_with(suffix))
+            .count()
     }
 
     // happy path: coherent snapshot → Ok, figures present, JSON round-trips
@@ -921,7 +943,11 @@ mod tests {
             } else if path.ends_with("/utxos") {
                 (200, "application/json", utxos_json(&[(700, 1), (300, 2)]))
             } else if path.ends_with("/txids") {
-                (200, "application/json", txids_json(&[hex_id(1), hex_id(2), hex_id(3)]))
+                (
+                    200,
+                    "application/json",
+                    txids_json(&[hex_id(1), hex_id(2), hex_id(3)]),
+                )
             } else {
                 (404, "application/json", "{}".into())
             }
@@ -1033,7 +1059,11 @@ mod tests {
         }));
         let rep = refresh(&cfg_for(url), &[VECTOR_ADDRESS.into()]).unwrap();
         assert_eq!(rep.addresses[0].verdict, Verdict::Unavailable);
-        assert!(rep.addresses[0].note.as_deref().unwrap().contains("backwards"));
+        assert!(rep.addresses[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("backwards"));
     }
 
     // acceptance check 5 (stubbed half): TRDuu34-class divergence →
@@ -1046,7 +1076,11 @@ mod tests {
                 (200, "application/json", ci(1000, 100.0))
             } else if path.ends_with("/balance") {
                 // received 1.25T sats >> supply, balance 0 (coherent: Σ utxos = 0)
-                (200, "application/json", bal(0, 1000, 1000, true, 1_252_241_417_957))
+                (
+                    200,
+                    "application/json",
+                    bal(0, 1000, 1000, true, 1_252_241_417_957),
+                )
             } else if path.ends_with("/utxos") {
                 (200, "application/json", "[]".into())
             } else {
@@ -1085,7 +1119,18 @@ mod tests {
         }));
         let rep = refresh(&cfg_for(url), &[VECTOR_ADDRESS.into()]).unwrap();
         assert_eq!(rep.addresses[0].verdict, Verdict::Unavailable);
-        assert!(rep.addresses[0].note.as_deref().unwrap().contains("Malformed") || rep.addresses[0].note.as_deref().unwrap().contains("malformed"));
+        assert!(
+            rep.addresses[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("Malformed")
+                || rep.addresses[0]
+                    .note
+                    .as_deref()
+                    .unwrap()
+                    .contains("malformed")
+        );
     }
 
     #[test]
@@ -1174,7 +1219,10 @@ mod tests {
                 explorer: bad.into(),
                 ..Default::default()
             };
-            assert!(refresh(&cfg, &[VECTOR_ADDRESS.into()]).is_err(), "case {bad}");
+            assert!(
+                refresh(&cfg, &[VECTOR_ADDRESS.into()]).is_err(),
+                "case {bad}"
+            );
         }
     }
 
@@ -1224,7 +1272,11 @@ mod tests {
         }));
         let rep = refresh(&cfg_for(url), &[VECTOR_ADDRESS.into()]).unwrap();
         assert_eq!(rep.addresses[0].verdict, Verdict::Unavailable);
-        assert!(rep.addresses[0].note.as_deref().unwrap().contains("unknown field"));
+        assert!(rep.addresses[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("unknown field"));
     }
 
     // satoshi sums use checked arithmetic — an overflowing utxo set fails
@@ -1238,18 +1290,18 @@ mod tests {
             } else if path.ends_with("/balance") {
                 (200, "application/json", bal(big, 1000, 1000, true, big))
             } else if path.ends_with("/utxos") {
-                (
-                    200,
-                    "application/json",
-                    utxos_json(&[(big, 1), (big, 2)]),
-                )
+                (200, "application/json", utxos_json(&[(big, 1), (big, 2)]))
             } else {
                 (200, "application/json", txids_json(&[hex_id(1)]))
             }
         }));
         let rep = refresh(&cfg_for(url), &[VECTOR_ADDRESS.into()]).unwrap();
         assert_eq!(rep.addresses[0].verdict, Verdict::Unavailable);
-        assert!(rep.addresses[0].note.as_deref().unwrap().contains("overflows"));
+        assert!(rep.addresses[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("overflows"));
     }
 
     // address validation: base58check + version byte enforced

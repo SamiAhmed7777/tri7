@@ -44,17 +44,15 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
 use crate::address::{script_to_dest, ScriptDest};
 use crate::blockindex::{BlockHit, TxHit};
-use crate::consensus::{
-    block_is_proof_of_stake, CHECKPOINT_ANCHOR_DISPLAY, CHECKPOINT_HORIZON,
-};
+use crate::consensus::{block_is_proof_of_stake, CHECKPOINT_ANCHOR_DISPLAY, CHECKPOINT_HORIZON};
 use crate::p2p::internal_to_display;
 
 // ---------------------------------------------------------------------------
@@ -630,7 +628,9 @@ pub struct RichListData {
 /// Parse the balances.json layout into rich-list data. Only positive
 /// balances rank (a 0-balance address is not on a rich list).
 pub fn rich_list_from_value(v: &Value) -> Result<RichListData, String> {
-    let height = v["height"].as_u64().ok_or("balances snapshot missing height")?;
+    let height = v["height"]
+        .as_u64()
+        .ok_or("balances snapshot missing height")?;
     let covered_tip_hash = v["covered_tip_hash"].as_str().unwrap_or("").to_string();
     let total_chain_sats = v["totals"]["total_balance_sats"].as_i64().unwrap_or(0);
     let map = v["balances"]
@@ -704,14 +704,13 @@ impl RichListCache {
 
     /// Current parsed data for `path`, re-reading when the file changed.
     pub fn get(&mut self, path: &std::path::Path) -> Result<std::sync::Arc<RichListData>, String> {
-        let meta = std::fs::metadata(path)
-            .map_err(|_| {
-                format!(
-                    "balances snapshot not available at {} — start the node with an explicit \
+        let meta = std::fs::metadata(path).map_err(|_| {
+            format!(
+                "balances snapshot not available at {} — start the node with an explicit \
                      --balances PATH (or run the balances bin) to build one",
-                    path.display()
-                )
-            })?;
+                path.display()
+            )
+        })?;
         let mtime = meta
             .modified()
             .ok()
@@ -724,10 +723,10 @@ impl RichListCache {
                 return Ok(std::sync::Arc::clone(d));
             }
         }
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("read {}: {}", path.display(), e))?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("parse {}: {}", path.display(), e))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| format!("parse {}: {}", path.display(), e))?;
         let data = std::sync::Arc::new(rich_list_from_value(&v)?);
         self.sig = Some(sig);
         self.data = Some(std::sync::Arc::clone(&data));
@@ -922,7 +921,10 @@ impl WalletProvider for SnapshotWallet {
     }
 
     fn set_paytxfee(&self, sats: i64) -> std::result::Result<(), String> {
-        let mut g = self.extra.write().map_err(|e| format!("extras lock: {e}"))?;
+        let mut g = self
+            .extra
+            .write()
+            .map_err(|e| format!("extras lock: {e}"))?;
         g.paytxfee_sats = Some(sats);
         Ok(())
     }
@@ -1048,7 +1050,9 @@ pub struct Deps<'a> {
 /// not know every coin.
 fn live_spendable(deps: &Deps) -> Option<serde_json::Value> {
     let ops = deps.ops?;
-    let v = ops.call("getwalletspendable", &serde_json::json!([])).ok()?;
+    let v = ops
+        .call("getwalletspendable", &serde_json::json!([]))
+        .ok()?;
     v.get("balance_sats").and_then(|x| x.as_i64())?;
     Some(v)
 }
@@ -3686,18 +3690,25 @@ fn create_raw_tx(params: &Value, now: u32) -> Result<Value, (i64, String)> {
         // legacy "data" destination: the value is a RAW SCRIPT in hex
         if dest == "data" {
             let Some(hex_script) = amt.as_str() else {
-                return Err((-3, "createrawtransaction: \"data\" takes a script hex string".into()));
+                return Err((
+                    -3,
+                    "createrawtransaction: \"data\" takes a script hex string".into(),
+                ));
             };
             let script = crate::p2p::hex_decode(hex_script)
                 .map_err(|e| (-8, format!("createrawtransaction: data script: {e}")))?;
             scripts.push((dest.clone(), script));
             continue;
         }
-        let amount = amt
-            .as_f64()
-            .ok_or((-8, format!("createrawtransaction: amount for {dest} is not a number")))?;
+        let amount = amt.as_f64().ok_or((
+            -8,
+            format!("createrawtransaction: amount for {dest} is not a number"),
+        ))?;
         if amount < 0.0 {
-            return Err((-3, format!("createrawtransaction: amount for {dest} out of range")));
+            return Err((
+                -3,
+                format!("createrawtransaction: amount for {dest} out of range"),
+            ));
         }
         outputs.push((dest.clone(), (amount * 1_000_000.0).round() as i64));
     }
@@ -3814,7 +3825,6 @@ fn passive_fallback(m: &str, deps: &Deps, params: &Value) -> NativeOutcome {
         ),
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Formatting helpers — legacy-style JSON from blockindex hits. Used by the
@@ -3981,7 +3991,10 @@ pub fn fmt_utc_timestamp(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mth = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mth <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, mth, d, h, mi, s)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        y, mth, d, h, mi, s
+    )
 }
 
 /// The daemon's own GetDifficulty (rpcmining.cpp double arithmetic) — this is
@@ -4366,7 +4379,8 @@ pub fn read_request(
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     };
-    let content_length: Option<usize> = header("content-length").and_then(|v| v.parse::<usize>().ok());
+    let content_length: Option<usize> =
+        header("content-length").and_then(|v| v.parse::<usize>().ok());
     let cl = content_length.ok_or_else(|| HttpReject {
         status: 400,
         message: "missing Content-Length".into(),
@@ -4406,8 +4420,7 @@ pub fn read_request(
     }
     match header("content-type") {
         Some(v)
-            if v
-                .split(';')
+            if v.split(';')
                 .next()
                 .unwrap_or("")
                 .trim()
@@ -4929,7 +4942,7 @@ fn peek_sse_path(stream: &mut TcpStream) -> bool {
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                return false // silent client: normal timeout path handles it
+                return false; // silent client: normal timeout path handles it
             }
             Err(_) => return false, // closed/broken: normal path answers
         }
@@ -4968,7 +4981,7 @@ fn sse_conn_alive(stream: &mut TcpStream) -> bool {
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                return true // healthy idle
+                return true; // healthy idle
             }
             Err(_) => return false, // reset/broken
         }
@@ -4981,11 +4994,7 @@ fn sse_conn_alive(stream: &mut TcpStream) -> bool {
 /// a frame.
 const SSE_STOP_POLL: Duration = Duration::from_millis(250);
 
-fn serve_sse_until(
-    stream: &mut TcpStream,
-    hub: &Arc<crate::events::EventHub>,
-    stop: &AtomicBool,
-) {
+fn serve_sse_until(stream: &mut TcpStream, hub: &Arc<crate::events::EventHub>, stop: &AtomicBool) {
     // subscribe BEFORE headers: a cap-full hub answers an honest 503 JSON
     // instead of a stream that dies mid-handshake
     let (id, rx) = match hub.subscribe() {
@@ -5007,8 +5016,8 @@ fn serve_sse_until(
                 Cache-Control: no-cache\r\n\
                 Connection: close\r\n\
                 \r\n";
-    let ok = stream.write_all(head.as_bytes()).is_ok()
-        && stream.write_all(b"retry: 3000\n\n").is_ok();
+    let ok =
+        stream.write_all(head.as_bytes()).is_ok() && stream.write_all(b"retry: 3000\n\n").is_ok();
     if !ok {
         hub.unsubscribe(id);
         return;
@@ -5452,7 +5461,10 @@ pub(crate) mod tests {
     fn parse_error_returns_32700() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let (status, out) = handle_body(&d, "this is not json");
         assert_eq!(status, 200);
@@ -5465,7 +5477,10 @@ pub(crate) mod tests {
     fn batch_request_yields_array_of_envelopes() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let body = json!([
             {"id": 1, "method": "getblockcount"},
@@ -5487,7 +5502,10 @@ pub(crate) mod tests {
     fn empty_batch_is_invalid_request() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let (_, out) = handle_body(&d, "[]");
         let v: Value = serde_json::from_str(&out).unwrap();
@@ -5500,7 +5518,10 @@ pub(crate) mod tests {
     fn oversized_batch_is_rejected_and_the_cap_still_dispatches() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let over: Vec<Value> = (0..=MAX_BATCH_ELEMS)
             .map(|i| json!({"id": i, "method": "getblockcount"}))
@@ -5536,7 +5557,10 @@ pub(crate) mod tests {
     fn batch_of_200_self_serve_size_is_served() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let reqs: Vec<Value> = (0..200)
             .map(|i| json!({"id": i, "method": "getblockcount"}))
@@ -5561,11 +5585,16 @@ pub(crate) mod tests {
         assert!(!address_shape_ok("1234"));
         assert!(address_shape_ok(&"1".repeat(MIN_ENCODED_ADDRESS_CHARS)));
         assert!(address_shape_ok(&"1".repeat(MAX_ENCODED_ADDRESS_CHARS)));
-        assert!(!address_shape_ok(&"1".repeat(MAX_ENCODED_ADDRESS_CHARS + 1)));
+        assert!(!address_shape_ok(
+            &"1".repeat(MAX_ENCODED_ADDRESS_CHARS + 1)
+        ));
 
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         // validateaddress answers isvalid=false instead of decoding 100k chars
         let v = call(&d, "validateaddress", json!([long]));
@@ -5581,7 +5610,10 @@ pub(crate) mod tests {
     fn getlocalinfo_reports_listen_port_and_peer_count_separately() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getlocalinfo", json!([]));
         assert_eq!(v["result"]["listen"], Value::Null, "stub has no listener");
@@ -5596,7 +5628,10 @@ pub(crate) mod tests {
     fn gettip_and_getblockcount_from_tipstate() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "gettip", json!([]));
         assert_eq!(v["result"]["height"], json!(TIP_H));
@@ -5612,7 +5647,10 @@ pub(crate) mod tests {
     fn getbestblockhash_native_from_tipstate() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getbestblockhash", json!([]));
         assert_eq!(v["result"], json!(TIP_HASH));
@@ -5624,7 +5662,10 @@ pub(crate) mod tests {
     fn getstakemodifier_in_and_out_of_window() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         // positional
         let v = call(&d, "getstakemodifier", json!([MOD_H]));
@@ -5647,7 +5688,10 @@ pub(crate) mod tests {
     fn getdifficulty_uses_daemon_arithmetic_and_shape() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getdifficulty", json!([]));
         // daemon shape: an object with both proof types; "proof-of-stake"
@@ -5672,7 +5716,10 @@ pub(crate) mod tests {
     fn getbalance_matches_replay_total() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getbalance", json!([]));
         assert_eq!(v["source"], "tri7");
@@ -5696,7 +5743,13 @@ pub(crate) mod tests {
         // missing EVERYTHING (no live index, no pair, no aggregate) → clear
         // error
         let w2 = StubNoSnapshot;
-        let d2 = Deps { tip: &t, wallet: &w2, blocks: &b, proxy: None, ops: None };
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w2,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let v = call(&d2, "getbalance", json!([]));
         assert_eq!(v["error"]["code"], -1);
         assert!(v["error"]["message"]
@@ -5709,7 +5762,10 @@ pub(crate) mod tests {
     fn listwalletaddresses_reports_entries() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listwalletaddresses", json!([]));
         let arr = v["result"].as_array().unwrap();
@@ -5722,7 +5778,10 @@ pub(crate) mod tests {
     fn getreceivedbyaddress_known_and_unknown() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(
             &d,
@@ -5772,7 +5831,10 @@ pub(crate) mod tests {
         let t = StubTip;
         let mut w = StubWallet::default();
         w.mine.clear(); // snapshot lag: address absent from balances `mine`
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let ops = EngineSaysOwns { owns: true };
         let d = Deps {
             tip: &t,
@@ -5809,7 +5871,10 @@ pub(crate) mod tests {
     fn validateaddress_decodes_and_flags_mine() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         // wallet address from the live snapshot (P2PKH, version 65)
         let v = call(
@@ -5845,7 +5910,10 @@ pub(crate) mod tests {
     fn listunspent_filters_by_confirmations() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listunspent", json!([]));
         let arr = v["result"].as_array().unwrap();
@@ -5865,7 +5933,10 @@ pub(crate) mod tests {
     fn live_index_wins_over_the_replay_snapshot() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let hash = [7u8; 32];
         let mut idx = TempIndex::new("wins");
         idx.seed(2_206_001, hash, true);
@@ -5891,8 +5962,14 @@ pub(crate) mod tests {
             ops: Some(&ops),
         };
         // the snapshot alone would answer 3036.990591
-        assert_eq!(call(&d, "getbalance", json!([]))["result"], json!(3236.439612));
-        let arr = call(&d, "listunspent", json!([]))["result"].as_array().unwrap().clone();
+        assert_eq!(
+            call(&d, "getbalance", json!([]))["result"],
+            json!(3236.439612)
+        );
+        let arr = call(&d, "listunspent", json!([]))["result"]
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["amount_sats"], 3_236_439_612i64);
         assert_eq!(arr[0]["height"], 2_206_000u64);
@@ -5914,7 +5991,10 @@ pub(crate) mod tests {
     fn live_index_serves_within_the_lag_bound_on_the_same_chain_only() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let hash = [7u8; 32];
         let addrs = vec!["Tlive000000000000000000000000000000".to_string()];
 
@@ -5923,7 +6003,13 @@ pub(crate) mod tests {
         // its coverage height (labelled by the tier machinery)
         let mut idx = TempIndex::new("lag");
         idx.seed(2_206_000, hash, true);
-        idx.add_utxo("Tlive000000000000000000000000000000", [0xaa; 32], 0, 3_236_439_612, 2_206_000);
+        idx.add_utxo(
+            "Tlive000000000000000000000000000000",
+            [0xaa; 32],
+            0,
+            3_236_439_612,
+            2_206_000,
+        );
         let ops = LiveIndexOps {
             index: idx,
             chain_tip: 2_206_001,
@@ -5931,19 +6017,37 @@ pub(crate) mod tests {
             chain_hash_at_index: Some(hash),
             addresses: addrs.clone(),
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
-        assert_eq!(call(&d, "getbalance", json!([]))["result"], json!(3236.439612));
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        assert_eq!(
+            call(&d, "getbalance", json!([]))["result"],
+            json!(3236.439612)
+        );
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_source"], "live-index");
         assert_eq!(info["balance_partial"], json!(false));
-        assert_eq!(info["balance_height"], 2_206_000u64, "coverage = the index's height");
+        assert_eq!(
+            info["balance_height"], 2_206_000u64,
+            "coverage = the index's height"
+        );
         assert_eq!(info["index_behind"], 1u64);
 
         // (2) same height but a DIFFERENT chain (the hash the index recorded
         // does not match the chain's hash at that height) -> never served
         let mut idx2 = TempIndex::new("fork");
         idx2.seed(2_206_001, [0x11; 32], true);
-        idx2.add_utxo("Tlive000000000000000000000000000000", [0xaa; 32], 0, 3_236_439_612, 2_206_000);
+        idx2.add_utxo(
+            "Tlive000000000000000000000000000000",
+            [0xaa; 32],
+            0,
+            3_236_439_612,
+            2_206_000,
+        );
         let ops2 = LiveIndexOps {
             index: idx2,
             chain_tip: 2_206_001,
@@ -5951,7 +6055,13 @@ pub(crate) mod tests {
             chain_hash_at_index: Some(hash),
             addresses: addrs.clone(),
         };
-        let d2 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops2) };
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops2),
+        };
         assert_eq!(call(&d2, "getbalance", json!([]))["result"], json!(0.0001));
         assert_eq!(
             call(&d2, "getwalletinfo", json!([]))["result"]["balance_partial"],
@@ -5962,7 +6072,13 @@ pub(crate) mod tests {
         // index -> the pair answers (flagged partial), never the index
         let mut idx3 = TempIndex::new("farbehind");
         idx3.seed(2_206_001 - crate::addrindex::MAX_INDEX_LAG - 1, hash, true);
-        idx3.add_utxo("Tlive000000000000000000000000000000", [0xaa; 32], 0, 3_236_439_612, 2_206_000);
+        idx3.add_utxo(
+            "Tlive000000000000000000000000000000",
+            [0xaa; 32],
+            0,
+            3_236_439_612,
+            2_206_000,
+        );
         let ops3 = LiveIndexOps {
             index: idx3,
             chain_tip: 2_206_001,
@@ -5970,7 +6086,13 @@ pub(crate) mod tests {
             chain_hash_at_index: Some(hash),
             addresses: addrs,
         };
-        let d3 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops3) };
+        let d3 = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops3),
+        };
         assert_eq!(call(&d3, "getbalance", json!([]))["result"], json!(0.0001));
         let info3 = call(&d3, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info3["balance_source"], "snapshot-pair");
@@ -5983,11 +6105,20 @@ pub(crate) mod tests {
     fn incomplete_index_is_never_served_as_authoritative() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let hash = [7u8; 32];
         let mut idx = TempIndex::new("building");
         idx.seed(2_206_001, hash, false); // not finished
-        idx.add_utxo("Tlive000000000000000000000000000000", [0xaa; 32], 0, 3_236_439_612, 2_206_000);
+        idx.add_utxo(
+            "Tlive000000000000000000000000000000",
+            [0xaa; 32],
+            0,
+            3_236_439_612,
+            2_206_000,
+        );
         let ops = LiveIndexOps {
             index: idx,
             chain_tip: 2_206_001,
@@ -5995,18 +6126,30 @@ pub(crate) mod tests {
             chain_hash_at_index: Some(hash),
             addresses: vec!["Tlive000000000000000000000000000000".to_string()],
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
         // the pair's rows are served, not the half-built index — and the
         // total is EXACTLY the sum of the listunspent rows (the old answer
         // here was the stale aggregate, a different number from the list)
         assert_eq!(call(&d, "getbalance", json!([]))["result"], json!(0.0001));
-        let arr = call(&d, "listunspent", json!([]))["result"].as_array().unwrap().clone();
+        let arr = call(&d, "listunspent", json!([]))["result"]
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["amount_sats"], 100); // the snapshot's own row
         let listed: i64 = arr.iter().map(|r| r["amount_sats"].as_i64().unwrap()).sum();
         assert_eq!(
-            (call(&d, "getbalance", json!([]))["result"].as_f64().unwrap() * 1_000_000.0).round()
-                as i64,
+            (call(&d, "getbalance", json!([]))["result"]
+                .as_f64()
+                .unwrap()
+                * 1_000_000.0)
+                .round() as i64,
             listed,
             "the total and the list come from ONE source"
         );
@@ -6047,7 +6190,13 @@ pub(crate) mod tests {
             ready: true,
             chain_hash: Some((TIP_H, TIP_HASH.into())),
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance"], json!(5292.853544));
         assert_eq!(info["balance_source"], "snapshot-pair");
@@ -6064,18 +6213,30 @@ pub(crate) mod tests {
     #[test]
     fn an_at_tip_snapshot_on_a_different_chain_stays_flagged_partial() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let w = StubWallet {
             balance: Some(5_292_853_544),
             // the tip height, but a hash this node does not serve
-            coverage: Some((TIP_H, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into())),
+            coverage: Some((
+                TIP_H,
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".into(),
+            )),
             ..Default::default()
         };
         let b = StubBlocks {
             ready: true,
             chain_hash: Some((TIP_H, TIP_HASH.into())),
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(
             info["balance_partial"],
@@ -6092,7 +6253,10 @@ pub(crate) mod tests {
     fn a_snapshot_without_a_replay_count_proof_stays_flagged_partial() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_height"], 2_201_090u64);
@@ -6121,7 +6285,13 @@ pub(crate) mod tests {
             ready: true,
             chain_hash: Some((TIP_H - 100, tip_hash_at(TIP_H - 100))),
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_height"], TIP_H - 100);
         assert_eq!(
@@ -6144,8 +6314,17 @@ pub(crate) mod tests {
             balance: Some(3_036_990_591),
             ..Default::default()
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(
             info["balance_partial"],
@@ -6162,7 +6341,10 @@ pub(crate) mod tests {
     fn snapshot_pair_serves_the_rows_and_stays_flagged_partial() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         assert_eq!(call(&d, "getbalance", json!([]))["result"], json!(0.0001));
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
@@ -6251,7 +6433,11 @@ pub(crate) mod tests {
     impl FakeLiveOps {
         /// a finished index that applied exactly the chain this node serves:
         /// the verdict MUST come back authoritative
-        fn authoritative_at(chain_tip: u64, balance_sats: i64, utxos: Vec<(String, u32, i64, u64)>) -> Self {
+        fn authoritative_at(
+            chain_tip: u64,
+            balance_sats: i64,
+            utxos: Vec<(String, u32, i64, u64)>,
+        ) -> Self {
             FakeLiveOps {
                 index_height: chain_tip,
                 index_tip_hash: tip_hash_at(chain_tip),
@@ -6289,14 +6475,16 @@ pub(crate) mod tests {
                         None => self
                             .utxos
                             .iter()
-                            .map(|(txid, n, v, h)| json!({
-                                "txid": txid,
-                                "n": n,
-                                "address": "Tlive000000000000000000000000000000",
-                                "script_hex": "76a9",
-                                "value_sats": v,
-                                "height": h,
-                            }))
+                            .map(|(txid, n, v, h)| {
+                                json!({
+                                    "txid": txid,
+                                    "n": n,
+                                    "address": "Tlive000000000000000000000000000000",
+                                    "script_hex": "76a9",
+                                    "value_sats": v,
+                                    "height": h,
+                                })
+                            })
                             .collect(),
                     };
                     Ok(json!({
@@ -6332,7 +6520,10 @@ pub(crate) mod tests {
     #[test]
     fn getbalance_equals_sum_of_listunspent_at_every_tier_that_serves_a_list() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         // deterministic xorshift — no rand dependency
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move || {
@@ -6373,15 +6564,26 @@ pub(crate) mod tests {
                 live: None,
                 rebuilding: false,
             };
-            let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+            let d = Deps {
+                tip: &t,
+                wallet: &w,
+                blocks: &b,
+                proxy: None,
+                ops: None,
+            };
             let listed: i64 = call(&d, "listunspent", json!([]))["result"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|r| r["amount_sats"].as_i64().unwrap())
                 .sum();
-            assert_eq!(listed, sum, "variant {v}: listunspent must serve the pair rows");
-            let gb = call(&d, "getbalance", json!([]))["result"].as_f64().unwrap();
+            assert_eq!(
+                listed, sum,
+                "variant {v}: listunspent must serve the pair rows"
+            );
+            let gb = call(&d, "getbalance", json!([]))["result"]
+                .as_f64()
+                .unwrap();
             assert_eq!(
                 (gb * 1_000_000.0).round() as i64,
                 sum,
@@ -6392,11 +6594,16 @@ pub(crate) mod tests {
             assert_eq!(info["utxos"], n as usize, "variant {v}");
             assert_eq!(info["balance_source"], "snapshot-pair", "variant {v}");
             assert_eq!(
-                info["balance_partial"], json!(true),
+                info["balance_partial"],
+                json!(true),
                 "variant {v}: the pair trails the tip by 500 — labelled, not silent"
             );
             assert_eq!(info["balance_height"], TIP_H - 500, "variant {v}");
-            assert_eq!(info["index_height"], Value::Null, "variant {v}: no ops, no index facts");
+            assert_eq!(
+                info["index_height"],
+                Value::Null,
+                "variant {v}: no ops, no index facts"
+            );
 
             // ---- TIER 1: an authoritative live index above the pair ------
             let live_tail = ((next() % 400_000) as i64) + 1; // a fresh stake
@@ -6407,7 +6614,13 @@ pub(crate) mod tests {
                 .collect();
             live_utxos.push((format!("{:064x}", v * 1_000 + 999), 0, live_tail, TIP_H - 1));
             let ops = FakeLiveOps::authoritative_at(TIP_H, live_sum, live_utxos);
-            let d1 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
+            let d1 = Deps {
+                tip: &t,
+                wallet: &w,
+                blocks: &b,
+                proxy: None,
+                ops: Some(&ops),
+            };
             let listed1: i64 = call(&d1, "listunspent", json!([]))["result"]
                 .as_array()
                 .unwrap()
@@ -6415,7 +6628,9 @@ pub(crate) mod tests {
                 .map(|r| r["amount_sats"].as_i64().unwrap())
                 .sum();
             assert_eq!(listed1, live_sum, "variant {v}: the live rows are the list");
-            let gb1 = call(&d1, "getbalance", json!([]))["result"].as_f64().unwrap();
+            let gb1 = call(&d1, "getbalance", json!([]))["result"]
+                .as_f64()
+                .unwrap();
             assert_eq!(
                 (gb1 * 1_000_000.0).round() as i64,
                 live_sum,
@@ -6429,14 +6644,28 @@ pub(crate) mod tests {
             assert_eq!(info1["index_behind"], 0, "variant {v}");
 
             // ---- TIER 3: NO pair — the aggregate is all there is ---------
-            let w3 = TierWallet { pair: None, aggregate: Some(stale_aggregate), rows, live: None, rebuilding: false };
-            let d3 = Deps { tip: &t, wallet: &w3, blocks: &b, proxy: None, ops: None };
+            let w3 = TierWallet {
+                pair: None,
+                aggregate: Some(stale_aggregate),
+                rows,
+                live: None,
+                rebuilding: false,
+            };
+            let d3 = Deps {
+                tip: &t,
+                wallet: &w3,
+                blocks: &b,
+                proxy: None,
+                ops: None,
+            };
             let lu3 = call(&d3, "listunspent", json!([]));
             assert!(
                 lu3["error"].is_object(),
                 "variant {v}: no pair → listunspent refuses (a refusal is not a rival total)"
             );
-            let gb3 = call(&d3, "getbalance", json!([]))["result"].as_f64().unwrap();
+            let gb3 = call(&d3, "getbalance", json!([]))["result"]
+                .as_f64()
+                .unwrap();
             assert_eq!(
                 (gb3 * 1_000_000.0).round() as i64,
                 stale_aggregate,
@@ -6461,7 +6690,10 @@ pub(crate) mod tests {
     #[test]
     fn torn_live_headline_fails_closed_to_the_pair_tier() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 500;
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6505,10 +6737,18 @@ pub(crate) mod tests {
             .collect();
         live_utxos.push((format!("{:064x}", 999u64), 0, stake, TIP_H - 1));
         let ops = FakeLiveOps::authoritative_at(TIP_H, torn_headline, live_utxos);
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
 
         // getbalance: the torn headline is refused — the pair answers
-        let gb = call(&d, "getbalance", json!([]))["result"].as_f64().unwrap();
+        let gb = call(&d, "getbalance", json!([]))["result"]
+            .as_f64()
+            .unwrap();
         let gb_sats = (gb * 1_000_000.0).round() as i64;
         assert_eq!(
             gb_sats, pair_sum,
@@ -6531,8 +6771,14 @@ pub(crate) mod tests {
         // listunspent: the LIVE rows (with the stake) are refused too — the
         // tear removed the live tier for BOTH surfaces at once, so the list
         // and the total still answer from the SAME source
-        let listed = call(&d, "listunspent", json!([]))["result"].as_array().unwrap().clone();
-        let listed_sum: i64 = listed.iter().map(|r| r["amount_sats"].as_i64().unwrap()).sum();
+        let listed = call(&d, "listunspent", json!([]))["result"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let listed_sum: i64 = listed
+            .iter()
+            .map(|r| r["amount_sats"].as_i64().unwrap())
+            .sum();
         assert_eq!(listed_sum, pair_sum, "listunspent serves the pair rows");
         assert_eq!(listed.len(), 2, "the live-only stake row must not appear");
     }
@@ -6543,7 +6789,10 @@ pub(crate) mod tests {
     #[test]
     fn unreadable_live_row_fails_closed_to_the_pair_tier() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 500;
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6584,9 +6833,17 @@ pub(crate) mod tests {
             }),
         ];
         let ops = FakeLiveOps::authoritative_raw_rows(TIP_H, pair_sum, raw);
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
 
-        let gb = call(&d, "getbalance", json!([]))["result"].as_f64().unwrap();
+        let gb = call(&d, "getbalance", json!([]))["result"]
+            .as_f64()
+            .unwrap();
         assert_eq!(
             (gb * 1_000_000.0).round() as i64,
             pair_sum,
@@ -6594,7 +6851,10 @@ pub(crate) mod tests {
         );
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_source"], "snapshot-pair");
-        let listed = call(&d, "listunspent", json!([]))["result"].as_array().unwrap().clone();
+        let listed = call(&d, "listunspent", json!([]))["result"]
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(listed.len(), 1, "only the pair's readable row is served");
         assert_eq!(listed[0]["amount_sats"].as_i64().unwrap(), pair_sum);
     }
@@ -6607,7 +6867,10 @@ pub(crate) mod tests {
     #[test]
     fn getwalletinfo_labels_the_source_and_coverage_of_its_total() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         // Sami's laptop shape, tip-relative: the index mid-rebuild ~800
         // behind, the pair coverage ~882 behind the tip, the aggregate
         // frozen at 250.0 while a fresh 0.592524 stake sits above it.
@@ -6647,11 +6910,17 @@ pub(crate) mod tests {
             chain_tip: TIP_H,
             chain_tip_hash: tip_hash_at(TIP_H),
             chain_hash_at_index: String::new(), // incomplete: refused anyway
-            balance_sats: 0, // not authoritative anyway
+            balance_sats: 0,                    // not authoritative anyway
             utxos: vec![],
             raw_utxos: None,
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_source"], "snapshot-pair");
         assert_eq!(info["balance_partial"], json!(true));
@@ -6668,7 +6937,10 @@ pub(crate) mod tests {
             .iter()
             .map(|r| r["amount_sats"].as_i64().unwrap())
             .sum();
-        assert_eq!(listed, 250_592_524, "Sami's exact gap: 250.0 + the fresh 0.592524 stake");
+        assert_eq!(
+            listed, 250_592_524,
+            "Sami's exact gap: 250.0 + the fresh 0.592524 stake"
+        );
         assert_eq!(info["balance_sats"], listed);
 
         // an AUTHORITATIVE index labels itself live-index and not partial
@@ -6677,7 +6949,13 @@ pub(crate) mod tests {
             250_592_524,
             vec![(format!("{:064x}", 1u64), 0, 250_592_524, TIP_H - 1)],
         );
-        let d_a = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops_a) };
+        let d_a = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops_a),
+        };
         let info_a = call(&d_a, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info_a["balance_source"], "live-index");
         assert_eq!(info_a["balance_partial"], json!(false));
@@ -6686,8 +6964,20 @@ pub(crate) mod tests {
         assert_eq!(info_a["index_behind"], 0);
 
         // the aggregate tier labels itself and stays flagged
-        let w3 = TierWallet { pair: None, aggregate: Some(250_000_000), rows: vec![], live: None, rebuilding: false };
-        let d3 = Deps { tip: &t, wallet: &w3, blocks: &b, proxy: None, ops: None };
+        let w3 = TierWallet {
+            pair: None,
+            aggregate: Some(250_000_000),
+            rows: vec![],
+            live: None,
+            rebuilding: false,
+        };
+        let d3 = Deps {
+            tip: &t,
+            wallet: &w3,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info3 = call(&d3, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info3["balance_source"], "snapshot-aggregate");
         assert_eq!(info3["balance_partial"], json!(true));
@@ -6711,7 +7001,10 @@ pub(crate) mod tests {
     #[test]
     fn item39_holey_live_view_falls_to_the_labelled_pair_tier() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 674; // the frozen archive pair's coverage
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6737,20 +7030,29 @@ pub(crate) mod tests {
             }),
             rebuilding: false,
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(
             info["balance_source"], "snapshot-pair",
             "item 39: a view whose floor is above the pair's coverage is missing the pair's era — the pair tier answers, labelled"
         );
         assert_eq!(
-            info["balance_partial"], json!(true),
+            info["balance_partial"],
+            json!(true),
             "item 39: the frozen pair trails the tip — labelled, never silent"
         );
         // the total is the PAIR figure, never the hole (1832.17 in the incident)
         assert_eq!(info["balance_sats"], 1_811_638_517i64);
         // and getbalance still equals the listed rows at this tier
-        let gb = call(&d, "getbalance", json!([]))["result"].as_f64().unwrap();
+        let gb = call(&d, "getbalance", json!([]))["result"]
+            .as_f64()
+            .unwrap();
         assert_eq!((gb * 1_000_000.0).round() as i64, 1_811_638_517i64);
     }
 
@@ -6759,7 +7061,10 @@ pub(crate) mod tests {
     #[test]
     fn item39_superset_live_view_still_wins_tier_15() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 674;
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6774,7 +7079,13 @@ pub(crate) mod tests {
             }),
             rebuilding: false,
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance_source"], "wallet-live");
         assert_eq!(info["balance_partial"], json!(false));
@@ -6787,7 +7098,10 @@ pub(crate) mod tests {
     #[test]
     fn item39_rebuilding_flag_skips_tier_15_to_the_labelled_pair() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 674;
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6812,7 +7126,13 @@ pub(crate) mod tests {
             // mid-flight rebuild
             rebuilding: true,
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(
             info["balance_source"], "snapshot-pair",
@@ -6829,7 +7149,10 @@ pub(crate) mod tests {
     #[test]
     fn item39_seeded_gap_inside_pair_era_falls_to_the_labelled_pair() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let pair_h = TIP_H - 674;
         let w = TierWallet {
             pair: Some((pair_h, tip_hash_at(pair_h))),
@@ -6855,7 +7178,13 @@ pub(crate) mod tests {
             }),
             rebuilding: false,
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(
             info["balance_source"], "snapshot-pair",
@@ -6915,7 +7244,8 @@ pub(crate) mod tests {
         };
         for _ in 0..100 {
             let mut conn = idx.conn();
-            let (facts, rows) = crate::addrindex::wallet_view(&mut conn, &addrs).expect("wallet view");
+            let (facts, rows) =
+                crate::addrindex::wallet_view(&mut conn, &addrs).expect("wallet view");
             let sum: i64 = rows.iter().map(|r| r.value).sum();
             // the invariant of ONE snapshot: no utxo can be newer than the
             // coverage height, and the balance IS the sum of that snapshot's
@@ -6928,13 +7258,19 @@ pub(crate) mod tests {
                     facts.coverage_height
                 );
             }
-            assert_eq!(sum % 1_000_000, 0, "the balance must be a whole number of coins");
+            assert_eq!(
+                sum % 1_000_000,
+                0,
+                "the balance must be a whole number of coins"
+            );
             assert!(facts.coverage_height >= 1);
         }
         // the proof is only worth anything if the writer really advanced the
         // index while it was being read
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while applied.load(std::sync::atomic::Ordering::Relaxed) < 5 && std::time::Instant::now() < deadline {
+        while applied.load(std::sync::atomic::Ordering::Relaxed) < 5
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -6963,7 +7299,8 @@ pub(crate) mod tests {
         // rows, and the tx_addr table is gone.
         {
             let conn = idx.conn();
-            conn.execute_batch("DROP TABLE tx_addr").expect("drop tx_addr");
+            conn.execute_batch("DROP TABLE tx_addr")
+                .expect("drop tx_addr");
         }
         {
             let mut live =
@@ -7038,10 +7375,17 @@ pub(crate) mod tests {
             w.truncate(80);
             w
         });
-        assert_eq!(facts.index_tip_hash, Some(want), "the recovered hash must be the applied block's");
+        assert_eq!(
+            facts.index_tip_hash,
+            Some(want),
+            "the recovered hash must be the applied block's"
+        );
         assert!(facts.complete, "the index must be finished");
         let verdict = crate::addrindex::authority(facts, 2, Some(want));
-        assert!(verdict.authoritative, "the recovered position must prove authority");
+        assert!(
+            verdict.authoritative,
+            "the recovered position must prove authority"
+        );
     }
 
     /// A fresh node has no replay snapshot yet - but it DOES have the live
@@ -7050,11 +7394,20 @@ pub(crate) mod tests {
     fn live_index_answers_without_a_replay_snapshot() {
         let t = StubTip;
         let w = StubNoSnapshot;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let hash = [7u8; 32];
         let mut idx = TempIndex::new("nosnapshot");
         idx.seed(2_206_001, hash, true);
-        idx.add_utxo("Tlive000000000000000000000000000000", [0xaa; 32], 0, 3_236_439_612, 2_206_000);
+        idx.add_utxo(
+            "Tlive000000000000000000000000000000",
+            [0xaa; 32],
+            0,
+            3_236_439_612,
+            2_206_000,
+        );
         let ops = LiveIndexOps {
             index: idx,
             chain_tip: 2_206_001,
@@ -7062,8 +7415,17 @@ pub(crate) mod tests {
             chain_hash_at_index: Some(hash),
             addresses: vec!["Tlive000000000000000000000000000000".to_string()],
         };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
-        assert_eq!(call(&d, "getbalance", json!([]))["result"], json!(3236.439612));
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        assert_eq!(
+            call(&d, "getbalance", json!([]))["result"],
+            json!(3236.439612)
+        );
         let info = call(&d, "getwalletinfo", json!([]))["result"].clone();
         assert_eq!(info["balance"], json!(3236.439612));
         assert_eq!(info["balance_partial"], json!(false));
@@ -7079,8 +7441,17 @@ pub(crate) mod tests {
     fn no_view_at_all_is_an_error_not_zero() {
         let t = StubTip;
         let w = StubNoSnapshot;
-        let b = StubBlocks { ready: true, chain_hash: None };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         let v = call(&d, "getbalance", json!([]));
         assert!(v["error"].is_object(), "expected an error, got {}", v);
     }
@@ -7089,7 +7460,10 @@ pub(crate) mod tests {
     fn getinfo_composite_fields() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getinfo", json!([]));
         assert_eq!(v["result"]["blocks"], json!(TIP_H));
@@ -7106,7 +7480,10 @@ pub(crate) mod tests {
     fn health_reports_all_subsystems() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let p = StubProxy::default();
         let d = deps(&t, &w, &b, Some(&p));
         let v = call(&d, "health", json!([]));
@@ -7123,7 +7500,10 @@ pub(crate) mod tests {
     fn unknown_method_rejected_and_not_forwarded() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let p = StubProxy::default();
         let d = deps(&t, &w, &b, Some(&p));
         // Must name a wallet-write verb that has NO handler and is in NO list.
@@ -7264,8 +7644,17 @@ pub(crate) mod tests {
                 hist_row(13, "dd", 3_000_000, "in"),
             ],
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
-        let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
         // count=2, from=1 -> skip the newest (dd), take cc and bb, ascending
         let v = call(&d, "listtransactions", json!(["", 2, 1]));
         let arr = v["result"].as_array().expect("array");
@@ -7284,7 +7673,10 @@ pub(crate) mod tests {
         // the block index is still building is that miss.
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: false, chain_hash: None };
+        let b = StubBlocks {
+            ready: false,
+            chain_hash: None,
+        };
         let p = StubProxy::default();
         let d = deps(&t, &w, &b, Some(&p));
         let v = call(&d, "getblock", json!(["ab".repeat(32)]));
@@ -7387,7 +7779,10 @@ pub(crate) mod tests {
             labels: Default::default(),
             balances: [("Tsolo1".to_string(), 2_500_000)].into_iter().collect(),
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listaddressgroupings", json!([]));
         let g = flat_groups(&v["result"]);
@@ -7397,9 +7792,17 @@ pub(crate) mod tests {
         // row = [addr, balance] (+ label only when the address book has it)
         let row0 = v["result"][0][0].as_array().unwrap();
         assert_eq!(row0[1], json!(2.5));
-        assert_eq!(row0.len(), 2, "unlabeled = no third element (legacy mapAddressBook gate)");
+        assert_eq!(
+            row0.len(),
+            2,
+            "unlabeled = no third element (legacy mapAddressBook gate)"
+        );
         let row1 = v["result"][1][0].as_array().unwrap();
-        assert_eq!(row1[1], json!(0.0), "no balances entry = 0 (legacy map semantics)");
+        assert_eq!(
+            row1[1],
+            json!(0.0),
+            "no balances entry = 0 (legacy map semantics)"
+        );
         assert_eq!(row1.len(), 2);
     }
 
@@ -7416,7 +7819,9 @@ pub(crate) mod tests {
                 group_row("aa".repeat(32).as_str(), "out", "TB", &["TA"]),
                 group_row("bb".repeat(32).as_str(), "in", "TC", &["TB"]),
             ],
-            labels: [("TC".to_string(), "book".to_string())].into_iter().collect(),
+            labels: [("TC".to_string(), "book".to_string())]
+                .into_iter()
+                .collect(),
             balances: [
                 ("TA".to_string(), 0),
                 ("TB".to_string(), 1_000_000),
@@ -7425,7 +7830,10 @@ pub(crate) mod tests {
             .into_iter()
             .collect(),
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listaddressgroupings", json!([]));
         let g = flat_groups(&v["result"]);
@@ -7452,7 +7860,10 @@ pub(crate) mod tests {
             labels: Default::default(),
             balances: Default::default(),
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listaddressgroupings", json!([]));
         let g = flat_groups(&v["result"]);
@@ -7478,7 +7889,10 @@ pub(crate) mod tests {
             labels: Default::default(),
             balances: Default::default(),
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listaddressgroupings", json!([]));
         assert_eq!(flat_groups(&v["result"]), vec![vec!["TB".to_string()]]);
@@ -7492,7 +7906,10 @@ pub(crate) mod tests {
             labels: Default::default(),
             balances: Default::default(),
         };
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "listaddressgroupings", json!([]));
         assert_eq!(v["result"], json!([]));
@@ -7534,31 +7951,58 @@ pub(crate) mod tests {
     fn getcheckpoint_reports_the_compiled_anchor_strict_policy() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = CheckpointBlocks { ready: true, time: Some(1_783_600_000) };
+        let b = CheckpointBlocks {
+            ready: true,
+            time: Some(1_783_600_000),
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getcheckpoint", json!([]));
         assert_eq!(v["source"], "tri7");
-        assert_eq!(v["result"]["synccheckpoint"], json!(crate::consensus::CHECKPOINT_ANCHOR_DISPLAY));
-        assert_eq!(v["result"]["height"], json!(crate::consensus::CHECKPOINT_HORIZON));
+        assert_eq!(
+            v["result"]["synccheckpoint"],
+            json!(crate::consensus::CHECKPOINT_ANCHOR_DISPLAY)
+        );
+        assert_eq!(
+            v["result"]["height"],
+            json!(crate::consensus::CHECKPOINT_HORIZON)
+        );
         assert_eq!(v["result"]["timestamp"], json!("2026-07-09 12:26:40 UTC"));
         assert_eq!(v["result"]["policy"], json!("strict"));
-        assert!(v["result"].get("checkpointmaster").is_none(), "no -checkpointkey on tri7");
+        assert!(
+            v["result"].get("checkpointmaster").is_none(),
+            "no -checkpointkey on tri7"
+        );
     }
 
     #[test]
     fn getcheckpoint_refuses_params_and_warming_index() {
         let t = StubTip;
         let w = StubWallet::default();
-        let bwarm = CheckpointBlocks { ready: false, time: None };
+        let bwarm = CheckpointBlocks {
+            ready: false,
+            time: None,
+        };
         let d = deps(&t, &w, &bwarm, None);
         let v = call(&d, "getcheckpoint", json!([]));
-        assert_eq!(v["error"]["code"], -1, "warming index = honest miss, no proxy: {v}");
-        assert!(v["error"]["message"].as_str().unwrap().contains("warming up"));
+        assert_eq!(
+            v["error"]["code"], -1,
+            "warming index = honest miss, no proxy: {v}"
+        );
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("warming up"));
 
-        let bready = CheckpointBlocks { ready: true, time: Some(1) };
+        let bready = CheckpointBlocks {
+            ready: true,
+            time: Some(1),
+        };
         let d = deps(&t, &w, &bready, None);
         let v = call(&d, "getcheckpoint", json!(["extra"]));
-        assert_eq!(v["error"]["code"], -8, "legacy throws on params; tri7 refuses with -8");
+        assert_eq!(
+            v["error"]["code"], -8,
+            "legacy throws on params; tri7 refuses with -8"
+        );
     }
 
     #[test]
@@ -7608,19 +8052,28 @@ pub(crate) mod tests {
         assert!(legacy_parse_money("1x2").is_err());
         assert!(legacy_parse_money("1.2x").is_err());
         assert!(legacy_parse_money("").is_err());
-        assert!(legacy_parse_money(" 1.0").is_err(), "no trimming: v5 mapArgs");
+        assert!(
+            legacy_parse_money(" 1.0").is_err(),
+            "no trimming: v5 mapArgs"
+        );
         // overflow is rejected in i64-safe arithmetic
         assert!(legacy_parse_money("99999999999999999999").is_err());
         // roundtrip with the formatter
         for sats in [0i64, 1, 500_000, 1_000_000, 3_381_763_635, 5_000_000_000] {
-            assert_eq!(legacy_parse_money(&legacy_format_money(sats)).unwrap(), sats);
+            assert_eq!(
+                legacy_parse_money(&legacy_format_money(sats)).unwrap(),
+                sats
+            );
         }
     }
 
     #[test]
     fn reservebalance_is_native_and_ops_routed() {
         for m in ["reservebalance"] {
-            assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
             assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
         }
     }
@@ -7639,9 +8092,15 @@ pub(crate) mod tests {
             "gettxout",
             "getrawchangeaddress",
         ] {
-            assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
             assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-            assert!(!OPS_EARLY.contains(&m), "{m} must not answer before the live view is ready");
+            assert!(
+                !OPS_EARLY.contains(&m),
+                "{m} must not answer before the live view is ready"
+            );
             assert!(
                 !PROXY_FALLBACK_METHODS.contains(&m),
                 "{m} must never fall back to the legacy proxy"
@@ -7655,9 +8114,15 @@ pub(crate) mod tests {
         // (repairwallet rewrites the in-memory live view, resendtx re-accepts
         // into the pool) — never passive, never early.
         for m in ["repairwallet", "resendtx"] {
-            assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
             assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-            assert!(!OPS_EARLY.contains(&m), "{m} must not answer before the live view is ready");
+            assert!(
+                !OPS_EARLY.contains(&m),
+                "{m} must not answer before the live view is ready"
+            );
         }
     }
 
@@ -7665,7 +8130,10 @@ pub(crate) mod tests {
     fn native_miss_falls_back_to_proxy_while_warming() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: false, chain_hash: None };
+        let b = StubBlocks {
+            ready: false,
+            chain_hash: None,
+        };
         let p = StubProxy::default();
         let d = deps(&t, &w, &b, Some(&p));
         let v = call(&d, "getblock", json!(["ab".repeat(32)]));
@@ -7682,7 +8150,10 @@ pub(crate) mod tests {
     fn native_miss_without_proxy_is_a_clear_error() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: false, chain_hash: None };
+        let b = StubBlocks {
+            ready: false,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b, None);
         let v = call(&d, "getblock", json!(["ab".repeat(32)]));
         assert_eq!(v["error"]["code"], -1);
@@ -7696,11 +8167,17 @@ pub(crate) mod tests {
     fn proxy_transport_error_is_reported() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let mut p = StubProxy::default();
         p.fail = true;
         let d = deps(&t, &w, &b, Some(&p));
-        let b2 = StubBlocks { ready: false, chain_hash: None };
+        let b2 = StubBlocks {
+            ready: false,
+            chain_hash: None,
+        };
         let d = deps(&t, &w, &b2, Some(&p));
         let v = call(&d, "getblock", json!(["ab".repeat(32)]));
         assert_eq!(v["error"]["code"], -32001);
@@ -7714,7 +8191,10 @@ pub(crate) mod tests {
     fn not_found_when_index_ready_is_native_error() {
         let t = StubTip;
         let w = StubWallet::default();
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let p = StubProxy::default();
         let d = deps(&t, &w, &b, Some(&p));
         let v = call(&d, "getblock", json!(["ab".repeat(32)]));
@@ -7865,23 +8345,21 @@ pub(crate) mod tests {
         assert_eq!(err.status, 401, "{}", err.message);
 
         // wrong password is refused too (constant-time compare, same status)
-        let wrong = format!(
-            "Authorization: Basic {}",
-            base64_encode_fast(b"u:nope")
-        );
+        let wrong = format!("Authorization: Basic {}", base64_encode_fast(b"u:nope"));
         let err = drive_read_request(post_raw(body, &wrong), auth()).unwrap_err();
         assert_eq!(err.status, 401, "{}", err.message);
 
         // a batch is never a probe
         let batch = r#"[{"jsonrpc":"1.0","id":"1","method":"getblockcount","params":[]}]"#;
         let err = drive_read_request(post_raw(batch, ""), auth()).unwrap_err();
-        assert_eq!(err.status, 401, "batches must authenticate: {}", err.message);
+        assert_eq!(
+            err.status, 401,
+            "batches must authenticate: {}",
+            err.message
+        );
 
         // correct credentials: served
-        let good = format!(
-            "Authorization: Basic {}",
-            base64_encode_fast(b"u:p")
-        );
+        let good = format!("Authorization: Basic {}", base64_encode_fast(b"u:p"));
         assert_eq!(
             drive_read_request(post_raw(body, &good), auth()).unwrap(),
             body
@@ -8243,7 +8721,10 @@ pub(crate) mod tests {
     #[test]
     fn listunspent_gates_on_real_snapshot_coverage() {
         let t = StubTip;
-        let b = StubBlocks { ready: true, chain_hash: None };
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
         let dir = cov_dir("rpc");
         let good = load_pair(
             &dir,
@@ -8305,220 +8786,229 @@ pub(crate) mod tests {
         assert!(v["error"].is_object());
     }
 
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Node ops stub recording the last call.
-struct StubOps {
-    live: AtomicBool,
-}
-impl StubOps {
-    fn new(live: bool) -> Self {
-        StubOps {
-            live: AtomicBool::new(live),
+    /// Node ops stub recording the last call.
+    struct StubOps {
+        live: AtomicBool,
+    }
+    impl StubOps {
+        fn new(live: bool) -> Self {
+            StubOps {
+                live: AtomicBool::new(live),
+            }
         }
     }
-}
-impl NodeOps for StubOps {
-    fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
-        match method {
-            "sendrawtransaction" => Ok(json!({"txid": "abc123", "announced_to": 2})),
-            "getstakinginfo" => Ok(json!({"enabled": true, "staking": false, "weight": 42})),
-            "staking" => Ok(json!({"staking": true})),
-            "getpeerinfo" => Ok(json!({"count": 0, "by_transport": {}, "peers": []})),
-            _ => Err((-3, format!("stub: unhandled {}", method))),
+    impl NodeOps for StubOps {
+        fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
+            match method {
+                "sendrawtransaction" => Ok(json!({"txid": "abc123", "announced_to": 2})),
+                "getstakinginfo" => Ok(json!({"enabled": true, "staking": false, "weight": 42})),
+                "staking" => Ok(json!({"staking": true})),
+                "getpeerinfo" => Ok(json!({"count": 0, "by_transport": {}, "peers": []})),
+                _ => Err((-3, format!("stub: unhandled {}", method))),
+            }
+        }
+        fn ready(&self) -> bool {
+            self.live.load(Ordering::Relaxed)
         }
     }
-    fn ready(&self) -> bool {
-        self.live.load(Ordering::Relaxed)
-    }
-}
 
-/// A wallet provider with NO replay snapshot (a fresh node).
-struct StubNoSnapshot;
-impl WalletProvider for StubNoSnapshot {
-    fn balance(&self) -> Option<BalanceView> {
-        None
+    /// A wallet provider with NO replay snapshot (a fresh node).
+    struct StubNoSnapshot;
+    impl WalletProvider for StubNoSnapshot {
+        fn balance(&self) -> Option<BalanceView> {
+            None
+        }
+        fn coverage(&self) -> Option<(u64, String)> {
+            None
+        }
+        fn address_entries(&self) -> Vec<AddressEntry> {
+            Vec::new()
+        }
+        fn received_regular(&self, _addr: &str) -> Option<i64> {
+            None
+        }
+        fn is_mine(&self, _addr: &str) -> bool {
+            false
+        }
+        fn utxos(&self) -> Vec<UtxoRow> {
+            Vec::new()
+        }
     }
-    fn coverage(&self) -> Option<(u64, String)> {
-        None
-    }
-    fn address_entries(&self) -> Vec<AddressEntry> {
-        Vec::new()
-    }
-    fn received_regular(&self, _addr: &str) -> Option<i64> {
-        None
-    }
-    fn is_mine(&self, _addr: &str) -> bool {
-        false
-    }
-    fn utxos(&self) -> Vec<UtxoRow> {
-        Vec::new()
-    }
-}
 
-/// A real P2PKH script and the address it pays to (the index attributes an
-/// output by its script, so the test must use a real one).
-fn p2pkh_script() -> (Vec<u8>, String) {
-    // the exact payable form the index attributes: 76 a9 14 <hash160> 88 ac
-    let h160 = crate::address::hash160(b"tri7-test-key");
-    let mut script = vec![0x76, 0xa9, 0x14];
-    script.extend_from_slice(&h160);
-    script.extend_from_slice(&[0x88, 0xac]);
-    let mut payload = [0u8; 21];
-    payload[0] = crate::address::PUBKEY_ADDRESS;
-    payload[1..].copy_from_slice(&h160);
-    let addr = crate::address::payload_to_address(&payload);
-    (script, addr)
-}
+    /// A real P2PKH script and the address it pays to (the index attributes an
+    /// output by its script, so the test must use a real one).
+    fn p2pkh_script() -> (Vec<u8>, String) {
+        // the exact payable form the index attributes: 76 a9 14 <hash160> 88 ac
+        let h160 = crate::address::hash160(b"tri7-test-key");
+        let mut script = vec![0x76, 0xa9, 0x14];
+        script.extend_from_slice(&h160);
+        script.extend_from_slice(&[0x88, 0xac]);
+        let mut payload = [0u8; 21];
+        payload[0] = crate::address::PUBKEY_ADDRESS;
+        payload[1..].copy_from_slice(&h160);
+        let addr = crate::address::payload_to_address(&payload);
+        (script, addr)
+    }
 
-/// A real legacy block paying one output to an address - the production
-/// apply path consumes exactly this.
-fn test_block(height: u64, addr_script: Vec<u8>, value: i64) -> crate::legacy::Block {
-    crate::legacy::Block {
-        version: 1,
-        prev_hash: [height as u8; 32],
-        merkle_root: [0x5au8; 32],
-        time: 1_700_000_000 + height as u32,
-        bits: 0x1d00_ffff,
-        nonce: height as u32,
-        vtx: vec![crate::legacy::Tx {
+    /// A real legacy block paying one output to an address - the production
+    /// apply path consumes exactly this.
+    fn test_block(height: u64, addr_script: Vec<u8>, value: i64) -> crate::legacy::Block {
+        crate::legacy::Block {
             version: 1,
+            prev_hash: [height as u8; 32],
+            merkle_root: [0x5au8; 32],
             time: 1_700_000_000 + height as u32,
-            vin: vec![],
-            vout: vec![crate::legacy::Vout { value, script_pubkey: addr_script }],
-            locktime: 0,
-        }],
-        block_sig: vec![],
-    }
-}
-
-/// A REAL address index on disk (the production schema) so the tests
-/// exercise the production facts and the production verdict - a stub that
-/// invented "authoritative" would test nothing.
-struct TempIndex {
-    dir: crate::testsupport::TestDir,
-}
-
-impl TempIndex {
-    fn new(tag: &str) -> TempIndex {
-        let dir = crate::testsupport::test_dir(&format!("tri7-idx-{tag}"));
-        // the production path that creates the schema
-        crate::addrindex::begin(&dir).expect("begin index");
-        TempIndex { dir }
-    }
-
-    /// A second handle on the same guarded dir (node-restart shape): the
-    /// first guard to drop removes the dir, the second sees NotFound = OK.
-    fn reopen(&self) -> TempIndex {
-        TempIndex {
-            dir: crate::testsupport::TestDir::adopt(self.dir.path().to_path_buf()),
+            bits: 0x1d00_ffff,
+            nonce: height as u32,
+            vtx: vec![crate::legacy::Tx {
+                version: 1,
+                time: 1_700_000_000 + height as u32,
+                vin: vec![],
+                vout: vec![crate::legacy::Vout {
+                    value,
+                    script_pubkey: addr_script,
+                }],
+                locktime: 0,
+            }],
+            block_sig: vec![],
         }
     }
 
-    /// Open the index (the production way - the daemon opens it per call).
-    fn conn(&self) -> rusqlite::Connection {
-        crate::addrindex::open(&crate::addrindex::db_path(&self.dir)).expect("open index")
+    /// A REAL address index on disk (the production schema) so the tests
+    /// exercise the production facts and the production verdict - a stub that
+    /// invented "authoritative" would test nothing.
+    struct TempIndex {
+        dir: crate::testsupport::TestDir,
     }
 
-    /// Write the index's own bookkeeping: how far it applied, the hash of the
-    /// block it applied there, and whether it is finished.
-    fn seed(&self, height: u64, tip_hash: [u8; 32], complete: bool) {
-        let conn = self.conn();
-        conn.execute(
+    impl TempIndex {
+        fn new(tag: &str) -> TempIndex {
+            let dir = crate::testsupport::test_dir(&format!("tri7-idx-{tag}"));
+            // the production path that creates the schema
+            crate::addrindex::begin(&dir).expect("begin index");
+            TempIndex { dir }
+        }
+
+        /// A second handle on the same guarded dir (node-restart shape): the
+        /// first guard to drop removes the dir, the second sees NotFound = OK.
+        fn reopen(&self) -> TempIndex {
+            TempIndex {
+                dir: crate::testsupport::TestDir::adopt(self.dir.path().to_path_buf()),
+            }
+        }
+
+        /// Open the index (the production way - the daemon opens it per call).
+        fn conn(&self) -> rusqlite::Connection {
+            crate::addrindex::open(&crate::addrindex::db_path(&self.dir)).expect("open index")
+        }
+
+        /// Write the index's own bookkeeping: how far it applied, the hash of the
+        /// block it applied there, and whether it is finished.
+        fn seed(&self, height: u64, tip_hash: [u8; 32], complete: bool) {
+            let conn = self.conn();
+            conn.execute(
             "INSERT INTO meta(k,v) VALUES('height',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             [height.to_string()],
         )
         .expect("meta height");
-        conn.execute(
+            conn.execute(
             "INSERT INTO meta(k,v) VALUES('tip_hash',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             [crate::addrindex::txid_hex(&tip_hash)],
         )
         .expect("meta tip hash");
-        conn.execute(
+            conn.execute(
             "INSERT INTO meta(k,v) VALUES('complete',?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
             [if complete { "1" } else { "0" }],
         )
         .expect("meta complete");
-    }
+        }
 
-    /// The address the index attributed an output to - read back from the
-    /// index, so the test uses the production attribution and not a guess.
-    fn first_indexed_address(&self) -> String {
-        let conn = self.conn();
-        conn.query_row("SELECT addr FROM out LIMIT 1", [], |r| r.get(0))
-            .expect("an indexed output")
-    }
+        /// The address the index attributed an output to - read back from the
+        /// index, so the test uses the production attribution and not a guess.
+        fn first_indexed_address(&self) -> String {
+            let conn = self.conn();
+            conn.query_row("SELECT addr FROM out LIMIT 1", [], |r| r.get(0))
+                .expect("an indexed output")
+        }
 
-    /// How many unspent outputs the index holds for an address.
-    fn count_unspent(&self, addr: &str) -> i64 {
-        let conn = self.conn();
-        conn.query_row(
-            "SELECT COUNT(*) FROM out WHERE addr=?1 AND spent_height IS NULL",
-            rusqlite::params![addr],
-            |r| r.get(0),
-        )
-        .expect("count unspent")
-    }
+        /// How many unspent outputs the index holds for an address.
+        fn count_unspent(&self, addr: &str) -> i64 {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT COUNT(*) FROM out WHERE addr=?1 AND spent_height IS NULL",
+                rusqlite::params![addr],
+                |r| r.get(0),
+            )
+            .expect("count unspent")
+        }
 
-    /// The total value of the unspent outputs the index holds for an address.
-    fn sum_unspent(&self, addr: &str) -> i64 {
-        let conn = self.conn();
-        conn.query_row(
-            "SELECT COALESCE(SUM(value),0) FROM out WHERE addr=?1 AND spent_height IS NULL",
-            rusqlite::params![addr],
-            |r| r.get(0),
-        )
-        .expect("sum unspent")
-    }
+        /// The total value of the unspent outputs the index holds for an address.
+        fn sum_unspent(&self, addr: &str) -> i64 {
+            let conn = self.conn();
+            conn.query_row(
+                "SELECT COALESCE(SUM(value),0) FROM out WHERE addr=?1 AND spent_height IS NULL",
+                rusqlite::params![addr],
+                |r| r.get(0),
+            )
+            .expect("sum unspent")
+        }
 
-    /// One unspent output, written through the production schema.
-    fn add_utxo(&self, addr: &str, txid: [u8; 32], n: u32, value: i64, height: u64) {
-        let conn = self.conn();
-        conn.execute(
-            "INSERT OR REPLACE INTO out(addr,txid,n,value,height,script,spent_height) \
+        /// One unspent output, written through the production schema.
+        fn add_utxo(&self, addr: &str, txid: [u8; 32], n: u32, value: i64, height: u64) {
+            let conn = self.conn();
+            conn.execute(
+                "INSERT OR REPLACE INTO out(addr,txid,n,value,height,script,spent_height) \
              VALUES(?1,?2,?3,?4,?5,?6,NULL)",
-            rusqlite::params![addr, txid.to_vec(), n as i64, value, height as i64, vec![0x76u8, 0xa9]],
-        )
-        .expect("insert out");
+                rusqlite::params![
+                    addr,
+                    txid.to_vec(),
+                    n as i64,
+                    value,
+                    height as i64,
+                    vec![0x76u8, 0xa9]
+                ],
+            )
+            .expect("insert out");
+        }
+
+        fn facts(&self) -> crate::addrindex::IndexFacts {
+            crate::addrindex::facts(&self.conn())
+        }
     }
 
-    fn facts(&self) -> crate::addrindex::IndexFacts {
-        crate::addrindex::facts(&self.conn())
+    impl Drop for TempIndex {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
-}
 
-impl Drop for TempIndex {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+    /// Ops stub that answers the live-spendable verb from a REAL index on disk.
+    /// It reports the FACTS (what the index holds and what chain the node
+    /// serves); whether that set may be served as the whole wallet is decided by
+    /// the production rule in crate::addrindex.
+    struct LiveIndexOps {
+        index: TempIndex,
+        chain_tip: u64,
+        chain_tip_hash: Option<[u8; 32]>,
+        /// the CHAIN's hash at the index's applied height — the fact the
+        /// lag-aware money-path verdict proves same-chain from
+        chain_hash_at_index: Option<[u8; 32]>,
+        addresses: Vec<String>,
     }
-}
 
-/// Ops stub that answers the live-spendable verb from a REAL index on disk.
-/// It reports the FACTS (what the index holds and what chain the node
-/// serves); whether that set may be served as the whole wallet is decided by
-/// the production rule in crate::addrindex.
-struct LiveIndexOps {
-    index: TempIndex,
-    chain_tip: u64,
-    chain_tip_hash: Option<[u8; 32]>,
-    /// the CHAIN's hash at the index's applied height — the fact the
-    /// lag-aware money-path verdict proves same-chain from
-    chain_hash_at_index: Option<[u8; 32]>,
-    addresses: Vec<String>,
-}
-
-impl NodeOps for LiveIndexOps {
-    fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
-        match method {
-            "getwalletspendable" => {
-                let conn = self.index.conn();
-                let rows = crate::addrindex::utxos(&conn, &self.addresses)
-                    .map_err(|e| (-1, e))?;
-                let balance: i64 = rows.iter().map(|r| r.value).sum();
-                let f = crate::addrindex::facts(&conn);
-                let utxos: Vec<Value> = rows
+    impl NodeOps for LiveIndexOps {
+        fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
+            match method {
+                "getwalletspendable" => {
+                    let conn = self.index.conn();
+                    let rows =
+                        crate::addrindex::utxos(&conn, &self.addresses).map_err(|e| (-1, e))?;
+                    let balance: i64 = rows.iter().map(|r| r.value).sum();
+                    let f = crate::addrindex::facts(&conn);
+                    let utxos: Vec<Value> = rows
                     .iter()
                     .map(|u| {
                         json!({
@@ -8531,958 +9021,1270 @@ impl NodeOps for LiveIndexOps {
                         })
                     })
                     .collect();
-                Ok(json!({
-                    "balance_sats": balance,
-                    "utxos": utxos,
-                    "index_height": f.coverage_height,
-                    "index_tip_hash": f.index_tip_hash.map(|h| crate::addrindex::txid_hex(&h)),
-                    "chain_tip": self.chain_tip,
-                    "chain_tip_hash": self.chain_tip_hash.map(|h| crate::addrindex::txid_hex(&h)),
-                    "chain_hash_at_index": self
-                        .chain_hash_at_index
-                        .map(|h| crate::addrindex::txid_hex(&h)),
-                    "complete": f.complete,
-                }))
+                    Ok(json!({
+                        "balance_sats": balance,
+                        "utxos": utxos,
+                        "index_height": f.coverage_height,
+                        "index_tip_hash": f.index_tip_hash.map(|h| crate::addrindex::txid_hex(&h)),
+                        "chain_tip": self.chain_tip,
+                        "chain_tip_hash": self.chain_tip_hash.map(|h| crate::addrindex::txid_hex(&h)),
+                        "chain_hash_at_index": self
+                            .chain_hash_at_index
+                            .map(|h| crate::addrindex::txid_hex(&h)),
+                        "complete": f.complete,
+                    }))
+                }
+                _ => Err((-3, format!("stub: unhandled {}", method))),
             }
-            _ => Err((-3, format!("stub: unhandled {}", method))),
+        }
+        fn ready(&self) -> bool {
+            true
         }
     }
-    fn ready(&self) -> bool {
-        true
-    }
-}
 
-struct T;
-impl TipProvider for T {
-    fn tip(&self) -> TipView {
-        TipView { height: 5, blockhash: "ab".repeat(32), daemon_tip: Some(5) }
+    struct T;
+    impl TipProvider for T {
+        fn tip(&self) -> TipView {
+            TipView {
+                height: 5,
+                blockhash: "ab".repeat(32),
+                daemon_tip: Some(5),
+            }
+        }
+        fn window(&self) -> (u64, usize) {
+            (0, 6)
+        }
+        fn entry_at(&self, _h: u64) -> Option<EntryView> {
+            None
+        }
+        fn last_bits(&self) -> Option<u32> {
+            Some(0x2000ffff)
+        }
+        fn next_target_bits(&self, _pos: bool) -> Option<u32> {
+            None
+        }
+        fn peers(&self) -> u32 {
+            1
+        }
+        fn uptime_secs(&self) -> u64 {
+            1
+        }
+        fn state_write_age_secs(&self) -> Option<u64> {
+            None
+        }
     }
-    fn window(&self) -> (u64, usize) { (0, 6) }
-    fn entry_at(&self, _h: u64) -> Option<EntryView> { None }
-    fn last_bits(&self) -> Option<u32> { Some(0x2000ffff) }
-    fn next_target_bits(&self, _pos: bool) -> Option<u32> { None }
-    fn peers(&self) -> u32 { 1 }
-    fn uptime_secs(&self) -> u64 { 1 }
-    fn state_write_age_secs(&self) -> Option<u64> { None }
-}
 
-#[test]
-fn ops_methods_route_to_the_engine_and_never_to_the_proxy() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let ops = StubOps::new(true);
-    let d = Deps {
-        tip: &t,
-        wallet: &w,
-        blocks: &b,
-        proxy: None,
-        ops: Some(&ops),
-    };
-    let v = call(&d, "sendrawtransaction", json!(["deadbeef"]));
-    assert_eq!(v["result"]["txid"], "abc123");
-    assert_eq!(v["result"]["announced_to"], 2);
-    assert_eq!(v["source"], "tri7");
-    let v = call(&d, "getstakinginfo", json!([]));
-    assert_eq!(v["result"]["weight"], 42);
-    let v = call(&d, "staking", json!(["on"]));
-    assert_eq!(v["result"]["staking"], true);
-    // NATIVE list must contain every ops method (routing completeness)
-    for m in OPS_METHODS {
-        assert!(
-            NATIVE_METHODS.contains(m),
-            "{} in OPS_METHODS but not NATIVE_METHODS",
-            m
+    #[test]
+    fn ops_methods_route_to_the_engine_and_never_to_the_proxy() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let ops = StubOps::new(true);
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        let v = call(&d, "sendrawtransaction", json!(["deadbeef"]));
+        assert_eq!(v["result"]["txid"], "abc123");
+        assert_eq!(v["result"]["announced_to"], 2);
+        assert_eq!(v["source"], "tri7");
+        let v = call(&d, "getstakinginfo", json!([]));
+        assert_eq!(v["result"]["weight"], 42);
+        let v = call(&d, "staking", json!(["on"]));
+        assert_eq!(v["result"]["staking"], true);
+        // NATIVE list must contain every ops method (routing completeness)
+        for m in OPS_METHODS {
+            assert!(
+                NATIVE_METHODS.contains(m),
+                "{} in OPS_METHODS but not NATIVE_METHODS",
+                m
+            );
+        }
+    }
+
+    #[test]
+    fn ops_not_wired_is_a_clear_native_error_and_getstakinginfo_is_never_proxied() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d, "smsginbox", json!([]));
+        assert_eq!(v["error"]["code"], -1);
+        assert!(v["error"]["message"].as_str().unwrap().contains("--wallet"));
+        // getstakinginfo left the proxy fallback set when it went native
+        assert!(!PROXY_FALLBACK_METHODS.contains(&"getstakinginfo"));
+        assert!(NATIVE_METHODS.contains(&"getstakinginfo"));
+        // warming engine → distinct message
+        let ops = StubOps::new(false);
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        let v = call(&d2, "getstakinginfo", json!([]));
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("warming up"));
+    }
+
+    #[test]
+    fn health_carries_peer_detail_and_node_ops_flags() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let ops = StubOps::new(true);
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        let v = call(&d, "health", json!([]));
+        assert_eq!(v["result"]["node_ops"], true);
+        assert!(v["result"]["peer_detail"].is_object());
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d2, "health", json!([]));
+        assert_eq!(v["result"]["node_ops"], false);
+    }
+
+    // ---- parity audit 2026-11-03: legacy info/util RPCs ----
+
+    /// Block provider returning a realistic verbose block JSON + raw hex,
+    /// mirroring the live adapter's shapes.
+    struct BlocksJson;
+    impl BlockDataProvider for BlocksJson {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn status_json(&self) -> Value {
+            json!({"state": "ready"})
+        }
+        fn block_by_hash(&self, h: &str) -> Result<Option<Value>, String> {
+            if h == BLOCK_HASH {
+                Ok(Some(self.by_height_json()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn block_by_height(&self, h: u64) -> Result<Option<Value>, String> {
+            if h == BLOCK_H {
+                Ok(Some(self.by_height_json()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn raw_block(&self, hd: Option<&str>, hh: Option<u64>) -> Result<Option<String>, String> {
+            let hit = (hd == Some(BLOCK_HASH)) || (hh == Some(BLOCK_H));
+            Ok(if hit {
+                // 100-byte fake block: header 80 + 20 bytes of body
+                let mut v = vec![0u8; 80];
+                v[0] = 7; // version marker, asserted via header-hex slice
+                v.extend_from_slice(&[0xAA; 20]);
+                Some(hex_encode(&v))
+            } else {
+                None
+            })
+        }
+        fn tx(&self, _t: &str, _v: bool) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn hash_at(&self, h: u64) -> Result<Option<String>, String> {
+            Ok(if h == BLOCK_H {
+                Some(BLOCK_HASH.into())
+            } else {
+                None
+            })
+        }
+    }
+    impl BlocksJson {
+        fn by_height_json(&self) -> Value {
+            json!({
+                "hash": BLOCK_HASH,
+                "confirmations": 11,
+                "size": 100,
+                "height": BLOCK_H,
+                "version": 7,
+                "merkleroot": "cc".repeat(32),
+                "tx": ["tx1", "tx2"],
+                "time": 1_700_000_100,
+                "nonce": 42,
+                "bits": "2000ffff",
+                "difficulty": difficulty_from_bits(0x2000_ffff),
+                "previousblockhash": "dd".repeat(32),
+                "nextblockhash": Value::Null,
+                "entropybit": 1,
+                "modifier": "1122334455667788",
+                "modifierchecksum": "aabbccdd",
+                "proofhash": "ee".repeat(32),
+                "flags": "proof-of-stake",
+            })
+        }
+    }
+    const BLOCK_H: u64 = 8;
+    const BLOCK_HASH: &str = "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b";
+
+    #[test]
+    fn pow_subsidy_schedule_matches_legacy_getproofowreward() {
+        // main.cpp:1518-1536 schedule (COIN = 1e6)
+        assert_eq!(pow_subsidy_sats(0), 1_000_000);
+        assert_eq!(pow_subsidy_sats(99), 1_000_000);
+        assert_eq!(pow_subsidy_sats(100), 20_000_000);
+        assert_eq!(pow_subsidy_sats(999), 20_000_000);
+        assert_eq!(pow_subsidy_sats(1000), 10_000_000);
+        assert_eq!(pow_subsidy_sats(2999), 10_000_000);
+        assert_eq!(pow_subsidy_sats(3000), 5_000_000);
+        assert_eq!(pow_subsidy_sats(6999), 5_000_000);
+        assert_eq!(pow_subsidy_sats(7000), 10_000_000);
+        assert_eq!(pow_subsidy_sats(9000), 10_000_000);
+        assert_eq!(pow_subsidy_sats(9001), 0);
+        assert_eq!(
+            pow_subsidy_sats(2_204_064),
+            0,
+            "live era mints PoS, not PoW"
         );
     }
-}
 
-#[test]
-fn ops_not_wired_is_a_clear_native_error_and_getstakinginfo_is_never_proxied() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d, "smsginbox", json!([]));
-    assert_eq!(v["error"]["code"], -1);
-    assert!(v["error"]["message"].as_str().unwrap().contains("--wallet"));
-    // getstakinginfo left the proxy fallback set when it went native
-    assert!(!PROXY_FALLBACK_METHODS.contains(&"getstakinginfo"));
-    assert!(NATIVE_METHODS.contains(&"getstakinginfo"));
-    // warming engine → distinct message
-    let ops = StubOps::new(false);
-    let d2 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
-    let v = call(&d2, "getstakinginfo", json!([]));
-    assert!(v["error"]["message"].as_str().unwrap().contains("warming up"));
-}
-
-#[test]
-fn health_carries_peer_detail_and_node_ops_flags() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let ops = StubOps::new(true);
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
-    let v = call(&d, "health", json!([]));
-    assert_eq!(v["result"]["node_ops"], true);
-    assert!(v["result"]["peer_detail"].is_object());
-    let d2 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d2, "health", json!([]));
-    assert_eq!(v["result"]["node_ops"], false);
-}
-
-// ---- parity audit 2026-11-03: legacy info/util RPCs ----
-
-/// Block provider returning a realistic verbose block JSON + raw hex,
-/// mirroring the live adapter's shapes.
-struct BlocksJson;
-impl BlockDataProvider for BlocksJson {
-    fn ready(&self) -> bool {
-        true
-    }
-    fn status_json(&self) -> Value {
-        json!({"state": "ready"})
-    }
-    fn block_by_hash(&self, h: &str) -> Result<Option<Value>, String> {
-        if h == BLOCK_HASH {
-            Ok(Some(self.by_height_json()))
-        } else {
-            Ok(None)
+    #[test]
+    fn help_lists_every_native_and_proxy_method() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "help", json!([]));
+        let text = v["result"].as_str().unwrap();
+        for m in NATIVE_METHODS.iter().chain(PROXY_FALLBACK_METHODS.iter()) {
+            assert!(text.split('\n').any(|l| l == *m), "help must list {}", m);
         }
+        // membership: native vs proxy vs unknown
+        let v = call(&d, "help", json!(["getblockcount"]));
+        assert!(v["result"].as_str().unwrap().contains("tri7 native"));
+        // every method that used to be proxy-only now has a native handler, so
+        // the representative check is that it reports native
+        let v = call(&d, "help", json!(["gettransaction"]));
+        assert!(v["result"].as_str().unwrap().contains("tri7 native"));
+        let v = call(&d, "help", json!(["nosuchcommand"]));
+        assert_eq!(v["error"]["code"], -1);
     }
-    fn block_by_height(&self, h: u64) -> Result<Option<Value>, String> {
-        if h == BLOCK_H {
-            Ok(Some(self.by_height_json()))
-        } else {
-            Ok(None)
-        }
+
+    #[test]
+    fn getblockheader_is_the_block_json_without_body_fields() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = BlocksJson;
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        // by hash and by height both work
+        let v = call(&d, "getblockheader", json!([BLOCK_HASH]));
+        assert_eq!(v["result"]["height"], json!(BLOCK_H));
+        let v = call(&d, "getblockheader", json!([BLOCK_H]));
+        assert_eq!(v["result"]["height"], json!(BLOCK_H));
+        // header = block minus body
+        let r = &v["result"];
+        assert!(r.get("tx").is_none(), "no tx array in a header");
+        assert!(r.get("size").is_none(), "no size in a header");
+        assert_eq!(r["merkleroot"], json!("cc".repeat(32)));
+        assert_eq!(r["bits"], json!("2000ffff"));
+        assert_eq!(r["modifier"], json!("1122334455667788"));
+        assert_eq!(r["previousblockhash"], json!("dd".repeat(32)));
+        // legacy index-only fields are null, never invented
+        assert!(r["mint"].is_null());
+        assert!(r["blocktrust"].is_null());
+        assert!(r["chaintrust"].is_null());
+        // nextblockhash from the height map: h+1 not present in this stub → null
+        assert!(r["nextblockhash"].is_null());
+        // not found
+        let v = call(&d, "getblockheader", json!(["00".repeat(32)]));
+        assert_eq!(v["error"]["code"], -5);
+        // param validation
+        let v = call(&d, "getblockheader", json!([]));
+        assert_eq!(v["error"]["code"], -8);
     }
-    fn raw_block(&self, hd: Option<&str>, hh: Option<u64>) -> Result<Option<String>, String> {
-        let hit = (hd == Some(BLOCK_HASH)) || (hh == Some(BLOCK_H));
-        Ok(if hit {
-            // 100-byte fake block: header 80 + 20 bytes of body
-            let mut v = vec![0u8; 80];
-            v[0] = 7; // version marker, asserted via header-hex slice
-            v.extend_from_slice(&[0xAA; 20]);
-            Some(hex_encode(&v))
-        } else {
-            None
-        })
+
+    #[test]
+    fn getblockheader_raw_form_is_the_80_byte_header_hex() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = BlocksJson;
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d, "getblockheader", json!([BLOCK_HASH, false]));
+        let hdr = v["result"].as_str().unwrap();
+        let bytes = hex_decode(hdr);
+        assert_eq!(bytes.len(), 80, "exactly the header");
+        assert_eq!(bytes[0], 7, "first header byte = block version marker");
+        // the body bytes (0xAA filler) must NOT appear
+        assert!(hex_decode(hdr)[80..].is_empty());
+        // by height raw form too
+        let v = call(&d, "getblockheader", json!([BLOCK_H, false]));
+        assert_eq!(v["result"].as_str().unwrap().len(), 160);
     }
-    fn tx(&self, _t: &str, _v: bool) -> Result<Option<Value>, String> {
-        Ok(None)
+
+    #[test]
+    fn getblockbynumber_aliases_getblock_height() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = BlocksJson;
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d, "getblockbynumber", json!([BLOCK_H]));
+        assert_eq!(v["result"]["hash"], json!(BLOCK_HASH));
+        assert_eq!(
+            v["result"]["tx"].as_array().unwrap().len(),
+            2,
+            "verbose keeps tx"
+        );
+        let v = call(&d, "getblockbynumber", json!([BLOCK_H, false]));
+        assert_eq!(
+            v["result"].as_str().unwrap().len(),
+            200,
+            "raw keeps the whole block"
+        );
+        let v = call(&d, "getblockbynumber", json!([9999]));
+        assert_eq!(v["error"]["code"], -5);
     }
-    fn hash_at(&self, h: u64) -> Result<Option<String>, String> {
-        Ok(if h == BLOCK_H {
-            Some(BLOCK_HASH.into())
-        } else {
-            None
-        })
+
+    #[test]
+    fn getblockchaininfo_and_getnetworkinfo_from_tip_and_snapshot() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "getblockchaininfo", json!([]));
+        assert_eq!(v["result"]["chain"], "main");
+        assert_eq!(v["result"]["blocks"], json!(TIP_H));
+        assert_eq!(v["result"]["bestblockhash"], json!(TIP_HASH));
+        assert_eq!(v["result"]["moneysupply_sats"], json!(222_507_326_452i64));
+        assert_eq!(v["result"]["verificationprogress"], json!(1.0));
+        let v = call(&d, "getnetworkinfo", json!([]));
+        assert_eq!(v["result"]["version"], json!(TRI7_RPC_VERSION));
+        assert_eq!(v["result"]["subversion"], json!(TRI7_SUBVERSION));
+        assert_eq!(v["result"]["protocolversion"], json!(TRI7_PROTOCOL_VERSION));
+        assert_eq!(v["result"]["connections"], json!(1));
     }
-}
-impl BlocksJson {
-    fn by_height_json(&self) -> Value {
-        json!({
-            "hash": BLOCK_HASH,
-            "confirmations": 11,
-            "size": 100,
-            "height": BLOCK_H,
-            "version": 7,
-            "merkleroot": "cc".repeat(32),
-            "tx": ["tx1", "tx2"],
-            "time": 1_700_000_100,
-            "nonce": 42,
-            "bits": "2000ffff",
-            "difficulty": difficulty_from_bits(0x2000_ffff),
-            "previousblockhash": "dd".repeat(32),
-            "nextblockhash": Value::Null,
-            "entropybit": 1,
-            "modifier": "1122334455667788",
-            "modifierchecksum": "aabbccdd",
-            "proofhash": "ee".repeat(32),
-            "flags": "proof-of-stake",
-        })
+
+    #[test]
+    fn getwalletinfo_serves_snapshot_and_errors_without_one() {
+        let t = StubTip;
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let w = StubWallet::default();
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "getwalletinfo", json!([]));
+        // the pair governs: the total is the pair's rows (the 3036990591
+        // aggregate is last resort only), labelled with its source
+        assert_eq!(v["result"]["balance_sats"], json!(100i64));
+        assert_eq!(v["result"]["balance_source"], "snapshot-pair");
+        assert_eq!(v["result"]["walletversion"], json!(60000));
+        assert_eq!(v["result"]["coverage_height"], json!(2_201_090));
+        assert_eq!(v["result"]["addresses"], json!(248));
+        // legacy keypool fields exist but are honestly null (no census published)
+        assert!(v["result"]["keypoolsize"].is_null());
+        assert!(v["result"]["keypoololdest"].is_null());
+        // missing EVERYTHING (no live index, no pair, no aggregate) → -1, not a
+        // fake zero balance
+        let w2 = StubNoSnapshot;
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w2,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d2, "getwalletinfo", json!([]));
+        assert_eq!(v["error"]["code"], -1);
     }
-}
-const BLOCK_H: u64 = 8;
-const BLOCK_HASH: &str = "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b";
 
-#[test]
-fn pow_subsidy_schedule_matches_legacy_getproofowreward() {
-    // main.cpp:1518-1536 schedule (COIN = 1e6)
-    assert_eq!(pow_subsidy_sats(0), 1_000_000);
-    assert_eq!(pow_subsidy_sats(99), 1_000_000);
-    assert_eq!(pow_subsidy_sats(100), 20_000_000);
-    assert_eq!(pow_subsidy_sats(999), 20_000_000);
-    assert_eq!(pow_subsidy_sats(1000), 10_000_000);
-    assert_eq!(pow_subsidy_sats(2999), 10_000_000);
-    assert_eq!(pow_subsidy_sats(3000), 5_000_000);
-    assert_eq!(pow_subsidy_sats(6999), 5_000_000);
-    assert_eq!(pow_subsidy_sats(7000), 10_000_000);
-    assert_eq!(pow_subsidy_sats(9000), 10_000_000);
-    assert_eq!(pow_subsidy_sats(9001), 0);
-    assert_eq!(pow_subsidy_sats(2_204_064), 0, "live era mints PoS, not PoW");
-}
-
-#[test]
-fn help_lists_every_native_and_proxy_method() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = deps(&t, &w, &b, None);
-    let v = call(&d, "help", json!([]));
-    let text = v["result"].as_str().unwrap();
-    for m in NATIVE_METHODS.iter().chain(PROXY_FALLBACK_METHODS.iter()) {
-        assert!(text.split('\n').any(|l| l == *m), "help must list {}", m);
+    #[test]
+    fn getwalletinfo_reports_the_real_keypool_census() {
+        // the ops engine publishes the `pool`-row census → getwalletinfo carries
+        // the REAL numbers (size + oldest); zero is a real value, not unknown
+        let t = StubTip;
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let mut w = StubWallet::default();
+        *w.keypool.write().unwrap() = Some((116, Some(1_781_668_383)));
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "getwalletinfo", json!([]));
+        assert_eq!(v["result"]["keypoolsize"], json!(116));
+        assert_eq!(v["result"]["keypoololdest"], json!(1_781_668_383i64));
+        let mut w0 = StubWallet::default();
+        *w0.keypool.write().unwrap() = Some((0, None));
+        let d0 = deps(&t, &w0, &b, None);
+        let v = call(&d0, "getwalletinfo", json!([]));
+        assert_eq!(
+            v["result"]["keypoolsize"],
+            json!(0),
+            "empty pool is real, not null"
+        );
+        assert!(
+            v["result"]["keypoololdest"].is_null(),
+            "no entries → no oldest"
+        );
     }
-    // membership: native vs proxy vs unknown
-    let v = call(&d, "help", json!(["getblockcount"]));
-    assert!(v["result"].as_str().unwrap().contains("tri7 native"));
-    // every method that used to be proxy-only now has a native handler, so
-    // the representative check is that it reports native
-    let v = call(&d, "help", json!(["gettransaction"]));
-    assert!(v["result"].as_str().unwrap().contains("tri7 native"));
-    let v = call(&d, "help", json!(["nosuchcommand"]));
-    assert_eq!(v["error"]["code"], -1);
-}
 
-#[test]
-fn getblockheader_is_the_block_json_without_body_fields() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = BlocksJson;
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    // by hash and by height both work
-    let v = call(&d, "getblockheader", json!([BLOCK_HASH]));
-    assert_eq!(v["result"]["height"], json!(BLOCK_H));
-    let v = call(&d, "getblockheader", json!([BLOCK_H]));
-    assert_eq!(v["result"]["height"], json!(BLOCK_H));
-    // header = block minus body
-    let r = &v["result"];
-    assert!(r.get("tx").is_none(), "no tx array in a header");
-    assert!(r.get("size").is_none(), "no size in a header");
-    assert_eq!(r["merkleroot"], json!("cc".repeat(32)));
-    assert_eq!(r["bits"], json!("2000ffff"));
-    assert_eq!(r["modifier"], json!("1122334455667788"));
-    assert_eq!(r["previousblockhash"], json!("dd".repeat(32)));
-    // legacy index-only fields are null, never invented
-    assert!(r["mint"].is_null());
-    assert!(r["blocktrust"].is_null());
-    assert!(r["chaintrust"].is_null());
-    // nextblockhash from the height map: h+1 not present in this stub → null
-    assert!(r["nextblockhash"].is_null());
-    // not found
-    let v = call(&d, "getblockheader", json!(["00".repeat(32)]));
-    assert_eq!(v["error"]["code"], -5);
-    // param validation
-    let v = call(&d, "getblockheader", json!([]));
-    assert_eq!(v["error"]["code"], -8);
-}
-
-#[test]
-fn getblockheader_raw_form_is_the_80_byte_header_hex() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = BlocksJson;
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d, "getblockheader", json!([BLOCK_HASH, false]));
-    let hdr = v["result"].as_str().unwrap();
-    let bytes = hex_decode(hdr);
-    assert_eq!(bytes.len(), 80, "exactly the header");
-    assert_eq!(bytes[0], 7, "first header byte = block version marker");
-    // the body bytes (0xAA filler) must NOT appear
-    assert!(hex_decode(hdr)[80..].is_empty());
-    // by height raw form too
-    let v = call(&d, "getblockheader", json!([BLOCK_H, false]));
-    assert_eq!(v["result"].as_str().unwrap().len(), 160);
-}
-
-#[test]
-fn getblockbynumber_aliases_getblock_height() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = BlocksJson;
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d, "getblockbynumber", json!([BLOCK_H]));
-    assert_eq!(v["result"]["hash"], json!(BLOCK_HASH));
-    assert_eq!(v["result"]["tx"].as_array().unwrap().len(), 2, "verbose keeps tx");
-    let v = call(&d, "getblockbynumber", json!([BLOCK_H, false]));
-    assert_eq!(v["result"].as_str().unwrap().len(), 200, "raw keeps the whole block");
-    let v = call(&d, "getblockbynumber", json!([9999]));
-    assert_eq!(v["error"]["code"], -5);
-}
-
-#[test]
-fn getblockchaininfo_and_getnetworkinfo_from_tip_and_snapshot() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = deps(&t, &w, &b, None);
-    let v = call(&d, "getblockchaininfo", json!([]));
-    assert_eq!(v["result"]["chain"], "main");
-    assert_eq!(v["result"]["blocks"], json!(TIP_H));
-    assert_eq!(v["result"]["bestblockhash"], json!(TIP_HASH));
-    assert_eq!(v["result"]["moneysupply_sats"], json!(222_507_326_452i64));
-    assert_eq!(v["result"]["verificationprogress"], json!(1.0));
-    let v = call(&d, "getnetworkinfo", json!([]));
-    assert_eq!(v["result"]["version"], json!(TRI7_RPC_VERSION));
-    assert_eq!(v["result"]["subversion"], json!(TRI7_SUBVERSION));
-    assert_eq!(v["result"]["protocolversion"], json!(TRI7_PROTOCOL_VERSION));
-    assert_eq!(v["result"]["connections"], json!(1));
-}
-
-#[test]
-fn getwalletinfo_serves_snapshot_and_errors_without_one() {
-    let t = StubTip;
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let w = StubWallet::default();
-    let d = deps(&t, &w, &b, None);
-    let v = call(&d, "getwalletinfo", json!([]));
-    // the pair governs: the total is the pair's rows (the 3036990591
-    // aggregate is last resort only), labelled with its source
-    assert_eq!(v["result"]["balance_sats"], json!(100i64));
-    assert_eq!(v["result"]["balance_source"], "snapshot-pair");
-    assert_eq!(v["result"]["walletversion"], json!(60000));
-    assert_eq!(v["result"]["coverage_height"], json!(2_201_090));
-    assert_eq!(v["result"]["addresses"], json!(248));
-    // legacy keypool fields exist but are honestly null (no census published)
-    assert!(v["result"]["keypoolsize"].is_null());
-    assert!(v["result"]["keypoololdest"].is_null());
-    // missing EVERYTHING (no live index, no pair, no aggregate) → -1, not a
-    // fake zero balance
-    let w2 = StubNoSnapshot;
-    let d2 = Deps { tip: &t, wallet: &w2, blocks: &b, proxy: None, ops: None };
-    let v = call(&d2, "getwalletinfo", json!([]));
-    assert_eq!(v["error"]["code"], -1);
-}
-
-#[test]
-fn getwalletinfo_reports_the_real_keypool_census() {
-    // the ops engine publishes the `pool`-row census → getwalletinfo carries
-    // the REAL numbers (size + oldest); zero is a real value, not unknown
-    let t = StubTip;
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let mut w = StubWallet::default();
-    *w.keypool.write().unwrap() = Some((116, Some(1_781_668_383)));
-    let d = deps(&t, &w, &b, None);
-    let v = call(&d, "getwalletinfo", json!([]));
-    assert_eq!(v["result"]["keypoolsize"], json!(116));
-    assert_eq!(v["result"]["keypoololdest"], json!(1_781_668_383i64));
-    let mut w0 = StubWallet::default();
-    *w0.keypool.write().unwrap() = Some((0, None));
-    let d0 = deps(&t, &w0, &b, None);
-    let v = call(&d0, "getwalletinfo", json!([]));
-    assert_eq!(v["result"]["keypoolsize"], json!(0), "empty pool is real, not null");
-    assert!(v["result"]["keypoololdest"].is_null(), "no entries → no oldest");
-}
-
-#[test]
-fn getmininginfo_composes_ops_stats_and_nulls_when_engine_down() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    // live engine: staking stats flow through
-    let ops = StubOps::new(true);
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: Some(&ops) };
-    let v = call(&d, "getmininginfo", json!([]));
-    assert_eq!(v["result"]["stakeweight"]["combined"], json!(42));
-    assert_eq!(v["result"]["blocks"], json!(TIP_H));
-    assert_eq!(v["result"]["blockvalue"], json!(0.0), "PoW subsidy is 0 above h9001");
-    assert_eq!(v["result"]["stakeinterest"], json!(0.33));
-    // engine down: stats null, structure intact
-    let d2 = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d2, "getmininginfo", json!([]));
-    assert!(v["result"]["netstakeweight"].is_null());
-    assert!(v["result"]["stakeweight"]["combined"].is_null());
-}
-
-#[test]
-fn getsubsidy_and_estimatefee_are_static_legacy_policy() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = deps(&t, &w, &b, None);
-    let v = call(&d, "getsubsidy", json!([]));
-    assert_eq!(v["result"], json!(0.0), "tip above h9001: PoW subsidy 0");
-    let v = call(&d, "getsubsidy", json!(["2000ffff"])); // nTarget tolerated
-    assert_eq!(v["result"], json!(0.0));
-    let v = call(&d, "estimatefee", json!([1]));
-    assert_eq!(v["result"], json!(0.0001), "MIN_TX_FEE = CENT/100 = 100 sats");
-    let v = call(&d, "estimatefee", json!([6]));
-    assert_eq!(v["result"], json!(0.0001), "static fee policy ignores nblocks");
-}
-
-#[test]
-fn verifymessage_signs_and_verifies_in_legacy_param_order() {
-    let t = StubTip;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = deps(&t, &w, &b, None);
-    // a real signature from the shared sign/verify implementation
-    let secret = [7u8; 32];
-    let secp = secp256k1::Secp256k1::signing_only();
-    let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
-    let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk);
-    let addr = crate::wallet::pubkey_to_address(&pk.serialize());
-    let sig = crate::gui::state::sign_message(&secret, "hello tri").unwrap();
-    let v = call(&d, "verifymessage", json!([addr, sig, "hello tri"]));
-    assert_eq!(v["result"], json!(true));
-    // wrong message → false (not an error)
-    let v = call(&d, "verifymessage", json!([addr, sig, "different"]));
-    assert_eq!(v["result"], json!(false));
-    // invalid address → -5 Invalid address (legacy RPC_INVALID_ADDRESS_OR_KEY)
-    let v = call(&d, "verifymessage", json!(["notanaddress", sig, "m"]));
-    assert_eq!(v["error"]["code"], -5);
-    assert_eq!(v["error"]["message"], "Invalid address");
-    // malformed base64 → -5 Malformed base64 encoding
-    let v = call(&d, "verifymessage", json!([addr, "!!!not-base64!!!", "m"]));
-    assert_eq!(v["error"]["code"], -5);
-    assert_eq!(v["error"]["message"], "Malformed base64 encoding");
-}
-
-// ---------------------------------------------------------------------------
-// Legacy parity 2026-11-06 — the offline tx workflow + wallet bookkeeping.
-// Each test drives the REAL dispatch (`call`) and asserts on the reply shape a
-// legacy client would parse.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn decoderawtransaction_round_trips_a_built_tx() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    // build via createrawtransaction so both verbs are exercised together
-    let txid = "11".repeat(32);
-    let v = call(
-        &d,
-        "createrawtransaction",
-        json!([[{"txid": txid, "vout": 1}], {"data": "6a02aabb"}]),
-    );
-    let hex = v["result"]["hex"]
-        .as_str()
-        .unwrap_or_else(|| panic!("raw hex missing: {}", v))
-        .to_string();
-    assert!(!hex.is_empty());
-    let back = call(&d, "decoderawtransaction", json!([hex]));
-    assert_eq!(back["result"]["vin"][0]["vout"], 1);
-    assert_eq!(back["result"]["vout"][0]["scriptPubKey"]["type"], "nulldata");
-    assert_eq!(back["result"]["hex"], hex);
-    assert_eq!(back["source"], "tri7");
-}
-
-#[test]
-fn decoderawtransaction_refuses_garbage() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let v = call(&d, "decoderawtransaction", json!(["zz"]));
-    assert_eq!(v["error"]["code"], -22);
-}
-
-#[test]
-fn decodescript_reports_asm_type_and_p2sh() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let script = "76a914".to_string() + &"22".repeat(20) + "88ac";
-    let v = call(&d, "decodescript", json!([script]));
-    assert_eq!(v["result"]["type"], "pubkeyhash");
-    assert_eq!(v["result"]["reqSigs"], 1);
-    assert!(v["result"]["asm"].as_str().unwrap().starts_with("OP_DUP"));
-    // SCRIPT_ADDRESS = 28 → base58check form starts with 'C' on this chain
-    // (verified against the live reply: CSr6Ec9w9yfM8hKyhfqHaGXRKAzg9kdoLR)
-    assert_eq!(
-        v["result"]["p2sh"].as_str().unwrap(),
-        "CSr6Ec9w9yfM8hKyhfqHaGXRKAzg9kdoLR"
-    );
-}
-
-/// The fee service the operator actually uses: the estimate tracks settxfee
-/// (publishing through the provider), respects the 0..0.25 TRI range, and
-/// reports REAL amounts in the chain's coin (1 TRI = 1e6 sats).
-#[test]
-fn estimatefee_tracks_settxfee_and_uses_the_chain_coin() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-
-    // default: the chain minimum for a typical 1-in/2-out spend
-    let base = call(&d, "estimatefee", json!([2, 1, 2]));
-    assert_eq!(base["result"], json!(0.0001));
-    // a bigger transaction crosses the 1000-byte step: 2 x the minimum
-    let big = call(&d, "estimatefee", json!([2, 8, 3]));
-    assert_eq!(big["result"], json!(0.0002));
-
-    // raising the setting moves the estimate — proof the value is published
-    assert_eq!(call(&d, "settxfee", json!([0.001]))["result"], true);
-    assert_eq!(call(&d, "estimatefee", json!([2, 1, 2]))["result"], json!(0.001));
-    assert_eq!(call(&d, "getwalletinfo", json!([]))["result"]["paytxfee"], 0.001);
-
-    // 0 means "pay the chain minimum", not "pay nothing"
-    assert_eq!(call(&d, "settxfee", json!([0]))["result"], true);
-    assert_eq!(call(&d, "estimatefee", json!([2, 1, 2]))["result"], json!(0.0001));
-
-    // outside the allowed range (init.cpp:694 -> 0.25 TRI cap) is refused
-    assert_eq!(call(&d, "settxfee", json!([-1]))["error"]["code"], -8);
-    assert_eq!(call(&d, "settxfee", json!([0.5]))["error"]["code"], -8);
-    assert_eq!(call(&d, "settxfee", json!([0.25]))["result"], true);
-}
-
-#[test]
-fn settxfee_accepts_the_operator_range_and_refuses_outside_it() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    // the setting is operator-controlled now (nTransactionFee): inside the
-    // range it is accepted and published, outside it is refused loudly
-    assert_eq!(call(&d, "settxfee", json!([0.0001]))["result"], true);
-    assert_eq!(call(&d, "settxfee", json!([0.01]))["result"], true);
-    let v = call(&d, "settxfee", json!([0.3]));
-    assert_eq!(v["error"]["code"], -8);
-    assert!(v["error"]["message"].as_str().unwrap().contains("0..0.25"));
-}
-
-#[test]
-fn walletinfo_reports_fee_and_lock_state_from_the_published_extras() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    // unwired defaults: fee = the chain constant, locked = u64::MAX (unencrypted)
-    let v = call(&d, "getwalletinfo", json!([]));
-    assert_eq!(v["result"]["paytxfee"], 0.0001);
-    assert_eq!(v["result"]["unlocked_until"], json!(u64::MAX));
-}
-
-#[test]
-fn listreceivedbyaddress_uses_the_same_map_as_getreceivedbyaddress() {
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
-    let addr = "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY";
-    let one = call(&d, "getreceivedbyaddress", json!([addr]));
-    let list = call(&d, "listreceivedbyaddress", json!([1]));
-    let rows = list["result"].as_array().expect("array");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["address"], addr);
-    assert_eq!(rows[0]["amount"], one["result"]);
-    // include_empty=true surfaces the wallet's never-paid addresses too
-    let all = call(&d, "listreceivedbyaddress", json!([1, true]));
-    assert!(all["result"].as_array().unwrap().len() >= rows.len());
-}
-
-#[test]
-fn new_parity_verbs_are_in_native_and_routed() {
-    for m in [
-        "decoderawtransaction",
-        "decodescript",
-        "createrawtransaction",
-        "signrawtransaction",
-        "settxfee",
-        "listreceivedbyaddress",
-        "getnewpubkey",
-    ] {
-        assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+    #[test]
+    fn getmininginfo_composes_ops_stats_and_nulls_when_engine_down() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        // live engine: staking stats flow through
+        let ops = StubOps::new(true);
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: Some(&ops),
+        };
+        let v = call(&d, "getmininginfo", json!([]));
+        assert_eq!(v["result"]["stakeweight"]["combined"], json!(42));
+        assert_eq!(v["result"]["blocks"], json!(TIP_H));
+        assert_eq!(
+            v["result"]["blockvalue"],
+            json!(0.0),
+            "PoW subsidy is 0 above h9001"
+        );
+        assert_eq!(v["result"]["stakeinterest"], json!(0.33));
+        // engine down: stats null, structure intact
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d2, "getmininginfo", json!([]));
+        assert!(v["result"]["netstakeweight"].is_null());
+        assert!(v["result"]["stakeweight"]["combined"].is_null());
     }
-    for m in ["signrawtransaction", "createrawtransaction", "getnewpubkey"] {
-        assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-    }
-    for m in ["addmultisigaddress", "addredeemscript"] {
-        assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
-        assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-    }
-    // keypoolrefill: legacy parity 2026-11-07 — routed to the live ops
-    // engine (it writes the wallet file), served nowhere else
-    assert!(NATIVE_METHODS.contains(&"keypoolrefill"), "missing from NATIVE_METHODS");
-    assert!(OPS_METHODS.contains(&"keypoolrefill"), "missing from OPS_METHODS");
-}
 
-#[test]
-fn smsg_sendpath_verbs_are_native_and_ops_routed() {
-    // SMSG-SENDPATH lane: smsgsend (shipped, phase 7 milestone 2) plus
-    // the new smsgsendanon / smsgbroadcast must sit in BOTH routing
-    // lists — cargo check does NOT prove routing, the gate IS these
-    // lists (a missing entry answers -32601 before dispatch).
-    for m in ["smsgsend", "smsgsendanon", "smsgbroadcast"] {
-        assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
-        assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-        assert!(!OPS_EARLY.contains(&m), "{m} needs the live engine, never early");
+    #[test]
+    fn getsubsidy_and_estimatefee_are_static_legacy_policy() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "getsubsidy", json!([]));
+        assert_eq!(v["result"], json!(0.0), "tip above h9001: PoW subsidy 0");
+        let v = call(&d, "getsubsidy", json!(["2000ffff"])); // nTarget tolerated
+        assert_eq!(v["result"], json!(0.0));
+        let v = call(&d, "estimatefee", json!([1]));
+        assert_eq!(
+            v["result"],
+            json!(0.0001),
+            "MIN_TX_FEE = CENT/100 = 100 sats"
+        );
+        let v = call(&d, "estimatefee", json!([6]));
+        assert_eq!(
+            v["result"],
+            json!(0.0001),
+            "static fee policy ignores nblocks"
+        );
     }
-}
 
-/// SMSG read-side lane (2026-11-09): smsgbuckets / smsggetpubkey / smsgaddkey
-/// all need the live smsg store, so each must sit in BOTH routing lists —
-/// NATIVE_METHODS alone would still answer -32601 before dispatch.
-#[test]
-fn smsg_readside_verbs_are_routed() {
-    for m in ["smsgbuckets", "smsggetpubkey", "smsgaddkey"] {
-        assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
-        assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
-    }
-}
-
-/// addmultisigaddress / addredeemscript end to end against a REAL wallet
-/// file: bare-address reply, redeem script stored under its scriptID, the
-/// [account] label row (legacy SetAddressBookName), and legacy error
-/// surfaces: runtime_error → -1 with the verbatim v5 strings; -8 only for
-/// ParseHexV and the 16-key refusal that replaces legacy's assert-abort.
-#[test]
-fn multisig_address_verbs_store_redeem_scripts_in_the_wallet_file() {
-    let _env = ENV_LOCK.lock().unwrap();
-
-    // a wallet file with two keys (synthetic secrets — never wallet material)
-    let dir = crate::testsupport::test_dir("tri7rpc_ms");
-    let path = dir.join("wallet.dat");
-    crate::wallet::create_wallet_file(&path).unwrap();
-    let synth = |label: &str| -> ([u8; 32], Vec<u8>) {
-        let secret = crate::legacy::sha256d(format!("tri7-rpc-ms/{label}").as_bytes());
-        let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
+    #[test]
+    fn verifymessage_signs_and_verifies_in_legacy_param_order() {
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        // a real signature from the shared sign/verify implementation
+        let secret = [7u8; 32];
         let secp = secp256k1::Secp256k1::signing_only();
-        (
-            secret,
-            secp256k1::PublicKey::from_secret_key(&secp, &sk)
-                .serialize()
-                .to_vec(),
-        )
-    };
-    let (s1, p1) = synth("a");
-    let (s2, p2) = synth("b");
-    let (_, p3) = synth("c");
-    let _ = (s1, s2);
-    let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
-    let a1 = wh.add_key(&s1, "").unwrap().address;
-    let a2 = wh.add_key(&s2, "").unwrap().address;
-    wh.close();
+        let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk);
+        let addr = crate::wallet::pubkey_to_address(&pk.serialize());
+        let sig = crate::gui::state::sign_message(&secret, "hello tri").unwrap();
+        let v = call(&d, "verifymessage", json!([addr, sig, "hello tri"]));
+        assert_eq!(v["result"], json!(true));
+        // wrong message → false (not an error)
+        let v = call(&d, "verifymessage", json!([addr, sig, "different"]));
+        assert_eq!(v["result"], json!(false));
+        // invalid address → -5 Invalid address (legacy RPC_INVALID_ADDRESS_OR_KEY)
+        let v = call(&d, "verifymessage", json!(["notanaddress", sig, "m"]));
+        assert_eq!(v["error"]["code"], -5);
+        assert_eq!(v["error"]["message"], "Invalid address");
+        // malformed base64 → -5 Malformed base64 encoding
+        let v = call(&d, "verifymessage", json!([addr, "!!!not-base64!!!", "m"]));
+        assert_eq!(v["error"]["code"], -5);
+        assert_eq!(v["error"]["message"], "Malformed base64 encoding");
+    }
 
-    std::env::set_var("TRI7_WALLET_PATH", &path);
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+    // ---------------------------------------------------------------------------
+    // Legacy parity 2026-11-06 — the offline tx workflow + wallet bookkeeping.
+    // Each test drives the REAL dispatch (`call`) and asserts on the reply shape a
+    // legacy client would parse.
+    // ---------------------------------------------------------------------------
 
-    // 2-of-2 from one hex pubkey + one wallet address → bare C address reply
-    let v = call(
-        &d,
-        "addmultisigaddress",
-        json!([2, [hex_encode(&p2), a1]]),
-    );
-    assert_eq!(v["error"], Value::Null, "unexpected error: {v}");
-    let addr = v["result"].as_str().unwrap().to_string();
-    assert!(addr.starts_with('C'), "P2SH reply must be a C address: {addr}");
-    let redeem = crate::multisig::redeem_script(2, &[p2.clone(), p1.clone()]).unwrap();
-    assert_eq!(addr, crate::multisig::p2sh_address(&redeem));
+    #[test]
+    fn decoderawtransaction_round_trips_a_built_tx() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        // build via createrawtransaction so both verbs are exercised together
+        let txid = "11".repeat(32);
+        let v = call(
+            &d,
+            "createrawtransaction",
+            json!([[{"txid": txid, "vout": 1}], {"data": "6a02aabb"}]),
+        );
+        let hex = v["result"]["hex"]
+            .as_str()
+            .unwrap_or_else(|| panic!("raw hex missing: {}", v))
+            .to_string();
+        assert!(!hex.is_empty());
+        let back = call(&d, "decoderawtransaction", json!([hex]));
+        assert_eq!(back["result"]["vin"][0]["vout"], 1);
+        assert_eq!(
+            back["result"]["vout"][0]["scriptPubKey"]["type"],
+            "nulldata"
+        );
+        assert_eq!(back["result"]["hex"], hex);
+        assert_eq!(back["source"], "tri7");
+    }
 
-    // repeat call is a no-op that returns the same address
-    let v = call(&d, "addmultisigaddress", json!([2, [hex_encode(&p2), a1]]));
-    assert_eq!(v["result"], json!(addr));
+    #[test]
+    fn decoderawtransaction_refuses_garbage() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d, "decoderawtransaction", json!(["zz"]));
+        assert_eq!(v["error"]["code"], -22);
+    }
 
-    // repeat WITH an [account] → legacy SetAddressBookName writes the label
-    // row on the P2SH address (empty/absent [account] writes nothing)
-    let v = call(&d, "addmultisigaddress", json!([2, [hex_encode(&p2), a1], "trust"]));
-    assert!(v["error"].is_null(), "label-write call errored: {v}");
-    assert_eq!(v["result"], json!(addr));
-    {
-        let w = crate::wallet::read_wallet(&path).unwrap();
-        assert!(
-            w.names.iter().any(|(a, l)| a == &addr && l == "trust"),
-            "addmultisigaddress must write the [account] label row: {:?}",
-            w.names
+    #[test]
+    fn decodescript_reports_asm_type_and_p2sh() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let script = "76a914".to_string() + &"22".repeat(20) + "88ac";
+        let v = call(&d, "decodescript", json!([script]));
+        assert_eq!(v["result"]["type"], "pubkeyhash");
+        assert_eq!(v["result"]["reqSigs"], 1);
+        assert!(v["result"]["asm"].as_str().unwrap().starts_with("OP_DUP"));
+        // SCRIPT_ADDRESS = 28 → base58check form starts with 'C' on this chain
+        // (verified against the live reply: CSr6Ec9w9yfM8hKyhfqHaGXRKAzg9kdoLR)
+        assert_eq!(
+            v["result"]["p2sh"].as_str().unwrap(),
+            "CSr6Ec9w9yfM8hKyhfqHaGXRKAzg9kdoLR"
         );
     }
 
-    // the redeem script really is stored under its scriptID
-    let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
-    let id = crate::address::hash160(&redeem);
-    assert_eq!(
-        wh.get_redeem_script(&id).unwrap().as_deref(),
-        Some(&redeem[..])
-    );
-    wh.close();
+    /// The fee service the operator actually uses: the estimate tracks settxfee
+    /// (publishing through the provider), respects the 0..0.25 TRI range, and
+    /// reports REAL amounts in the chain's coin (1 TRI = 1e6 sats).
+    #[test]
+    fn estimatefee_tracks_settxfee_and_uses_the_chain_coin() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
 
-    // addredeemscript stores arbitrary hex and replies the bare P2SH address
-    let other = crate::multisig::redeem_script(1, &[p3.clone()]).unwrap();
-    let other_addr = crate::multisig::p2sh_address(&other);
-    let v = call(&d, "addredeemscript", json!([hex_encode(&other)]));
-    assert_eq!(
-        v["result"],
-        json!(other_addr),
-        "reply is the bare P2SH address (legacy CTrianglesAddress)"
-    );
-    let v = call(&d, "addredeemscript", json!([hex_encode(&other), "savings"]));
-    assert_eq!(v["result"], json!(other_addr), "[account] accepted for shape compat");
-    {
-        let w = crate::wallet::read_wallet(&path).unwrap();
+        // default: the chain minimum for a typical 1-in/2-out spend
+        let base = call(&d, "estimatefee", json!([2, 1, 2]));
+        assert_eq!(base["result"], json!(0.0001));
+        // a bigger transaction crosses the 1000-byte step: 2 x the minimum
+        let big = call(&d, "estimatefee", json!([2, 8, 3]));
+        assert_eq!(big["result"], json!(0.0002));
+
+        // raising the setting moves the estimate — proof the value is published
+        assert_eq!(call(&d, "settxfee", json!([0.001]))["result"], true);
+        assert_eq!(
+            call(&d, "estimatefee", json!([2, 1, 2]))["result"],
+            json!(0.001)
+        );
+        assert_eq!(
+            call(&d, "getwalletinfo", json!([]))["result"]["paytxfee"],
+            0.001
+        );
+
+        // 0 means "pay the chain minimum", not "pay nothing"
+        assert_eq!(call(&d, "settxfee", json!([0]))["result"], true);
+        assert_eq!(
+            call(&d, "estimatefee", json!([2, 1, 2]))["result"],
+            json!(0.0001)
+        );
+
+        // outside the allowed range (init.cpp:694 -> 0.25 TRI cap) is refused
+        assert_eq!(call(&d, "settxfee", json!([-1]))["error"]["code"], -8);
+        assert_eq!(call(&d, "settxfee", json!([0.5]))["error"]["code"], -8);
+        assert_eq!(call(&d, "settxfee", json!([0.25]))["result"], true);
+    }
+
+    #[test]
+    fn settxfee_accepts_the_operator_range_and_refuses_outside_it() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        // the setting is operator-controlled now (nTransactionFee): inside the
+        // range it is accepted and published, outside it is refused loudly
+        assert_eq!(call(&d, "settxfee", json!([0.0001]))["result"], true);
+        assert_eq!(call(&d, "settxfee", json!([0.01]))["result"], true);
+        let v = call(&d, "settxfee", json!([0.3]));
+        assert_eq!(v["error"]["code"], -8);
+        assert!(v["error"]["message"].as_str().unwrap().contains("0..0.25"));
+    }
+
+    #[test]
+    fn walletinfo_reports_fee_and_lock_state_from_the_published_extras() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        // unwired defaults: fee = the chain constant, locked = u64::MAX (unencrypted)
+        let v = call(&d, "getwalletinfo", json!([]));
+        assert_eq!(v["result"]["paytxfee"], 0.0001);
+        assert_eq!(v["result"]["unlocked_until"], json!(u64::MAX));
+    }
+
+    #[test]
+    fn listreceivedbyaddress_uses_the_same_map_as_getreceivedbyaddress() {
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let addr = "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY";
+        let one = call(&d, "getreceivedbyaddress", json!([addr]));
+        let list = call(&d, "listreceivedbyaddress", json!([1]));
+        let rows = list["result"].as_array().expect("array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["address"], addr);
+        assert_eq!(rows[0]["amount"], one["result"]);
+        // include_empty=true surfaces the wallet's never-paid addresses too
+        let all = call(&d, "listreceivedbyaddress", json!([1, true]));
+        assert!(all["result"].as_array().unwrap().len() >= rows.len());
+    }
+
+    #[test]
+    fn new_parity_verbs_are_in_native_and_routed() {
+        for m in [
+            "decoderawtransaction",
+            "decodescript",
+            "createrawtransaction",
+            "signrawtransaction",
+            "settxfee",
+            "listreceivedbyaddress",
+            "getnewpubkey",
+        ] {
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
+        }
+        for m in ["signrawtransaction", "createrawtransaction", "getnewpubkey"] {
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+        }
+        for m in ["addmultisigaddress", "addredeemscript"] {
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+        }
+        // keypoolrefill: legacy parity 2026-11-07 — routed to the live ops
+        // engine (it writes the wallet file), served nowhere else
         assert!(
-            w.names.iter().any(|(a, l)| a == &other_addr && l == "savings"),
-            "addredeemscript must write the [account] label row: {:?}",
-            w.names
+            NATIVE_METHODS.contains(&"keypoolrefill"),
+            "missing from NATIVE_METHODS"
+        );
+        assert!(
+            OPS_METHODS.contains(&"keypoolrefill"),
+            "missing from OPS_METHODS"
         );
     }
 
-    // legacy error surfaces: runtime_error → RPC_MISC_ERROR (-1) carrying
-    // the verbatim v5 strings (dispatcher trianglesrpc.cpp:1321)
-    let v = call(&d, "addmultisigaddress", json!([2]));
-    assert_eq!(v["error"]["code"], -8, "missing keys array");
-    let v = call(&d, "addmultisigaddress", json!([0, [hex_encode(&p1), hex_encode(&p2)]]));
-    assert_eq!(v["error"]["code"], -1, "nrequired < 1");
-    assert_eq!(
-        v["error"]["message"],
-        "a multisignature address must require at least one key to redeem"
-    );
-    let v = call(&d, "addmultisigaddress", json!([3, [hex_encode(&p1), hex_encode(&p2)]]));
-    assert_eq!(v["error"]["code"], -1, "not enough keys");
-    assert_eq!(
-        v["error"]["message"],
-        "not enough keys supplied (got 2 keys, but need at least 3 to redeem)"
-    );
-    // legacy check order: the count check fires BEFORE the 16-key refusal
-    let v = call(&d, "addmultisigaddress", json!([17, [hex_encode(&p1), hex_encode(&p2)]]));
-    assert_eq!(
-        v["error"]["code"], -1,
-        "nrequired above the key count answers not-enough first"
-    );
-    let seventeen = (0..17)
-        .map(|i| {
-            let secret = crate::legacy::sha256d(format!("tri7-ms-17/{i}").as_bytes());
+    #[test]
+    fn smsg_sendpath_verbs_are_native_and_ops_routed() {
+        // SMSG-SENDPATH lane: smsgsend (shipped, phase 7 milestone 2) plus
+        // the new smsgsendanon / smsgbroadcast must sit in BOTH routing
+        // lists — cargo check does NOT prove routing, the gate IS these
+        // lists (a missing entry answers -32601 before dispatch).
+        for m in ["smsgsend", "smsgsendanon", "smsgbroadcast"] {
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+            assert!(
+                !OPS_EARLY.contains(&m),
+                "{m} needs the live engine, never early"
+            );
+        }
+    }
+
+    /// SMSG read-side lane (2026-11-09): smsgbuckets / smsggetpubkey / smsgaddkey
+    /// all need the live smsg store, so each must sit in BOTH routing lists —
+    /// NATIVE_METHODS alone would still answer -32601 before dispatch.
+    #[test]
+    fn smsg_readside_verbs_are_routed() {
+        for m in ["smsgbuckets", "smsggetpubkey", "smsgaddkey"] {
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+        }
+    }
+
+    /// addmultisigaddress / addredeemscript end to end against a REAL wallet
+    /// file: bare-address reply, redeem script stored under its scriptID, the
+    /// [account] label row (legacy SetAddressBookName), and legacy error
+    /// surfaces: runtime_error → -1 with the verbatim v5 strings; -8 only for
+    /// ParseHexV and the 16-key refusal that replaces legacy's assert-abort.
+    #[test]
+    fn multisig_address_verbs_store_redeem_scripts_in_the_wallet_file() {
+        let _env = ENV_LOCK.lock().unwrap();
+
+        // a wallet file with two keys (synthetic secrets — never wallet material)
+        let dir = crate::testsupport::test_dir("tri7rpc_ms");
+        let path = dir.join("wallet.dat");
+        crate::wallet::create_wallet_file(&path).unwrap();
+        let synth = |label: &str| -> ([u8; 32], Vec<u8>) {
+            let secret = crate::legacy::sha256d(format!("tri7-rpc-ms/{label}").as_bytes());
             let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
             let secp = secp256k1::Secp256k1::signing_only();
-            hex_encode(&secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize().to_vec())
-        })
-        .collect::<Vec<_>>();
-    let v = call(&d, "addmultisigaddress", json!([1, seventeen]));
-    assert_eq!(
-        v["error"]["code"], -8,
-        "17 keys: legacy assert-aborts here, tri7 refuses"
-    );
-    assert_eq!(
-        v["error"]["message"],
-        "a multisignature address must require between 1 and 16 keys"
-    );
-    let v = call(&d, "addmultisigaddress", json!([1, ["not-a-key-or-address"]]));
-    assert_eq!(v["error"]["code"], -1, "invalid key");
-    assert_eq!(
-        v["error"]["message"],
-        " Invalid public key: not-a-key-or-address"
-    );
-    let v = call(&d, "addmultisigaddress", json!([1, [hex_encode(&[0x02, 0x55])]]));
-    assert_eq!(v["error"]["code"], -1, "hex but not a valid pubkey");
-    assert_eq!(v["error"]["message"], " Invalid public key: 0255");
-    let not_ours = crate::wallet::pubkey_to_address(&p3);
-    let v = call(&d, "addmultisigaddress", json!([1, [not_ours.clone()]]));
-    assert_eq!(v["error"]["code"], -1, "valid address, key not in wallet");
-    assert_eq!(
-        v["error"]["message"],
-        format!("no full public key for address {not_ours}")
-    );
-    let v = call(&d, "addmultisigaddress", json!([1, [addr]]));
-    assert_eq!(v["error"]["code"], -1, "a C address does not refer to a key");
-    assert_eq!(v["error"]["message"], format!("{addr} does not refer to a key"));
-    let v = call(&d, "addredeemscript", json!(["zzzz"]));
-    assert_eq!(v["error"]["code"], -8, "invalid hex redeemScript");
-    assert_eq!(
-        v["error"]["message"],
-        "redeemScript must be hexadecimal string (not 'zzzz')"
-    );
-    let v = call(&d, "addredeemscript", json!([]));
-    assert_eq!(v["error"]["code"], -8, "missing redeemScript");
+            (
+                secret,
+                secp256k1::PublicKey::from_secret_key(&secp, &sk)
+                    .serialize()
+                    .to_vec(),
+            )
+        };
+        let (s1, p1) = synth("a");
+        let (s2, p2) = synth("b");
+        let (_, p3) = synth("c");
+        let _ = (s1, s2);
+        let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
+        let a1 = wh.add_key(&s1, "").unwrap().address;
+        let a2 = wh.add_key(&s2, "").unwrap().address;
+        wh.close();
 
-    // both stored scripts list back (a2 stayed an ordinary address)
-    let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
-    let listed = wh.list_redeem_scripts().unwrap();
-    assert_eq!(listed.len(), 2);
-    assert!(listed.iter().any(|(i, s)| *i == id && s == &redeem));
-    assert!(listed
-        .iter()
-        .any(|(i, s)| *i == crate::address::hash160(&other) && s == &other));
-    wh.close();
-    let _ = (a2,);
+        std::env::set_var("TRI7_WALLET_PATH", &path);
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
 
-    std::env::remove_var("TRI7_WALLET_PATH");
-}
+        // 2-of-2 from one hex pubkey + one wallet address → bare C address reply
+        let v = call(&d, "addmultisigaddress", json!([2, [hex_encode(&p2), a1]]));
+        assert_eq!(v["error"], Value::Null, "unexpected error: {v}");
+        let addr = v["result"].as_str().unwrap().to_string();
+        assert!(
+            addr.starts_with('C'),
+            "P2SH reply must be a C address: {addr}"
+        );
+        let redeem = crate::multisig::redeem_script(2, &[p2.clone(), p1.clone()]).unwrap();
+        assert_eq!(addr, crate::multisig::p2sh_address(&redeem));
 
-/// createmultisig (createMultisig lane item): the create-only sibling of
-/// addmultisigaddress — canonical vector end-to-end, legacy error surfaces
-/// byte-for-byte, the wallet file never touched, and NATIVE_METHODS routing
-/// proven (a handler without membership would answer -32601 pre-dispatch).
-#[test]
-fn createmultisig_creates_without_touching_the_wallet_file() {
-    // routing assertions: gated into NATIVE_METHODS, and deliberately in
-    // NEITHER ops list (pure computation — no ops-engine state)
-    assert!(
-        NATIVE_METHODS.contains(&"createmultisig"),
-        "createmultisig missing from NATIVE_METHODS"
-    );
-    assert!(
-        !OPS_METHODS.contains(&"createmultisig"),
-        "createmultisig must not be in OPS_METHODS"
-    );
-    assert!(
-        !PROXY_FALLBACK_METHODS.contains(&"createmultisig"),
-        "createmultisig must not be in PROXY_FALLBACK_METHODS"
-    );
+        // repeat call is a no-op that returns the same address
+        let v = call(&d, "addmultisigaddress", json!([2, [hex_encode(&p2), a1]]));
+        assert_eq!(v["result"], json!(addr));
 
-    let t = T;
-    let w = StubWallet::default();
-    let b = StubBlocks { ready: true, chain_hash: None };
-    let d = Deps { tip: &t, wallet: &w, blocks: &b, proxy: None, ops: None };
+        // repeat WITH an [account] → legacy SetAddressBookName writes the label
+        // row on the P2SH address (empty/absent [account] writes nothing)
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([2, [hex_encode(&p2), a1], "trust"]),
+        );
+        assert!(v["error"].is_null(), "label-write call errored: {v}");
+        assert_eq!(v["result"], json!(addr));
+        {
+            let w = crate::wallet::read_wallet(&path).unwrap();
+            assert!(
+                w.names.iter().any(|(a, l)| a == &addr && l == "trust"),
+                "addmultisigaddress must write the [account] label row: {:?}",
+                w.names
+            );
+        }
 
-    // canonical compressed pubkeys for privkeys 1..=3 — the published
-    // p2sh-multisig reference vector (proven live in multisig.rs against
-    // CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1)
-    let pk = |n: u64| -> Vec<u8> {
-        let mut secret = [0u8; 32];
-        secret[31] = n as u8;
-        let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
-        let secp = secp256k1::Secp256k1::signing_only();
-        secp256k1::PublicKey::from_secret_key(&secp, &sk)
-            .serialize()
-            .to_vec()
-    };
-    assert_eq!(
-        hex_encode(&pk(1)),
-        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
-    );
-    let keys = [hex_encode(&pk(1)), hex_encode(&pk(2)), hex_encode(&pk(3))];
+        // the redeem script really is stored under its scriptID
+        let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
+        let id = crate::address::hash160(&redeem);
+        assert_eq!(
+            wh.get_redeem_script(&id).unwrap().as_deref(),
+            Some(&redeem[..])
+        );
+        wh.close();
 
-    // a wallet file on disk — createmultisig must leave it untouched
-    let dir = crate::testsupport::test_dir("tri7rpc_cms");
-    let path = dir.join("wallet.dat");
-    crate::wallet::create_wallet_file(&path).unwrap();
-    // NOTE: no TRI7_WALLET_PATH mutation here — the createmultisig handler is
-    // pure (never reads the env); the untouched-checks below read `path`
-    // directly. Keeps this test free of process-global state.
+        // addredeemscript stores arbitrary hex and replies the bare P2SH address
+        let other = crate::multisig::redeem_script(1, &[p3.clone()]).unwrap();
+        let other_addr = crate::multisig::p2sh_address(&other);
+        let v = call(&d, "addredeemscript", json!([hex_encode(&other)]));
+        assert_eq!(
+            v["result"],
+            json!(other_addr),
+            "reply is the bare P2SH address (legacy CTrianglesAddress)"
+        );
+        let v = call(
+            &d,
+            "addredeemscript",
+            json!([hex_encode(&other), "savings"]),
+        );
+        assert_eq!(
+            v["result"],
+            json!(other_addr),
+            "[account] accepted for shape compat"
+        );
+        {
+            let w = crate::wallet::read_wallet(&path).unwrap();
+            assert!(
+                w.names
+                    .iter()
+                    .any(|(a, l)| a == &other_addr && l == "savings"),
+                "addredeemscript must write the [account] label row: {:?}",
+                w.names
+            );
+        }
 
-    // canonical vector: 2-of-3 → the live-proven P2SH address + exact script
-    let v = call(&d, "createmultisig", json!([2, keys]));
-    assert_eq!(v["error"], Value::Null, "unexpected error: {v}");
-    assert_eq!(v["result"]["address"], "CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1");
-    assert_eq!(
-        v["result"]["redeemScript"],
-        "52210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\
+        // legacy error surfaces: runtime_error → RPC_MISC_ERROR (-1) carrying
+        // the verbatim v5 strings (dispatcher trianglesrpc.cpp:1321)
+        let v = call(&d, "addmultisigaddress", json!([2]));
+        assert_eq!(v["error"]["code"], -8, "missing keys array");
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([0, [hex_encode(&p1), hex_encode(&p2)]]),
+        );
+        assert_eq!(v["error"]["code"], -1, "nrequired < 1");
+        assert_eq!(
+            v["error"]["message"],
+            "a multisignature address must require at least one key to redeem"
+        );
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([3, [hex_encode(&p1), hex_encode(&p2)]]),
+        );
+        assert_eq!(v["error"]["code"], -1, "not enough keys");
+        assert_eq!(
+            v["error"]["message"],
+            "not enough keys supplied (got 2 keys, but need at least 3 to redeem)"
+        );
+        // legacy check order: the count check fires BEFORE the 16-key refusal
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([17, [hex_encode(&p1), hex_encode(&p2)]]),
+        );
+        assert_eq!(
+            v["error"]["code"], -1,
+            "nrequired above the key count answers not-enough first"
+        );
+        let seventeen = (0..17)
+            .map(|i| {
+                let secret = crate::legacy::sha256d(format!("tri7-ms-17/{i}").as_bytes());
+                let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
+                let secp = secp256k1::Secp256k1::signing_only();
+                hex_encode(
+                    &secp256k1::PublicKey::from_secret_key(&secp, &sk)
+                        .serialize()
+                        .to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let v = call(&d, "addmultisigaddress", json!([1, seventeen]));
+        assert_eq!(
+            v["error"]["code"], -8,
+            "17 keys: legacy assert-aborts here, tri7 refuses"
+        );
+        assert_eq!(
+            v["error"]["message"],
+            "a multisignature address must require between 1 and 16 keys"
+        );
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([1, ["not-a-key-or-address"]]),
+        );
+        assert_eq!(v["error"]["code"], -1, "invalid key");
+        assert_eq!(
+            v["error"]["message"],
+            " Invalid public key: not-a-key-or-address"
+        );
+        let v = call(
+            &d,
+            "addmultisigaddress",
+            json!([1, [hex_encode(&[0x02, 0x55])]]),
+        );
+        assert_eq!(v["error"]["code"], -1, "hex but not a valid pubkey");
+        assert_eq!(v["error"]["message"], " Invalid public key: 0255");
+        let not_ours = crate::wallet::pubkey_to_address(&p3);
+        let v = call(&d, "addmultisigaddress", json!([1, [not_ours.clone()]]));
+        assert_eq!(v["error"]["code"], -1, "valid address, key not in wallet");
+        assert_eq!(
+            v["error"]["message"],
+            format!("no full public key for address {not_ours}")
+        );
+        let v = call(&d, "addmultisigaddress", json!([1, [addr]]));
+        assert_eq!(
+            v["error"]["code"], -1,
+            "a C address does not refer to a key"
+        );
+        assert_eq!(
+            v["error"]["message"],
+            format!("{addr} does not refer to a key")
+        );
+        let v = call(&d, "addredeemscript", json!(["zzzz"]));
+        assert_eq!(v["error"]["code"], -8, "invalid hex redeemScript");
+        assert_eq!(
+            v["error"]["message"],
+            "redeemScript must be hexadecimal string (not 'zzzz')"
+        );
+        let v = call(&d, "addredeemscript", json!([]));
+        assert_eq!(v["error"]["code"], -8, "missing redeemScript");
+
+        // both stored scripts list back (a2 stayed an ordinary address)
+        let mut wh = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
+        let listed = wh.list_redeem_scripts().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|(i, s)| *i == id && s == &redeem));
+        assert!(listed
+            .iter()
+            .any(|(i, s)| *i == crate::address::hash160(&other) && s == &other));
+        wh.close();
+        let _ = (a2,);
+
+        std::env::remove_var("TRI7_WALLET_PATH");
+    }
+
+    /// createmultisig (createMultisig lane item): the create-only sibling of
+    /// addmultisigaddress — canonical vector end-to-end, legacy error surfaces
+    /// byte-for-byte, the wallet file never touched, and NATIVE_METHODS routing
+    /// proven (a handler without membership would answer -32601 pre-dispatch).
+    #[test]
+    fn createmultisig_creates_without_touching_the_wallet_file() {
+        // routing assertions: gated into NATIVE_METHODS, and deliberately in
+        // NEITHER ops list (pure computation — no ops-engine state)
+        assert!(
+            NATIVE_METHODS.contains(&"createmultisig"),
+            "createmultisig missing from NATIVE_METHODS"
+        );
+        assert!(
+            !OPS_METHODS.contains(&"createmultisig"),
+            "createmultisig must not be in OPS_METHODS"
+        );
+        assert!(
+            !PROXY_FALLBACK_METHODS.contains(&"createmultisig"),
+            "createmultisig must not be in PROXY_FALLBACK_METHODS"
+        );
+
+        let t = T;
+        let w = StubWallet::default();
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = Deps {
+            tip: &t,
+            wallet: &w,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+
+        // canonical compressed pubkeys for privkeys 1..=3 — the published
+        // p2sh-multisig reference vector (proven live in multisig.rs against
+        // CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1)
+        let pk = |n: u64| -> Vec<u8> {
+            let mut secret = [0u8; 32];
+            secret[31] = n as u8;
+            let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
+            let secp = secp256k1::Secp256k1::signing_only();
+            secp256k1::PublicKey::from_secret_key(&secp, &sk)
+                .serialize()
+                .to_vec()
+        };
+        assert_eq!(
+            hex_encode(&pk(1)),
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        );
+        let keys = [hex_encode(&pk(1)), hex_encode(&pk(2)), hex_encode(&pk(3))];
+
+        // a wallet file on disk — createmultisig must leave it untouched
+        let dir = crate::testsupport::test_dir("tri7rpc_cms");
+        let path = dir.join("wallet.dat");
+        crate::wallet::create_wallet_file(&path).unwrap();
+        // NOTE: no TRI7_WALLET_PATH mutation here — the createmultisig handler is
+        // pure (never reads the env); the untouched-checks below read `path`
+        // directly. Keeps this test free of process-global state.
+
+        // canonical vector: 2-of-3 → the live-proven P2SH address + exact script
+        let v = call(&d, "createmultisig", json!([2, keys]));
+        assert_eq!(v["error"], Value::Null, "unexpected error: {v}");
+        assert_eq!(v["result"]["address"], "CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1");
+        assert_eq!(
+            v["result"]["redeemScript"],
+            "52210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\
          2102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\
          2102f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\
          53ae"
-            .replace(char::is_whitespace, "")
-    );
+                .replace(char::is_whitespace, "")
+        );
 
-    // create-only: the wallet file carries NO redeem script and NO label row
-    {
+        // create-only: the wallet file carries NO redeem script and NO label row
+        {
+            let wf = crate::wallet::read_wallet(&path).unwrap();
+            assert!(
+                wf.scripts.is_empty(),
+                "createmultisig must not store scripts: {:?}",
+                wf.scripts
+            );
+            assert!(
+                wf.names.is_empty(),
+                "createmultisig must not write labels: {:?}",
+                wf.names
+            );
+        }
+
+        // duplicates are ACCEPTED — legacy SetMultisig (script.cpp) has no
+        // duplicate check and neither do we
+        let v = call(
+            &d,
+            "createmultisig",
+            json!([1, [keys[0].clone(), keys[0].clone()]]),
+        );
+        assert_eq!(
+            v["error"],
+            Value::Null,
+            "duplicate keys must be accepted: {v}"
+        );
+        let dup = crate::multisig::redeem_script(1, &[pk(1), pk(1)]).unwrap();
+        assert_eq!(v["result"]["redeemScript"], hex_encode(&dup));
+
+        // 1-of-1 boundary works
+        let v = call(&d, "createmultisig", json!([1, [keys[2].clone()]]));
+        assert_eq!(v["error"], Value::Null, "1-of-1 must succeed: {v}");
+
+        // legacy error surfaces (byte-for-byte, same as addmultisigaddress)
+        let v = call(&d, "createmultisig", json!([]));
+        assert_eq!(v["error"]["code"], -8, "missing nrequired");
+        assert_eq!(v["error"]["message"], "expected nrequired parameter");
+        let v = call(&d, "createmultisig", json!([2]));
+        assert_eq!(v["error"]["code"], -8, "missing keys array");
+        assert_eq!(v["error"]["message"], "expected an array of keys");
+        let v = call(&d, "createmultisig", json!([0, keys]));
+        assert_eq!(v["error"]["code"], -1, "nrequired < 1");
+        assert_eq!(
+            v["error"]["message"],
+            "a multisignature address must require at least one key to redeem"
+        );
+        let v = call(&d, "createmultisig", json!([3, [keys[0], keys[1]]]));
+        assert_eq!(v["error"]["code"], -1, "not enough keys");
+        assert_eq!(
+            v["error"]["message"],
+            "not enough keys supplied (got 2 keys, but need at least 3 to redeem)"
+        );
+        // legacy check order: the count check fires BEFORE the 16-key refusal
+        let v = call(&d, "createmultisig", json!([17, [keys[0], keys[1]]]));
+        assert_eq!(
+            v["error"]["code"], -1,
+            "nrequired above the key count answers not-enough first"
+        );
+        let seventeen: Vec<String> = (10..27)
+            .map(|i| hex_encode(&pk(i as u64)))
+            .collect::<Vec<_>>();
+        let v = call(&d, "createmultisig", json!([1, seventeen]));
+        assert_eq!(
+            v["error"]["code"], -8,
+            "17 keys: legacy assert-aborts here, tri7 refuses"
+        );
+        assert_eq!(
+            v["error"]["message"],
+            "a multisignature address must require between 1 and 16 keys"
+        );
+        let v = call(&d, "createmultisig", json!([1, ["not-a-key-or-address"]]));
+        assert_eq!(v["error"]["code"], -1, "invalid key");
+        assert_eq!(
+            v["error"]["message"],
+            " Invalid public key: not-a-key-or-address"
+        );
+        let v = call(
+            &d,
+            "createmultisig",
+            json!([1, [hex_encode(&[0x02, 0x55])]]),
+        );
+        assert_eq!(v["error"]["code"], -1, "hex but not a valid pubkey");
+        assert_eq!(v["error"]["message"], " Invalid public key: 0255");
+        // create-only: a Triangles ADDRESS is not a full pubkey — legacy gives
+        // any non-hex string the same refusal (base58 fails IsHex →
+        // rpcwallet.cpp:884)
+        let a1pk = pk(1);
+        let addr = crate::wallet::pubkey_to_address(&a1pk);
+        let v = call(&d, "createmultisig", json!([1, [addr]]));
+        assert_eq!(
+            v["error"]["code"], -1,
+            "an address is not a full pubkey here"
+        );
+        assert_eq!(
+            v["error"]["message"],
+            format!(" Invalid public key: {addr}")
+        );
+        let v = call(&d, "createmultisig", json!([1, [42]]));
+        assert_eq!(v["error"]["code"], -1, "non-string key element");
+        assert_eq!(v["error"]["message"], "Invalid public key");
+
+        // and still, after every call above: the wallet file was never touched
         let wf = crate::wallet::read_wallet(&path).unwrap();
         assert!(
-            wf.scripts.is_empty(),
-            "createmultisig must not store scripts: {:?}",
-            wf.scripts
-        );
-        assert!(
-            wf.names.is_empty(),
-            "createmultisig must not write labels: {:?}",
-            wf.names
+            wf.scripts.is_empty() && wf.names.is_empty(),
+            "createmultisig must never write the wallet file"
         );
     }
 
-    // duplicates are ACCEPTED — legacy SetMultisig (script.cpp) has no
-    // duplicate check and neither do we
-    let v = call(
-        &d,
-        "createmultisig",
-        json!([1, [keys[0].clone(), keys[0].clone()]]),
-    );
-    assert_eq!(v["error"], Value::Null, "duplicate keys must be accepted: {v}");
-    let dup = crate::multisig::redeem_script(1, &[pk(1), pk(1)]).unwrap();
-    assert_eq!(v["result"]["redeemScript"], hex_encode(&dup));
+    // ---- richlist explorer verb (balances snapshot → ranked top addresses) ----
 
-    // 1-of-1 boundary works
-    let v = call(&d, "createmultisig", json!([1, [keys[2].clone()]]));
-    assert_eq!(v["error"], Value::Null, "1-of-1 must succeed: {v}");
-
-    // legacy error surfaces (byte-for-byte, same as addmultisigaddress)
-    let v = call(&d, "createmultisig", json!([]));
-    assert_eq!(v["error"]["code"], -8, "missing nrequired");
-    assert_eq!(v["error"]["message"], "expected nrequired parameter");
-    let v = call(&d, "createmultisig", json!([2]));
-    assert_eq!(v["error"]["code"], -8, "missing keys array");
-    assert_eq!(v["error"]["message"], "expected an array of keys");
-    let v = call(&d, "createmultisig", json!([0, keys]));
-    assert_eq!(v["error"]["code"], -1, "nrequired < 1");
-    assert_eq!(
-        v["error"]["message"],
-        "a multisignature address must require at least one key to redeem"
-    );
-    let v = call(&d, "createmultisig", json!([3, [keys[0], keys[1]]]));
-    assert_eq!(v["error"]["code"], -1, "not enough keys");
-    assert_eq!(
-        v["error"]["message"],
-        "not enough keys supplied (got 2 keys, but need at least 3 to redeem)"
-    );
-    // legacy check order: the count check fires BEFORE the 16-key refusal
-    let v = call(&d, "createmultisig", json!([17, [keys[0], keys[1]]]));
-    assert_eq!(
-        v["error"]["code"], -1,
-        "nrequired above the key count answers not-enough first"
-    );
-    let seventeen: Vec<String> = (10..27)
-        .map(|i| hex_encode(&pk(i as u64)))
-        .collect::<Vec<_>>();
-    let v = call(&d, "createmultisig", json!([1, seventeen]));
-    assert_eq!(
-        v["error"]["code"], -8,
-        "17 keys: legacy assert-aborts here, tri7 refuses"
-    );
-    assert_eq!(
-        v["error"]["message"],
-        "a multisignature address must require between 1 and 16 keys"
-    );
-    let v = call(&d, "createmultisig", json!([1, ["not-a-key-or-address"]]));
-    assert_eq!(v["error"]["code"], -1, "invalid key");
-    assert_eq!(
-        v["error"]["message"],
-        " Invalid public key: not-a-key-or-address"
-    );
-    let v = call(&d, "createmultisig", json!([1, [hex_encode(&[0x02, 0x55])]]));
-    assert_eq!(v["error"]["code"], -1, "hex but not a valid pubkey");
-    assert_eq!(v["error"]["message"], " Invalid public key: 0255");
-    // create-only: a Triangles ADDRESS is not a full pubkey — legacy gives
-    // any non-hex string the same refusal (base58 fails IsHex →
-    // rpcwallet.cpp:884)
-    let a1pk = pk(1);
-    let addr = crate::wallet::pubkey_to_address(&a1pk);
-    let v = call(&d, "createmultisig", json!([1, [addr]]));
-    assert_eq!(v["error"]["code"], -1, "an address is not a full pubkey here");
-    assert_eq!(v["error"]["message"], format!(" Invalid public key: {addr}"));
-    let v = call(&d, "createmultisig", json!([1, [42]]));
-    assert_eq!(v["error"]["code"], -1, "non-string key element");
-    assert_eq!(v["error"]["message"], "Invalid public key");
-
-    // and still, after every call above: the wallet file was never touched
-    let wf = crate::wallet::read_wallet(&path).unwrap();
-    assert!(
-        wf.scripts.is_empty() && wf.names.is_empty(),
-        "createmultisig must never write the wallet file"
-    );
-
-}
-
-// ---- richlist explorer verb (balances snapshot → ranked top addresses) ----
-
-#[test]
-fn rich_list_parses_sorts_tiebreaks_and_filters() {
-    let v = json!({
-        "height": 2_207_108u64,
-        "covered_tip_hash": "eb5e471a",
-        "totals": {"total_balance_sats": 14i64},
-        "balances": {"Ta": 5, "Tb": 9, "Tc": 5, "Td": 0, "Te": -3}
-    });
-    let d = rich_list_from_value(&v).unwrap();
-    assert_eq!(d.height, 2_207_108);
-    assert_eq!(d.covered_tip_hash, "eb5e471a");
-    assert_eq!(d.total_chain_sats, 14);
-    assert_eq!(
+    #[test]
+    fn rich_list_parses_sorts_tiebreaks_and_filters() {
+        let v = json!({
+            "height": 2_207_108u64,
+            "covered_tip_hash": "eb5e471a",
+            "totals": {"total_balance_sats": 14i64},
+            "balances": {"Ta": 5, "Tb": 9, "Tc": 5, "Td": 0, "Te": -3}
+        });
+        let d = rich_list_from_value(&v).unwrap();
+        assert_eq!(d.height, 2_207_108);
+        assert_eq!(d.covered_tip_hash, "eb5e471a");
+        assert_eq!(d.total_chain_sats, 14);
+        assert_eq!(
         d.entries,
         vec![
             ("Tb".to_string(), 9),
@@ -9491,737 +10293,839 @@ fn rich_list_parses_sorts_tiebreaks_and_filters() {
         ],
         "balance DESC; equal balances rank by address ASC (deterministic, not HashMap order); 0/negative never rank"
     );
-    assert!(rich_list_from_value(&json!({"no_map": 1})).is_err());
-    assert!(rich_list_from_value(&json!({"balances": {}})).is_err(), "missing height");
-}
+        assert!(rich_list_from_value(&json!({"no_map": 1})).is_err());
+        assert!(
+            rich_list_from_value(&json!({"balances": {}})).is_err(),
+            "missing height"
+        );
+    }
 
-#[test]
-fn rich_list_json_caps_ranks_and_converts_units() {
-    let data = RichListData {
-        height: 100,
-        covered_tip_hash: "ab".into(),
-        total_chain_sats: 30,
-        entries: vec![
-            ("T1".into(), 1_500_000),
-            ("T2".into(), 1_400_000),
-            ("T3".into(), 100),
-            ("T4".into(), 50),
-            ("T5".into(), 1),
-        ],
-    };
-    let r = rich_list_json(&data, Some(150), "test source", 3);
-    assert_eq!(r["count"], 3);
-    assert_eq!(r["requested"], 3);
-    assert_eq!(r["total_ranked"], 5, "honest: how many addresses the snapshot ranks");
-    assert_eq!(r["chain_tip_height"], 150);
-    assert_eq!(r["snapshot_height"], 100);
-    assert_eq!(r["entries"][0]["rank"], 1);
-    assert_eq!(r["entries"][0]["address"], "T1");
-    assert_eq!(r["entries"][0]["balance_sats"], 1_500_000);
-    // TRI is a SIX-decimal chain (COIN = 1_000_000)
-    assert_eq!(r["entries"][0]["balance_tri"], json!(1.5));
-    assert_eq!(r["entries"][2]["balance_tri"], json!(0.0001));
-    assert_eq!(r["entries"][2]["rank"], 3);
-    assert_eq!(r["source"], "test source");
-    let r_all = rich_list_json(&data, None, "s", 1000);
-    assert_eq!(r_all["count"], 5);
-    assert_eq!(r_all["chain_tip_height"], Value::Null, "tip unavailable under contention stays null, never a fake height");
-}
+    #[test]
+    fn rich_list_json_caps_ranks_and_converts_units() {
+        let data = RichListData {
+            height: 100,
+            covered_tip_hash: "ab".into(),
+            total_chain_sats: 30,
+            entries: vec![
+                ("T1".into(), 1_500_000),
+                ("T2".into(), 1_400_000),
+                ("T3".into(), 100),
+                ("T4".into(), 50),
+                ("T5".into(), 1),
+            ],
+        };
+        let r = rich_list_json(&data, Some(150), "test source", 3);
+        assert_eq!(r["count"], 3);
+        assert_eq!(r["requested"], 3);
+        assert_eq!(
+            r["total_ranked"], 5,
+            "honest: how many addresses the snapshot ranks"
+        );
+        assert_eq!(r["chain_tip_height"], 150);
+        assert_eq!(r["snapshot_height"], 100);
+        assert_eq!(r["entries"][0]["rank"], 1);
+        assert_eq!(r["entries"][0]["address"], "T1");
+        assert_eq!(r["entries"][0]["balance_sats"], 1_500_000);
+        // TRI is a SIX-decimal chain (COIN = 1_000_000)
+        assert_eq!(r["entries"][0]["balance_tri"], json!(1.5));
+        assert_eq!(r["entries"][2]["balance_tri"], json!(0.0001));
+        assert_eq!(r["entries"][2]["rank"], 3);
+        assert_eq!(r["source"], "test source");
+        let r_all = rich_list_json(&data, None, "s", 1000);
+        assert_eq!(r_all["count"], 5);
+        assert_eq!(
+            r_all["chain_tip_height"],
+            Value::Null,
+            "tip unavailable under contention stays null, never a fake height"
+        );
+    }
 
-/// A provider that HAS a snapshot-backed rich list (the daemon's shape).
-struct RichStubWallet(Mutex<Option<std::sync::Arc<RichListData>>>, String);
-impl WalletProvider for RichStubWallet {
-    fn balance(&self) -> Option<BalanceView> {
-        None
-    }
-    fn coverage(&self) -> Option<(u64, String)> {
-        None
-    }
-    fn address_entries(&self) -> Vec<AddressEntry> {
-        Vec::new()
-    }
-    fn received_regular(&self, _addr: &str) -> Option<i64> {
-        None
-    }
-    fn is_mine(&self, _addr: &str) -> bool {
-        false
-    }
-    fn utxos(&self) -> Vec<UtxoRow> {
-        Vec::new()
-    }
-    fn rich_list(&self, top: usize) -> Result<Value, String> {
-        let g = self.0.lock().unwrap();
-        match g.as_ref() {
-            Some(d) => Ok(rich_list_json(d, Some(2_207_110), &self.1, top)),
-            None => Err("balances snapshot not available".into()),
+    /// A provider that HAS a snapshot-backed rich list (the daemon's shape).
+    struct RichStubWallet(Mutex<Option<std::sync::Arc<RichListData>>>, String);
+    impl WalletProvider for RichStubWallet {
+        fn balance(&self) -> Option<BalanceView> {
+            None
+        }
+        fn coverage(&self) -> Option<(u64, String)> {
+            None
+        }
+        fn address_entries(&self) -> Vec<AddressEntry> {
+            Vec::new()
+        }
+        fn received_regular(&self, _addr: &str) -> Option<i64> {
+            None
+        }
+        fn is_mine(&self, _addr: &str) -> bool {
+            false
+        }
+        fn utxos(&self) -> Vec<UtxoRow> {
+            Vec::new()
+        }
+        fn rich_list(&self, top: usize) -> Result<Value, String> {
+            let g = self.0.lock().unwrap();
+            match g.as_ref() {
+                Some(d) => Ok(rich_list_json(d, Some(2_207_110), &self.1, top)),
+                None => Err("balances snapshot not available".into()),
+            }
         }
     }
-}
 
-#[test]
-fn richlist_routes_passively_with_default_count_and_errors() {
-    let t = StubTip;
-    let b = StubBlocks { ready: true, chain_hash: None };
-    // routing: count param → take(top), default 100, and the passive verb
-    // answers with ops = None (explorer pressure never gates on the engine).
-    let w_ok = RichStubWallet(
-        Mutex::new(Some(std::sync::Arc::new(RichListData {
-            height: 1,
-            covered_tip_hash: "x".into(),
-            total_chain_sats: 9,
-            entries: (0..250).map(|i| (format!("T{i:03}"), 1000 - i)).collect(),
-        }))),
-        "snapshot (full-archive replay)".into(),
-    );
-    let d = Deps { tip: &t, wallet: &w_ok, blocks: &b, proxy: None, ops: None };
-    let v = call(&d, "richlist", json!([3]));
-    assert_eq!(v["result"]["count"], 3);
-    assert_eq!(v["result"]["entries"][0]["rank"], 1);
-    let v = call(&d, "richlist", json!([]));
-    assert_eq!(v["result"]["count"], 100, "default count 100");
-    let v = call(&d, "richlist", json!([99_999]));
-    assert_eq!(v["result"]["count"], 250, "capped at 1000, truncated to ranked total");
-    assert!(v["result"]["total_ranked"].as_u64().unwrap() >= v["result"]["count"].as_u64().unwrap());
-    // provider WITHOUT a snapshot → clear error, never a fake empty list
-    let w_no = RichStubWallet(Mutex::new(None), "src".into());
-    let d2 = Deps { tip: &t, wallet: &w_no, blocks: &b, proxy: None, ops: None };
-    let v = call(&d2, "richlist", json!([]));
-    assert_eq!(v["error"]["code"], -1);
-    assert!(v["error"]["message"].as_str().unwrap().contains("balances snapshot"));
-}
+    #[test]
+    fn richlist_routes_passively_with_default_count_and_errors() {
+        let t = StubTip;
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        // routing: count param → take(top), default 100, and the passive verb
+        // answers with ops = None (explorer pressure never gates on the engine).
+        let w_ok = RichStubWallet(
+            Mutex::new(Some(std::sync::Arc::new(RichListData {
+                height: 1,
+                covered_tip_hash: "x".into(),
+                total_chain_sats: 9,
+                entries: (0..250).map(|i| (format!("T{i:03}"), 1000 - i)).collect(),
+            }))),
+            "snapshot (full-archive replay)".into(),
+        );
+        let d = Deps {
+            tip: &t,
+            wallet: &w_ok,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d, "richlist", json!([3]));
+        assert_eq!(v["result"]["count"], 3);
+        assert_eq!(v["result"]["entries"][0]["rank"], 1);
+        let v = call(&d, "richlist", json!([]));
+        assert_eq!(v["result"]["count"], 100, "default count 100");
+        let v = call(&d, "richlist", json!([99_999]));
+        assert_eq!(
+            v["result"]["count"], 250,
+            "capped at 1000, truncated to ranked total"
+        );
+        assert!(
+            v["result"]["total_ranked"].as_u64().unwrap() >= v["result"]["count"].as_u64().unwrap()
+        );
+        // provider WITHOUT a snapshot → clear error, never a fake empty list
+        let w_no = RichStubWallet(Mutex::new(None), "src".into());
+        let d2 = Deps {
+            tip: &t,
+            wallet: &w_no,
+            blocks: &b,
+            proxy: None,
+            ops: None,
+        };
+        let v = call(&d2, "richlist", json!([]));
+        assert_eq!(v["error"]["code"], -1);
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("balances snapshot"));
+    }
 
-#[test]
-fn rich_list_cache_re_reads_when_the_file_changes_and_errors_when_missing() {
-    let dir = crate::testsupport::test_dir("tri7_richcache");
-    let p = dir.join("balances.json");
-    std::fs::write(
-        &p,
-        json!({"height": 10, "covered_tip_hash": "a", "totals": {"total_balance_sats": 3},
+    #[test]
+    fn rich_list_cache_re_reads_when_the_file_changes_and_errors_when_missing() {
+        let dir = crate::testsupport::test_dir("tri7_richcache");
+        let p = dir.join("balances.json");
+        std::fs::write(
+            &p,
+            json!({"height": 10, "covered_tip_hash": "a", "totals": {"total_balance_sats": 3},
                "balances": {"Ta": 2, "Tb": 1}})
             .to_string(),
-    )
-    .unwrap();
-    let mut cache = RichListCache::new();
-    let d1 = cache.get(&p).unwrap();
-    assert_eq!(d1.entries.len(), 2);
-    // cache hit: same signature returns the SAME Arc without re-reading
-    let d1b = cache.get(&p).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&d1, &d1b), "unchanged file must not re-parse");
-    // rewrite with a different length → signature changes → re-parse
-    std::fs::write(
-        &p,
-        json!({"height": 11, "covered_tip_hash": "b", "totals": {"total_balance_sats": 1},
+        )
+        .unwrap();
+        let mut cache = RichListCache::new();
+        let d1 = cache.get(&p).unwrap();
+        assert_eq!(d1.entries.len(), 2);
+        // cache hit: same signature returns the SAME Arc without re-reading
+        let d1b = cache.get(&p).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&d1, &d1b),
+            "unchanged file must not re-parse"
+        );
+        // rewrite with a different length → signature changes → re-parse
+        std::fs::write(
+            &p,
+            json!({"height": 11, "covered_tip_hash": "b", "totals": {"total_balance_sats": 1},
                "balances": {"Tz": 1}})
             .to_string(),
-    )
-    .unwrap();
-    let d2 = cache.get(&p).unwrap();
-    assert_eq!(d2.entries.len(), 1);
-    assert_eq!(d2.height, 11, "a rebuilt snapshot is picked up without a restart");
-    // missing file → operator-actionable error
-    let err = cache.get(&dir.join("nope.json")).unwrap_err();
-    assert!(err.contains("--balances"), "error must tell the operator how to build one: {err}");
-}
-
-// ---------------------------------------------------------------------------
-// SSE event push — GET /events (see crate::events for the hub; these drive
-// the REAL HTTP dispatcher: serve() on a loopback listener, real sockets)
-// ---------------------------------------------------------------------------
-
-/// NodeOps stub that exposes an events hub (the OpsAdapter shape).
-struct EventsOps {
-    hub: Arc<crate::events::EventHub>,
-}
-impl NodeOps for EventsOps {
-    fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
-        Err((-3, format!("stub: unhandled {method}")))
+        )
+        .unwrap();
+        let d2 = cache.get(&p).unwrap();
+        assert_eq!(d2.entries.len(), 1);
+        assert_eq!(
+            d2.height, 11,
+            "a rebuilt snapshot is picked up without a restart"
+        );
+        // missing file → operator-actionable error
+        let err = cache.get(&dir.join("nope.json")).unwrap_err();
+        assert!(
+            err.contains("--balances"),
+            "error must tell the operator how to build one: {err}"
+        );
     }
-    fn event_hub(&self) -> Option<Arc<crate::events::EventHub>> {
-        Some(Arc::clone(&self.hub))
-    }
-}
 
-/// Read from `stream` until `needle` appears (or panic inside `budget`).
-fn read_until_sse(stream: &mut TcpStream, needle: &str, budget: Duration) -> String {
-    let deadline = Instant::now() + budget;
-    let mut acc: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 2048];
-    loop {
-        if let Some(pos) = acc.windows(needle.len()).position(|w| w == needle.as_bytes()) {
-            return String::from_utf8_lossy(&acc[..pos + needle.len()]).into_owned();
+    // ---------------------------------------------------------------------------
+    // SSE event push — GET /events (see crate::events for the hub; these drive
+    // the REAL HTTP dispatcher: serve() on a loopback listener, real sockets)
+    // ---------------------------------------------------------------------------
+
+    /// NodeOps stub that exposes an events hub (the OpsAdapter shape).
+    struct EventsOps {
+        hub: Arc<crate::events::EventHub>,
+    }
+    impl NodeOps for EventsOps {
+        fn call(&self, method: &str, _params: &Value) -> Result<Value, (i64, String)> {
+            Err((-3, format!("stub: unhandled {method}")))
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            panic!(
-                "read_until_sse timed out waiting for {needle:?}; got: {}",
-                String::from_utf8_lossy(&acc)
-            );
-        }
-        stream
-            .set_read_timeout(Some(left.min(Duration::from_secs(2))))
-            .unwrap();
-        match stream.read(&mut chunk) {
-            Ok(0) => panic!("EOF waiting for {needle:?}; got: {}", String::from_utf8_lossy(&acc)),
-            Ok(n) => acc.extend_from_slice(&chunk[..n]),
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => continue,
-            Err(e) => panic!("read: {e}"),
+        fn event_hub(&self) -> Option<Arc<crate::events::EventHub>> {
+            Some(Arc::clone(&self.hub))
         }
     }
-}
 
-fn sse_deps(ops: Option<Arc<dyn NodeOps>>, port: u16) -> Arc<ServerDeps> {
-    Arc::new(ServerDeps {
-        tip: Arc::new(T),
-        wallet: Arc::new(StubWallet::default()),
-        blocks: Arc::new(StubBlocks { ready: true, chain_hash: None }),
-        proxy: None,
-        ops,
-        http: HttpServerConfig {
-            debug: false,
-            max_body: 1_000_000,
-            read_timeout: Duration::from_secs(5),
-        },
-        // (TRI7-RPC-01) real auth policy on the real dispatcher: the tests
-        // below drive serve() over a loopback socket exactly like the node.
-        auth: RpcAuth::new("testuser", "testpass", port),
-    })
-}
-
-fn sse_get(port: u16) -> std::net::TcpStream {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    s.write_all(
-        b"GET /events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
-    )
-    .expect("send GET");
-    s
-}
-
-/// (TRI7-RPC-04) the accept loop is bounded: past MAX_RPC_CONNS a new
-/// connection is answered 503 instead of getting its own thread.
-#[test]
-fn concurrent_connections_past_the_cap_get_503() {
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(None, port), listener).expect("rpc server");
-    // occupy every slot with connections that never send a request: each
-    // handler thread blocks in read_request until its timeout
-    let mut held: Vec<TcpStream> = Vec::new();
-    for _ in 0..MAX_RPC_CONNS {
-        held.push(TcpStream::connect(("127.0.0.1", port)).expect("connect"));
-    }
-    std::thread::sleep(Duration::from_millis(300));
-    let mut over = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut acc = Vec::new();
-    let mut chunk = [0u8; 512];
-    while !String::from_utf8_lossy(&acc).contains("\r\n\r\n") {
-        match over.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => acc.extend_from_slice(&chunk[..n]),
-            Err(e) => panic!("read: {e}"),
-        }
-    }
-    let head = String::from_utf8_lossy(&acc).to_string();
-    assert!(
-        head.starts_with("HTTP/1.1 503"),
-        "the connection past the cap must get an honest 503: {head}"
-    );
-    drop(held);
-}
-
-// -------------------------------------------------------------------------
-// (WALLET-I2P-RESPAWN-ORPHAN-RPC) RpcServer — the listener a node run OWNS
-// -------------------------------------------------------------------------
-
-/// One `getblockcount` over the wire (the supervisor's liveness probe).
-fn http_getblockcount(port: u16) -> String {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let body = r#"{"jsonrpc":"1.0","id":"t","method":"getblockcount","params":[]}"#;
-    write!(
-        s,
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    )
-    .unwrap();
-    let mut acc = Vec::new();
-    s.read_to_end(&mut acc).unwrap();
-    String::from_utf8_lossy(&acc).into_owned()
-}
-
-/// How long [`port_is_dead`] keeps re-probing a port that did not say "refused".
-const PORT_DEAD_BUDGET: Duration = Duration::from_secs(2);
-const PORT_DEAD_POLL: Duration = Duration::from_millis(25);
-
-/// True when nothing listens on the port any more (connect refused).
-///
-/// One connect can misreport a loopback port, so the answer must be STABLE.
-/// Observed once (2026-11-25, mutation run of this change, six tests in
-/// parallel): right after a clean stop, with the listener closed, the probe
-/// did not come back "refused" and a passing test failed on it. Refused
-/// counts at once; anything else — a connection the probe itself opened (a
-/// self-connect answers with no listener behind it), a foreign listener that
-/// grabbed the freed port, an error of another kind — is probed again for up
-/// to [`PORT_DEAD_BUDGET`] before the port is called alive. A port that is
-/// really held stays "answered" for the whole budget, so a mutation that
-/// leaves the listener open is still caught.
-fn port_is_dead(port: u16) -> bool {
-    let deadline = Instant::now() + PORT_DEAD_BUDGET;
-    let mut first: Option<String> = None;
-    loop {
-        let seen = match TcpStream::connect(("127.0.0.1", port)) {
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                if let Some(why) = first {
-                    eprintln!("[test] port {port}: first probe said {why}; refused on a retry");
-                }
-                return true;
-            }
-            Err(e) => format!("error {e}"),
-            Ok(s) => format!(
-                "answered (local {} -> peer {})",
-                s.local_addr().map(|a| a.to_string()).unwrap_or_default(),
-                s.peer_addr().map(|a| a.to_string()).unwrap_or_default()
-            ),
-        };
-        first.get_or_insert_with(|| seen.clone());
-        if Instant::now() >= deadline {
-            eprintln!("[test] port {port} is not dead after {PORT_DEAD_BUDGET:?}: {seen}");
-            return false;
-        }
-        std::thread::sleep(PORT_DEAD_POLL);
-    }
-}
-
-#[test]
-fn rpc_server_stop_releases_the_port_and_is_idempotent() {
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let mut server = RpcServer::start(sse_deps(None, port), listener).expect("start");
-    assert_eq!(server.port(), port);
-    let answer = http_getblockcount(port);
-    assert!(
-        answer.contains("\"result\":5"),
-        "the live server answers its own tip: {answer}"
-    );
-    // an already-accepted child connection stays open ACROSS the stop: it
-    // must not keep the listening port for the successor
-    let child = TcpStream::connect(("127.0.0.1", port)).expect("child connect");
-    let t0 = Instant::now();
-    assert!(
-        server.stop(Duration::from_secs(10)),
-        "a healthy accept loop is woken and exits — stop reports the port released"
-    );
-    // the stop must end on the wake-up, not at its timeout: a healthy accept
-    // loop takes ~1ms; the slack is for a loaded CI box, where even a 10s
-    // budget would be exhausted only by a thread that was never woken
-    assert!(
-        t0.elapsed() < Duration::from_secs(8),
-        "stop took {:?}; one loopback wake-up should be ~1ms",
-        t0.elapsed()
-    );
-    assert!(
-        port_is_dead(port),
-        "nothing may answer on the port once its run stopped the server"
-    );
-    // the successor run binds the SAME port while the child is still open
-    let successor = bind_loopback("127.0.0.1", port).expect("successor bind");
-    drop(child);
-    let mut successor = RpcServer::start(sse_deps(None, port), successor).expect("successor start");
-    assert!(http_getblockcount(port).contains("\"result\":5"));
-    // idempotent: a repeated stop is a no-op that still says "released"
-    assert!(server.stop(Duration::from_secs(5)));
-    assert!(successor.stop(Duration::from_secs(5)));
-    assert!(port_is_dead(port));
-}
-
-/// The embedded node ends by raising NodeExit inside main_args, so the
-/// handle is dropped DURING a panic unwind. That drop must release the port.
-#[test]
-fn rpc_server_releases_the_port_when_dropped_during_a_panic_unwind() {
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _server = RpcServer::start(sse_deps(None, port), listener).expect("start");
-        assert!(http_getblockcount(port).contains("\"result\":5"));
-        panic!("finish(): an embedded run ends by unwinding");
-    }));
-    assert!(unwound.is_err(), "the run must have unwound");
-    assert!(port_is_dead(port), "the drop during the unwind releases the port");
-    bind_loopback("127.0.0.1", port).expect("the successor binds the freed port");
-}
-
-/// A subscriber pinned to a run's event hub must not outlive the run: its
-/// stream ends at the stop (EOF), so the client reconnects to the successor
-/// instead of reading keepalives from a hub nothing will ever publish to.
-#[test]
-fn rpc_server_stop_ends_a_pinned_sse_subscriber() {
-    let hub = Arc::new(crate::events::EventHub::new());
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let mut server = RpcServer::start(
-        sse_deps(Some(Arc::new(EventsOps { hub: Arc::clone(&hub) })), port),
-        listener,
-    )
-    .expect("start");
-    let mut s = sse_get(port);
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    read_until_sse(&mut s, "retry: 3000", Duration::from_secs(5));
-    assert_eq!(hub.subscriber_count(), 1, "the stream is live and subscribed");
-    server.stop(Duration::from_secs(10));
-    // the stream must END well inside one keepalive interval (15s) — the
-    // stop is what ends it, not a keepalive finding a dead client. 10s leaves
-    // room for a loaded CI box and is still before the first keepalive.
-    // EOF is the intended ending (FIN, then close); a reset also ends it.
-    s.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut buf = [0u8; 256];
-    let mut ended_by_eof = false;
-    loop {
-        match s.read(&mut buf) {
-            Ok(0) => {
-                ended_by_eof = true; // the server closed the stream
-                break;
-            }
-            Ok(_) => {}
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
+    /// Read from `stream` until `needle` appears (or panic inside `budget`).
+    fn read_until_sse(stream: &mut TcpStream, needle: &str, budget: Duration) -> String {
+        let deadline = Instant::now() + budget;
+        let mut acc: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            if let Some(pos) = acc
+                .windows(needle.len())
+                .position(|w| w == needle.as_bytes())
             {
-                assert!(
-                    Instant::now() < deadline,
-                    "the SSE stream must end within 10s of the stop"
+                return String::from_utf8_lossy(&acc[..pos + needle.len()]).into_owned();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!(
+                    "read_until_sse timed out waiting for {needle:?}; got: {}",
+                    String::from_utf8_lossy(&acc)
                 );
             }
-            Err(_) => break, // reset: ended too, just less politely
+            stream
+                .set_read_timeout(Some(left.min(Duration::from_secs(2))))
+                .unwrap();
+            match stream.read(&mut chunk) {
+                Ok(0) => panic!(
+                    "EOF waiting for {needle:?}; got: {}",
+                    String::from_utf8_lossy(&acc)
+                ),
+                Ok(n) => acc.extend_from_slice(&chunk[..n]),
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue
+                }
+                Err(e) => panic!("read: {e}"),
+            }
         }
     }
-    assert!(ended_by_eof, "the stream should end as an EOF, not as a reset");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while hub.subscriber_count() != 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(hub.subscriber_count(), 0, "the ended stream unsubscribes");
-}
 
-#[test]
-fn sse_frame_shape_through_the_real_dispatcher() {
-    let hub = Arc::new(crate::events::EventHub::new());
-    let hub_for_ops = Arc::clone(&hub);
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port), listener).expect("rpc server");
-    let mut s = sse_get(port);
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // handshake: SSE headers, then the retry hint proves the subscriber is
-    // registered (publishing earlier would legitimately lose the frame)
-    let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "head: {head}");
-    assert!(head.contains("Content-Type: text/event-stream"), "head: {head}");
-    assert!(head.contains("Cache-Control: no-cache"), "head: {head}");
-    // subscribe happened at handshake -> publish a synthetic tip event
-    let payload = json!({
-        "type": "block",
-        "height": 4_200_001u64,
-        "hash": "ff".repeat(32),
-        "time": 1_700_000_123u64,
-    })
-    .to_string();
-    hub.publish(crate::events::frame(&payload));
-    let frame = read_until_sse(&mut s, "\n\n", Duration::from_secs(5));
-    // exact frame shape: one `data:` line + blank line + single-line JSON
-    let expected = format!("data: {payload}\n\n");
-    assert_eq!(frame, expected, "SSE frame shape mismatch");
-    // and the payload really is the documented event
-    let parsed: Value =
-        serde_json::from_str(frame.strip_prefix("data: ").unwrap().trim_end()).unwrap();
-    assert_eq!(parsed["type"], "block");
-    assert_eq!(parsed["height"], 4_200_001u64);
-    assert_eq!(parsed["hash"], "ff".repeat(32));
-    assert_eq!(parsed["time"], 1_700_000_123u64);
-    // subscriber cleanup on disconnect: close, then wake the writer (the
-    // wake-up frame is discarded) and poll until the hub drops the slot
-    drop(s);
-    hub.publish(crate::events::frame("{\"type\":\"wake\"}"));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while hub.subscriber_count() != 0 {
+    fn sse_deps(ops: Option<Arc<dyn NodeOps>>, port: u16) -> Arc<ServerDeps> {
+        Arc::new(ServerDeps {
+            tip: Arc::new(T),
+            wallet: Arc::new(StubWallet::default()),
+            blocks: Arc::new(StubBlocks {
+                ready: true,
+                chain_hash: None,
+            }),
+            proxy: None,
+            ops,
+            http: HttpServerConfig {
+                debug: false,
+                max_body: 1_000_000,
+                read_timeout: Duration::from_secs(5),
+            },
+            // (TRI7-RPC-01) real auth policy on the real dispatcher: the tests
+            // below drive serve() over a loopback socket exactly like the node.
+            auth: RpcAuth::new("testuser", "testpass", port),
+        })
+    }
+
+    fn sse_get(port: u16) -> std::net::TcpStream {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(
+            b"GET /events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
+        )
+        .expect("send GET");
+        s
+    }
+
+    /// (TRI7-RPC-04) the accept loop is bounded: past MAX_RPC_CONNS a new
+    /// connection is answered 503 instead of getting its own thread.
+    #[test]
+    fn concurrent_connections_past_the_cap_get_503() {
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(sse_deps(None, port), listener).expect("rpc server");
+        // occupy every slot with connections that never send a request: each
+        // handler thread blocks in read_request until its timeout
+        let mut held: Vec<TcpStream> = Vec::new();
+        for _ in 0..MAX_RPC_CONNS {
+            held.push(TcpStream::connect(("127.0.0.1", port)).expect("connect"));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let mut over = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut acc = Vec::new();
+        let mut chunk = [0u8; 512];
+        while !String::from_utf8_lossy(&acc).contains("\r\n\r\n") {
+            match over.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => acc.extend_from_slice(&chunk[..n]),
+                Err(e) => panic!("read: {e}"),
+            }
+        }
+        let head = String::from_utf8_lossy(&acc).to_string();
         assert!(
-            Instant::now() < deadline,
-            "subscriber not cleaned up after disconnect (count={})",
-            hub.subscriber_count()
+            head.starts_with("HTTP/1.1 503"),
+            "the connection past the cap must get an honest 503: {head}"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        drop(held);
     }
-}
 
-#[test]
-fn sse_without_a_live_engine_is_an_honest_404() {
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(None, port), listener).expect("rpc server");
-    let mut s = sse_get(port);
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let resp = read_until_sse(&mut s, "no live node engine", Duration::from_secs(5));
-    assert!(
-        resp.starts_with("HTTP/1.1 404"),
-        "no-engine /events must 404, got: {resp}"
-    );
-    assert!(resp.contains("Content-Type: application/json"), "resp: {resp}");
-    // a stub ops engine (default event_hub -> None) is equally honest
-    let listener2 = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port2 = listener2.local_addr().unwrap().port();
-    let ops: Arc<dyn NodeOps> = Arc::new(StubOps::new(true));
-    let _server = RpcServer::start(sse_deps(Some(ops), port2), listener2).expect("rpc server");
-    let mut s2 = sse_get(port2);
-    s2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let resp2 = read_until_sse(&mut s2, "no live node engine", Duration::from_secs(5));
-    assert!(resp2.starts_with("HTTP/1.1 404"), "stub-ops /events must 404, got: {resp2}");
-}
+    // -------------------------------------------------------------------------
+    // (WALLET-I2P-RESPAWN-ORPHAN-RPC) RpcServer — the listener a node run OWNS
+    // -------------------------------------------------------------------------
 
-#[test]
-fn slow_consumer_is_dropped_and_producers_never_block() {
-    let hub = Arc::new(crate::events::EventHub::new());
-    let (_, slow_rx) = hub.subscribe().expect("slow subscriber");
-    let (_, fast_rx) = hub.subscribe().expect("fast subscriber");
-    // fill the slow subscriber's queue to the bound without reading any of it
-    for i in 0..64usize {
-        hub.publish(crate::events::frame(&format!("{{\"n\":{i}}}")));
+    /// One `getblockcount` over the wire (the supervisor's liveness probe).
+    fn http_getblockcount(port: u16) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let body = r#"{"jsonrpc":"1.0","id":"t","method":"getblockcount","params":[]}"#;
+        write!(
+            s,
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        let mut acc = Vec::new();
+        s.read_to_end(&mut acc).unwrap();
+        String::from_utf8_lossy(&acc).into_owned()
     }
-    assert_eq!(
-        hub.subscriber_count(),
-        2,
-        "slow queue at exactly the bound: nobody dropped yet"
-    );
-    // the healthy consumer keeps up: drain its queue before the next publish
-    for i in 0..64usize {
+
+    /// How long [`port_is_dead`] keeps re-probing a port that did not say "refused".
+    const PORT_DEAD_BUDGET: Duration = Duration::from_secs(2);
+    const PORT_DEAD_POLL: Duration = Duration::from_millis(25);
+
+    /// True when nothing listens on the port any more (connect refused).
+    ///
+    /// One connect can misreport a loopback port, so the answer must be STABLE.
+    /// Observed once (2026-11-25, mutation run of this change, six tests in
+    /// parallel): right after a clean stop, with the listener closed, the probe
+    /// did not come back "refused" and a passing test failed on it. Refused
+    /// counts at once; anything else — a connection the probe itself opened (a
+    /// self-connect answers with no listener behind it), a foreign listener that
+    /// grabbed the freed port, an error of another kind — is probed again for up
+    /// to [`PORT_DEAD_BUDGET`] before the port is called alive. A port that is
+    /// really held stays "answered" for the whole budget, so a mutation that
+    /// leaves the listener open is still caught.
+    fn port_is_dead(port: u16) -> bool {
+        let deadline = Instant::now() + PORT_DEAD_BUDGET;
+        let mut first: Option<String> = None;
+        loop {
+            let seen = match TcpStream::connect(("127.0.0.1", port)) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    if let Some(why) = first {
+                        eprintln!("[test] port {port}: first probe said {why}; refused on a retry");
+                    }
+                    return true;
+                }
+                Err(e) => format!("error {e}"),
+                Ok(s) => format!(
+                    "answered (local {} -> peer {})",
+                    s.local_addr().map(|a| a.to_string()).unwrap_or_default(),
+                    s.peer_addr().map(|a| a.to_string()).unwrap_or_default()
+                ),
+            };
+            first.get_or_insert_with(|| seen.clone());
+            if Instant::now() >= deadline {
+                eprintln!("[test] port {port} is not dead after {PORT_DEAD_BUDGET:?}: {seen}");
+                return false;
+            }
+            std::thread::sleep(PORT_DEAD_POLL);
+        }
+    }
+
+    #[test]
+    fn rpc_server_stop_releases_the_port_and_is_idempotent() {
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let mut server = RpcServer::start(sse_deps(None, port), listener).expect("start");
+        assert_eq!(server.port(), port);
+        let answer = http_getblockcount(port);
+        assert!(
+            answer.contains("\"result\":5"),
+            "the live server answers its own tip: {answer}"
+        );
+        // an already-accepted child connection stays open ACROSS the stop: it
+        // must not keep the listening port for the successor
+        let child = TcpStream::connect(("127.0.0.1", port)).expect("child connect");
+        let t0 = Instant::now();
+        assert!(
+            server.stop(Duration::from_secs(10)),
+            "a healthy accept loop is woken and exits — stop reports the port released"
+        );
+        // the stop must end on the wake-up, not at its timeout: a healthy accept
+        // loop takes ~1ms; the slack is for a loaded CI box, where even a 10s
+        // budget would be exhausted only by a thread that was never woken
+        assert!(
+            t0.elapsed() < Duration::from_secs(8),
+            "stop took {:?}; one loopback wake-up should be ~1ms",
+            t0.elapsed()
+        );
+        assert!(
+            port_is_dead(port),
+            "nothing may answer on the port once its run stopped the server"
+        );
+        // the successor run binds the SAME port while the child is still open
+        let successor = bind_loopback("127.0.0.1", port).expect("successor bind");
+        drop(child);
+        let mut successor =
+            RpcServer::start(sse_deps(None, port), successor).expect("successor start");
+        assert!(http_getblockcount(port).contains("\"result\":5"));
+        // idempotent: a repeated stop is a no-op that still says "released"
+        assert!(server.stop(Duration::from_secs(5)));
+        assert!(successor.stop(Duration::from_secs(5)));
+        assert!(port_is_dead(port));
+    }
+
+    /// The embedded node ends by raising NodeExit inside main_args, so the
+    /// handle is dropped DURING a panic unwind. That drop must release the port.
+    #[test]
+    fn rpc_server_releases_the_port_when_dropped_during_a_panic_unwind() {
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _server = RpcServer::start(sse_deps(None, port), listener).expect("start");
+            assert!(http_getblockcount(port).contains("\"result\":5"));
+            panic!("finish(): an embedded run ends by unwinding");
+        }));
+        assert!(unwound.is_err(), "the run must have unwound");
+        assert!(
+            port_is_dead(port),
+            "the drop during the unwind releases the port"
+        );
+        bind_loopback("127.0.0.1", port).expect("the successor binds the freed port");
+    }
+
+    /// A subscriber pinned to a run's event hub must not outlive the run: its
+    /// stream ends at the stop (EOF), so the client reconnects to the successor
+    /// instead of reading keepalives from a hub nothing will ever publish to.
+    #[test]
+    fn rpc_server_stop_ends_a_pinned_sse_subscriber() {
+        let hub = Arc::new(crate::events::EventHub::new());
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let mut server = RpcServer::start(
+            sse_deps(
+                Some(Arc::new(EventsOps {
+                    hub: Arc::clone(&hub),
+                })),
+                port,
+            ),
+            listener,
+        )
+        .expect("start");
+        let mut s = sse_get(port);
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        read_until_sse(&mut s, "retry: 3000", Duration::from_secs(5));
+        assert_eq!(
+            hub.subscriber_count(),
+            1,
+            "the stream is live and subscribed"
+        );
+        server.stop(Duration::from_secs(10));
+        // the stream must END well inside one keepalive interval (15s) — the
+        // stop is what ends it, not a keepalive finding a dead client. 10s leaves
+        // room for a loaded CI box and is still before the first keepalive.
+        // EOF is the intended ending (FIN, then close); a reset also ends it.
+        s.set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut buf = [0u8; 256];
+        let mut ended_by_eof = false;
+        loop {
+            match s.read(&mut buf) {
+                Ok(0) => {
+                    ended_by_eof = true; // the server closed the stream
+                    break;
+                }
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the SSE stream must end within 10s of the stop"
+                    );
+                }
+                Err(_) => break, // reset: ended too, just less politely
+            }
+        }
+        assert!(
+            ended_by_eof,
+            "the stream should end as an EOF, not as a reset"
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while hub.subscriber_count() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(hub.subscriber_count(), 0, "the ended stream unsubscribes");
+    }
+
+    #[test]
+    fn sse_frame_shape_through_the_real_dispatcher() {
+        let hub = Arc::new(crate::events::EventHub::new());
+        let hub_for_ops = Arc::clone(&hub);
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(
+            sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port),
+            listener,
+        )
+        .expect("rpc server");
+        let mut s = sse_get(port);
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // handshake: SSE headers, then the retry hint proves the subscriber is
+        // registered (publishing earlier would legitimately lose the frame)
+        let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "head: {head}");
+        assert!(
+            head.contains("Content-Type: text/event-stream"),
+            "head: {head}"
+        );
+        assert!(head.contains("Cache-Control: no-cache"), "head: {head}");
+        // subscribe happened at handshake -> publish a synthetic tip event
+        let payload = json!({
+            "type": "block",
+            "height": 4_200_001u64,
+            "hash": "ff".repeat(32),
+            "time": 1_700_000_123u64,
+        })
+        .to_string();
+        hub.publish(crate::events::frame(&payload));
+        let frame = read_until_sse(&mut s, "\n\n", Duration::from_secs(5));
+        // exact frame shape: one `data:` line + blank line + single-line JSON
+        let expected = format!("data: {payload}\n\n");
+        assert_eq!(frame, expected, "SSE frame shape mismatch");
+        // and the payload really is the documented event
+        let parsed: Value =
+            serde_json::from_str(frame.strip_prefix("data: ").unwrap().trim_end()).unwrap();
+        assert_eq!(parsed["type"], "block");
+        assert_eq!(parsed["height"], 4_200_001u64);
+        assert_eq!(parsed["hash"], "ff".repeat(32));
+        assert_eq!(parsed["time"], 1_700_000_123u64);
+        // subscriber cleanup on disconnect: close, then wake the writer (the
+        // wake-up frame is discarded) and poll until the hub drops the slot
+        drop(s);
+        hub.publish(crate::events::frame("{\"type\":\"wake\"}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hub.subscriber_count() != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "subscriber not cleaned up after disconnect (count={})",
+                hub.subscriber_count()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn sse_without_a_live_engine_is_an_honest_404() {
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(sse_deps(None, port), listener).expect("rpc server");
+        let mut s = sse_get(port);
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let resp = read_until_sse(&mut s, "no live node engine", Duration::from_secs(5));
+        assert!(
+            resp.starts_with("HTTP/1.1 404"),
+            "no-engine /events must 404, got: {resp}"
+        );
+        assert!(
+            resp.contains("Content-Type: application/json"),
+            "resp: {resp}"
+        );
+        // a stub ops engine (default event_hub -> None) is equally honest
+        let listener2 = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port2 = listener2.local_addr().unwrap().port();
+        let ops: Arc<dyn NodeOps> = Arc::new(StubOps::new(true));
+        let _server = RpcServer::start(sse_deps(Some(ops), port2), listener2).expect("rpc server");
+        let mut s2 = sse_get(port2);
+        s2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let resp2 = read_until_sse(&mut s2, "no live node engine", Duration::from_secs(5));
+        assert!(
+            resp2.starts_with("HTTP/1.1 404"),
+            "stub-ops /events must 404, got: {resp2}"
+        );
+    }
+
+    #[test]
+    fn slow_consumer_is_dropped_and_producers_never_block() {
+        let hub = Arc::new(crate::events::EventHub::new());
+        let (_, slow_rx) = hub.subscribe().expect("slow subscriber");
+        let (_, fast_rx) = hub.subscribe().expect("fast subscriber");
+        // fill the slow subscriber's queue to the bound without reading any of it
+        for i in 0..64usize {
+            hub.publish(crate::events::frame(&format!("{{\"n\":{i}}}")));
+        }
+        assert_eq!(
+            hub.subscriber_count(),
+            2,
+            "slow queue at exactly the bound: nobody dropped yet"
+        );
+        // the healthy consumer keeps up: drain its queue before the next publish
+        for i in 0..64usize {
+            let f = fast_rx
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_else(|e| panic!("fast subscriber lost frame {i}: {e}"));
+            assert!(f.contains(&format!("\"n\":{i}}}")), "frame {i}: {f}");
+        }
+        // the next frame finds the slow queue FULL -> dropped, producers never wait
+        let t0 = Instant::now();
+        hub.publish(crate::events::frame("{\"n\":64}"));
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "publish must never block on a slow consumer"
+        );
+        assert_eq!(hub.subscriber_count(), 1, "slow subscriber dropped");
+        // the healthy subscriber is untouched: frame #64 is waiting for it
         let f = fast_rx
             .recv_timeout(Duration::from_secs(1))
-            .unwrap_or_else(|e| panic!("fast subscriber lost frame {i}: {e}"));
-        assert!(f.contains(&format!("\"n\":{i}}}")), "frame {i}: {f}");
+            .expect("healthy subscriber receives the frame the slow one swallowed");
+        assert!(f.contains("\"n\":64}"), "frame 64: {f}");
+        // the dropped subscriber's channel drains its queued frames, then closes
+        for i in 0..64usize {
+            let f = slow_rx
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_else(|e| panic!("slow queue lost frame {i}: {e}"));
+            assert!(f.contains(&format!("\"n\":{i}}}")), "frame {i}: {f}");
+        }
+        assert!(
+            matches!(
+                slow_rx.recv_timeout(Duration::from_secs(1)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "dropped subscriber must see a closed channel after draining"
+        );
     }
-    // the next frame finds the slow queue FULL -> dropped, producers never wait
-    let t0 = Instant::now();
-    hub.publish(crate::events::frame("{\"n\":64}"));
-    assert!(
-        t0.elapsed() < Duration::from_millis(200),
-        "publish must never block on a slow consumer"
-    );
-    assert_eq!(hub.subscriber_count(), 1, "slow subscriber dropped");
-    // the healthy subscriber is untouched: frame #64 is waiting for it
-    let f = fast_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("healthy subscriber receives the frame the slow one swallowed");
-    assert!(f.contains("\"n\":64}"), "frame 64: {f}");
-    // the dropped subscriber's channel drains its queued frames, then closes
-    for i in 0..64usize {
-        let f = slow_rx
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap_or_else(|e| panic!("slow queue lost frame {i}: {e}"));
-        assert!(f.contains(&format!("\"n\":{i}}}")), "frame {i}: {f}");
-    }
-    assert!(
-        matches!(
-            slow_rx.recv_timeout(Duration::from_secs(1)),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-        ),
-        "dropped subscriber must see a closed channel after draining"
-    );
-}
 
-#[test]
-fn oversized_request_headers_still_complete_peek_and_post() {
-    // judge r2 blocker regression: the SSE peek used a FIXED 1024-byte window
-    // that could never see past its own end — any request whose headers
-    // exceeded 1024 bytes spun the peek loop forever (the \r\n\r\n was
-    // literally invisible). Both surfaces must COMPLETE: a GET /events whose
-    // headers exceed 1024 bytes reaches the SSE handshake, and a POST with
-    // >1024 bytes of headers gets its JSON-RPC served (the window grows to
-    // the 8192 absurd-head bound; larger heads fall through to the normal
-    // 400 path).
-    let hub = Arc::new(crate::events::EventHub::new());
-    let hub_for_ops = Arc::clone(&hub);
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port), listener).expect("rpc server");
+    #[test]
+    fn oversized_request_headers_still_complete_peek_and_post() {
+        // judge r2 blocker regression: the SSE peek used a FIXED 1024-byte window
+        // that could never see past its own end — any request whose headers
+        // exceeded 1024 bytes spun the peek loop forever (the \r\n\r\n was
+        // literally invisible). Both surfaces must COMPLETE: a GET /events whose
+        // headers exceed 1024 bytes reaches the SSE handshake, and a POST with
+        // >1024 bytes of headers gets its JSON-RPC served (the window grows to
+        // the 8192 absurd-head bound; larger heads fall through to the normal
+        // 400 path).
+        let hub = Arc::new(crate::events::EventHub::new());
+        let hub_for_ops = Arc::clone(&hub);
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(
+            sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port),
+            listener,
+        )
+        .expect("rpc server");
 
-    // GET /events with >1024 bytes of headers: full SSE handshake
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    let big_get = format!(
+        // GET /events with >1024 bytes of headers: full SSE handshake
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let big_get = format!(
         "GET /events HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\nAccept: text/event-stream\r\n\r\n",
         "a".repeat(2048)
     );
-    s.write_all(big_get.as_bytes()).expect("send big GET");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
-    assert!(
-        head.starts_with("HTTP/1.1 200 OK"),
-        "big-header GET /events must complete the SSE handshake, got: {head}"
-    );
-    drop(s);
+        s.write_all(big_get.as_bytes()).expect("send big GET");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
+        assert!(
+            head.starts_with("HTTP/1.1 200 OK"),
+            "big-header GET /events must complete the SSE handshake, got: {head}"
+        );
+        drop(s);
 
-    // POST JSON-RPC with >1024 bytes of headers: served, not wedged
-    let mut p = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    p.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    let body = json!({"method":"getblockcount","params":[]}).to_string();
-    let req = format!(
+        // POST JSON-RPC with >1024 bytes of headers: served, not wedged
+        let mut p = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        p.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let body = json!({"method":"getblockcount","params":[]}).to_string();
+        let req = format!(
         "POST / HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         port,
         "b".repeat(2048),
         body.len(),
         body
     );
-    p.write_all(req.as_bytes()).expect("send big POST");
-    p.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut resp = String::new();
-    let _ = std::io::Read::read_to_string(&mut p, &mut resp);
-    assert!(
-        resp.starts_with("HTTP/1.1 200"),
-        "big-header POST must complete, got: {resp}"
-    );
-    // the RPC must have been SERVED: the envelope carries a real result
-    // (the response does not echo the method name — parse the payload)
-    assert!(
-        resp.contains("\"result\":5"),
-        "getblockcount must have been served through the big-header POST: {resp}"
-    );
-}
+        p.write_all(req.as_bytes()).expect("send big POST");
+        p.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut resp = String::new();
+        let _ = std::io::Read::read_to_string(&mut p, &mut resp);
+        assert!(
+            resp.starts_with("HTTP/1.1 200"),
+            "big-header POST must complete, got: {resp}"
+        );
+        // the RPC must have been SERVED: the envelope carries a real result
+        // (the response does not echo the method name — parse the payload)
+        assert!(
+            resp.contains("\"result\":5"),
+            "getblockcount must have been served through the big-header POST: {resp}"
+        );
+    }
 
-#[test]
-fn peek_ceiling_is_deterministic_for_absurd_heads() {
-    // judge r3: growth must DETERMINISTICALLY stop at the 8192 ceiling.
-    // (a) A head just under the ceiling still completes as SSE.
-    // (b) A GET head ABOVE the ceiling falls through to the normal path and
-    //     answers 4xx in bounded time — the listener must never spin.
-    // (c) A POST head above the ceiling likewise completes (200 or 4xx —
-    //     completion is the property under test).
-    let hub = Arc::new(crate::events::EventHub::new());
-    let hub_for_ops = Arc::clone(&hub);
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port), listener).expect("rpc server");
+    #[test]
+    fn peek_ceiling_is_deterministic_for_absurd_heads() {
+        // judge r3: growth must DETERMINISTICALLY stop at the 8192 ceiling.
+        // (a) A head just under the ceiling still completes as SSE.
+        // (b) A GET head ABOVE the ceiling falls through to the normal path and
+        //     answers 4xx in bounded time — the listener must never spin.
+        // (c) A POST head above the ceiling likewise completes (200 or 4xx —
+        //     completion is the property under test).
+        let hub = Arc::new(crate::events::EventHub::new());
+        let hub_for_ops = Arc::clone(&hub);
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(
+            sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port),
+            listener,
+        )
+        .expect("rpc server");
 
-    // (a) just under the ceiling: terminator inside the window — full SSE
-    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    let under = format!(
+        // (a) just under the ceiling: terminator inside the window — full SSE
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let under = format!(
         "GET /events HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\nAccept: text/event-stream\r\n\r\n",
         "a".repeat(8000)
     );
-    s.write_all(under.as_bytes()).expect("send under-ceiling GET");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
-    assert!(
-        head.starts_with("HTTP/1.1 200 OK"),
-        "under-ceiling GET /events must still complete, got: {head}"
-    );
-    drop(s);
+        s.write_all(under.as_bytes())
+            .expect("send under-ceiling GET");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let head = read_until_sse(&mut s, "retry: 3000\n\n", Duration::from_secs(5));
+        assert!(
+            head.starts_with("HTTP/1.1 200 OK"),
+            "under-ceiling GET /events must still complete, got: {head}"
+        );
+        drop(s);
 
-    // (b) above the ceiling: deterministic 4xx, bounded time
-    let mut g = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    g.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    let over_get = format!(
-        "GET /events HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n",
-        "a".repeat(12000)
-    );
-    g.write_all(over_get.as_bytes()).expect("send over-ceiling GET");
-    g.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut resp = String::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && !resp.contains("\r\n\r\n") {
-        let mut chunk = [0u8; 512];
-        match std::io::Read::read(&mut g, &mut chunk) {
-            Ok(0) => break,
-            Ok(n) => resp.push_str(&String::from_utf8_lossy(&chunk[..n])),
-            Err(_) => continue,
+        // (b) above the ceiling: deterministic 4xx, bounded time
+        let mut g = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        g.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let over_get = format!(
+            "GET /events HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n",
+            "a".repeat(12000)
+        );
+        g.write_all(over_get.as_bytes())
+            .expect("send over-ceiling GET");
+        g.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut resp = String::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !resp.contains("\r\n\r\n") {
+            let mut chunk = [0u8; 512];
+            match std::io::Read::read(&mut g, &mut chunk) {
+                Ok(0) => break,
+                Ok(n) => resp.push_str(&String::from_utf8_lossy(&chunk[..n])),
+                Err(_) => continue,
+            }
         }
-    }
-    assert!(
-        resp.starts_with("HTTP/1.1 4"),
-        "an absurd head must fall through to the normal 4xx path, got: {resp}"
-    );
+        assert!(
+            resp.starts_with("HTTP/1.1 4"),
+            "an absurd head must fall through to the normal 4xx path, got: {resp}"
+        );
 
-    // (c) POST above the ceiling: completes (200 or 4xx), never wedges
-    let mut p = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    p.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-    let body = json!({"method":"getblockcount","params":[]}).to_string();
-    let over_post = format!(
+        // (c) POST above the ceiling: completes (200 or 4xx), never wedges
+        let mut p = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        p.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let body = json!({"method":"getblockcount","params":[]}).to_string();
+        let over_post = format!(
         "POST / HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         port,
         "c".repeat(12000),
         body.len(),
         body
     );
-    p.write_all(over_post.as_bytes()).expect("send over-ceiling POST");
-    p.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut resp2 = String::new();
-    let _ = std::io::Read::read_to_string(&mut p, &mut resp2);
-    assert!(
-        resp2.starts_with("HTTP/1.1 2") || resp2.starts_with("HTTP/1.1 4"),
-        "an over-ceiling POST must complete deterministically, got: {resp2}"
-    );
-}
-
-#[test]
-fn sse_cap_full_answers_503_through_the_real_listener() {
-    // HTTP-level cap test (judge polish): the hub-level refusal was covered
-    // directly; this drives the REAL serve() listener — a cap-full hub must
-    // answer the honest 503 JSON before any SSE headers.
-    let hub = Arc::new(crate::events::EventHub::new());
-    let mut holds = Vec::new();
-    for _ in 0..crate::events::SUBSCRIBER_CAP {
-        holds.push(hub.subscribe().expect("fill the hub to its cap"));
+        p.write_all(over_post.as_bytes())
+            .expect("send over-ceiling POST");
+        p.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut resp2 = String::new();
+        let _ = std::io::Read::read_to_string(&mut p, &mut resp2);
+        assert!(
+            resp2.starts_with("HTTP/1.1 2") || resp2.starts_with("HTTP/1.1 4"),
+            "an over-ceiling POST must complete deterministically, got: {resp2}"
+        );
     }
-    let hub_for_ops = Arc::clone(&hub);
-    let listener = bind_loopback("127.0.0.1", 0).expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let _server = RpcServer::start(sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port), listener).expect("rpc server");
-    let mut s = sse_get(port);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut buf = String::new();
-    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
-    while Instant::now() < deadline && !buf.contains("\r\n\r\n") {
-        let mut chunk = [0u8; 512];
-        match std::io::Read::read(&mut s, &mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.push_str(&String::from_utf8_lossy(&chunk[..n])),
-            Err(_) => continue,
+
+    #[test]
+    fn sse_cap_full_answers_503_through_the_real_listener() {
+        // HTTP-level cap test (judge polish): the hub-level refusal was covered
+        // directly; this drives the REAL serve() listener — a cap-full hub must
+        // answer the honest 503 JSON before any SSE headers.
+        let hub = Arc::new(crate::events::EventHub::new());
+        let mut holds = Vec::new();
+        for _ in 0..crate::events::SUBSCRIBER_CAP {
+            holds.push(hub.subscribe().expect("fill the hub to its cap"));
         }
+        let hub_for_ops = Arc::clone(&hub);
+        let listener = bind_loopback("127.0.0.1", 0).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let _server = RpcServer::start(
+            sse_deps(Some(Arc::new(EventsOps { hub: hub_for_ops })), port),
+            listener,
+        )
+        .expect("rpc server");
+        let mut s = sse_get(port);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut buf = String::new();
+        let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+        while Instant::now() < deadline && !buf.contains("\r\n\r\n") {
+            let mut chunk = [0u8; 512];
+            match std::io::Read::read(&mut s, &mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.push_str(&String::from_utf8_lossy(&chunk[..n])),
+                Err(_) => continue,
+            }
+        }
+        assert!(
+            buf.starts_with("HTTP/1.1 503"),
+            "a cap-full hub must answer an HTTP 503, got: {buf}"
+        );
+        assert!(
+            buf.contains("events subscriber cap reached"),
+            "the 503 body names the cap: {buf}"
+        );
+        // the refused connection consumed no slot
+        assert_eq!(hub.subscriber_count(), crate::events::SUBSCRIBER_CAP);
+        drop(holds);
     }
-    assert!(
-        buf.starts_with("HTTP/1.1 503"),
-        "a cap-full hub must answer an HTTP 503, got: {buf}"
-    );
-    assert!(
-        buf.contains("events subscriber cap reached"),
-        "the 503 body names the cap: {buf}"
-    );
-    // the refused connection consumed no slot
-    assert_eq!(hub.subscriber_count(), crate::events::SUBSCRIBER_CAP);
-    drop(holds);
-}
 
-#[test]
-fn subscriber_cap_is_enforced_and_slots_free_on_unsubscribe() {
-    let hub = Arc::new(crate::events::EventHub::new());
-    let mut ids = Vec::new();
-    let mut rxs = Vec::new();
-    for _ in 0..crate::events::SUBSCRIBER_CAP {
-        let (id, rx) = hub.subscribe().expect("subscribe within cap");
-        ids.push(id);
-        rxs.push(rx);
+    #[test]
+    fn subscriber_cap_is_enforced_and_slots_free_on_unsubscribe() {
+        let hub = Arc::new(crate::events::EventHub::new());
+        let mut ids = Vec::new();
+        let mut rxs = Vec::new();
+        for _ in 0..crate::events::SUBSCRIBER_CAP {
+            let (id, rx) = hub.subscribe().expect("subscribe within cap");
+            ids.push(id);
+            rxs.push(rx);
+        }
+        assert_eq!(hub.subscriber_count(), crate::events::SUBSCRIBER_CAP);
+        let over = hub.subscribe();
+        assert!(over.is_none(), "17th subscriber must be refused");
+        for id in ids {
+            hub.unsubscribe(id);
+        }
+        assert_eq!(hub.subscriber_count(), 0, "unsubscribe frees every slot");
+        assert!(
+            hub.subscribe().is_some(),
+            "freed cap admits new subscribers"
+        );
     }
-    assert_eq!(hub.subscriber_count(), crate::events::SUBSCRIBER_CAP);
-    let over = hub.subscribe();
-    assert!(over.is_none(), "17th subscriber must be refused");
-    for id in ids {
-        hub.unsubscribe(id);
-    }
-    assert_eq!(hub.subscriber_count(), 0, "unsubscribe frees every slot");
-    assert!(hub.subscribe().is_some(), "freed cap admits new subscribers");
-}
 }

@@ -83,7 +83,11 @@ fn main() {
         utxos_out: utxos_out_path.as_deref().map(std::path::Path::new),
         end_height,
         // the height it was told to reach IS the height it is chasing
-        replay_target: if end_height > 0 { Some(end_height) } else { None },
+        replay_target: if end_height > 0 {
+            Some(end_height)
+        } else {
+            None
+        },
         allow_stale,
     };
     let rep = match build_balances_snapshot(&opts, &mut progress) {
@@ -111,7 +115,9 @@ fn main() {
     if let Some(dump_path) = &rep.utxos_out_path {
         println!(
             "utxo dump: {} wallet-owned live UTXOs ({} sats) -> {}",
-            rep.utxos_count, rep.utxos_total_sats, dump_path.display()
+            rep.utxos_count,
+            rep.utxos_total_sats,
+            dump_path.display()
         );
     }
     println!(
@@ -126,9 +132,9 @@ fn main() {
     );
     // top 10 wallet balances for eyeballing — re-read them from the snapshot
     // (the aggregation stays in the lib; the CLI keeps only display extras)
-    if let Ok(v) =
-        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&rep.out_path).unwrap_or_default())
-    {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(
+        &std::fs::read_to_string(&rep.out_path).unwrap_or_default(),
+    ) {
         let mut top: Vec<(i64, String)> = v["wallet"]
             .as_array()
             .map(|arr| {

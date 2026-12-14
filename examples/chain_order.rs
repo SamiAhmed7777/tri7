@@ -19,7 +19,9 @@ use tri7_core::p2p::{display_to_internal, internal_to_display};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 5 {
-        eprintln!("usage: chain_order <blocks-file> <state-dir> <window-base-height> <steps> [hash ...]");
+        eprintln!(
+            "usage: chain_order <blocks-file> <state-dir> <window-base-height> <steps> [hash ...]"
+        );
         std::process::exit(2);
     }
     let blk = PathBuf::from(&args[1]);
@@ -48,7 +50,10 @@ fn main() {
         "== CHAIN ORDER == window first entry: h{e0_h} {}",
         e0["hash"].as_str().unwrap_or("?")
     );
-    let mut probes: Vec<(String, String)> = vec![("window-first".into(), e0["hash"].as_str().expect("hash").into())];
+    let mut probes: Vec<(String, String)> = vec![(
+        "window-first".into(),
+        e0["hash"].as_str().expect("hash").into(),
+    )];
     for a in &args[5..] {
         probes.push((a.clone(), a.clone()));
     }
@@ -67,7 +72,10 @@ fn main() {
     let mut missing = 0u64;
     for i in 0..=steps {
         let Some(hit) = store.block_by_hash(&cur).unwrap_or(None) else {
-            println!("canonical h{h} {}: NOT in the store (missing bodies start here)", internal_to_display(&cur));
+            println!(
+                "canonical h{h} {}: NOT in the store (missing bodies start here)",
+                internal_to_display(&cur)
+            );
             missing += 1;
             // cannot walk further without the parent
             break;

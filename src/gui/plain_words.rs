@@ -19,7 +19,8 @@ use crate::gui::state as s;
 
 pub const WELCOME_TITLE: &str = "Welcome to Triangles";
 
-pub const WELCOME_BODY: &str = "A wallet holds your keys and your coins. Creating one takes about a \
+pub const WELCOME_BODY: &str =
+    "A wallet holds your keys and your coins. Creating one takes about a \
      minute: you get 24 words to write down, and those words are the only way to get your coins \
      back if this computer is lost or broken.";
 

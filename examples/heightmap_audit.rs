@@ -38,8 +38,10 @@ fn oracle_from_tipstate(dir: &std::path::Path) -> Option<BuildOracle> {
 /// Linux /proc/self/status field in kB (VmHWM = peak resident set).
 fn proc_status_kb(field: &str) -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/status").ok()?;
-    text.lines()
-        .find_map(|l| l.strip_prefix(field).and_then(|r| r.trim().split(' ').next()?.parse().ok()))
+    text.lines().find_map(|l| {
+        l.strip_prefix(field)
+            .and_then(|r| r.trim().split(' ').next()?.parse().ok())
+    })
 }
 
 fn main() {
@@ -132,7 +134,9 @@ fn main() {
                                         .unwrap_or_else(|| "None".into())
                                 );
                             }
-                            None => println!("  by height h{h}: MISS (no block on the map at this height)"),
+                            None => println!(
+                                "  by height h{h}: MISS (no block on the map at this height)"
+                            ),
                         }
                     }
                     Err(_) => match display_to_internal(arg) {
@@ -141,7 +145,9 @@ fn main() {
                             match hit {
                                 Some(x) => println!(
                                     "  by hash {arg}: stored, getblock height: {}",
-                                    x.height.map(|x| format!("Some({x})")).unwrap_or_else(|| "None".into())
+                                    x.height
+                                        .map(|x| format!("Some({x})"))
+                                        .unwrap_or_else(|| "None".into())
                                 ),
                                 None => println!("  by hash {arg}: not in the store"),
                             }

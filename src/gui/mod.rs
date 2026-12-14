@@ -17,6 +17,7 @@
 
 pub mod app_state;
 pub mod autostart;
+pub mod embedded_i2p;
 pub mod explorer;
 pub mod node_supervisor;
 pub mod notify;

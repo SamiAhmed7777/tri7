@@ -126,8 +126,7 @@ pub fn save_cache(state_dir: &Path, cache: &HistoryCache) -> Result<(), String> 
     let tmp = state_dir.join("history.json.tmp");
     let raw = serde_json::to_string(&cache).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, cache_path(state_dir))
-        .map_err(|e| format!("rename history cache: {}", e))
+    std::fs::rename(&tmp, cache_path(state_dir)).map_err(|e| format!("rename history cache: {}", e))
 }
 
 fn display_hex(h: &[u8; 32]) -> String {
@@ -236,7 +235,12 @@ pub fn scan(
     // so this costs one store pass on the first rescan after the upgrade and
     // nothing on every later run. Rows whose inputs do not resolve stay None
     // and render the honest NET-UNKNOWN fallback.
-    if from > 0 && cache.rows.iter().any(|r| r.coinstake && r.stake_net.is_none()) {
+    if from > 0
+        && cache
+            .rows
+            .iter()
+            .any(|r| r.coinstake && r.stake_net.is_none())
+    {
         match backfill_stake_nets(&store, &mut cache) {
             Ok(n) if n > 0 => eprintln!(
                 "history: backfilled {} pre-field stake row(s) to the legacy net",
@@ -281,7 +285,12 @@ pub fn scan(
         // true height: store index by hash; frames above the threaded tip are
         // stale and skipped entirely
         let hash = block.hash();
-        let real_height = match store.block_by_hash(&hash).ok().flatten().and_then(|h| h.height) {
+        let real_height = match store
+            .block_by_hash(&hash)
+            .ok()
+            .flatten()
+            .and_then(|h| h.height)
+        {
             Some(h) => h,
             None => {
                 // not in the chain (reorg leftover / above tip): skip
@@ -599,11 +608,11 @@ pub fn backfill_stake_nets(
             .filter(|v| v.prev_n != u32::MAX)
             .map(|v| (v.prev_hash, v.prev_n))
             .collect();
-        let net = match compute_backfill_net(&cache.rows, &owned, stake_height, raw_vout_sats, &vins)
-        {
-            Some(n) => n,
-            None => continue,
-        };
+        let net =
+            match compute_backfill_net(&cache.rows, &owned, stake_height, raw_vout_sats, &vins) {
+                Some(n) => n,
+                None => continue,
+            };
         for &p in positions {
             cache.rows[p].stake_net = Some(net);
         }
@@ -767,7 +776,14 @@ mod tests {
             vtx: vec![coinbase],
             block_sig: Vec::new(),
         };
-        apply_block(&cb_block, 100, &by_payload, &by_pubkey, &mut rows, &mut owned);
+        apply_block(
+            &cb_block,
+            100,
+            &by_payload,
+            &by_pubkey,
+            &mut rows,
+            &mut owned,
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].stake_net, None, "non-stake rows have no net");
 
@@ -814,7 +830,11 @@ mod tests {
         let s1: Vec<&HistoryRec> = rows.iter().filter(|r| r.coinstake).collect();
         assert_eq!(s1.len(), 1);
         assert_eq!(s1[0].value_sats, 33_372_923, "raw output value preserved");
-        assert_eq!(s1[0].stake_net, Some(39_590), "rendered amount = the reward");
+        assert_eq!(
+            s1[0].stake_net,
+            Some(39_590),
+            "rendered amount = the reward"
+        );
 
         // h102: split stake — 33_372_923 in, two our-outputs 20_000_000 +
         // 13_373_003 => recv 33_373_003, net +80 on BOTH rows
@@ -923,9 +943,19 @@ mod tests {
             vtx: vec![coinbase],
             block_sig: Vec::new(),
         };
-        apply_block(&cb_block, 100, &by_payload, &by_pubkey, &mut rows, &mut owned);
+        apply_block(
+            &cb_block,
+            100,
+            &by_payload,
+            &by_pubkey,
+            &mut rows,
+            &mut owned,
+        );
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].input_addresses.is_empty(), "receive-only tx has no input side");
+        assert!(
+            rows[0].input_addresses.is_empty(),
+            "receive-only tx has no input side"
+        );
 
         // h101: we spend that coin — pay a FOREIGN address 4 TRI, change 6
         // back to us (recv < spent => the debit "send" row is emitted)

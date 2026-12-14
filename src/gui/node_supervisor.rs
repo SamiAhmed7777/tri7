@@ -211,8 +211,7 @@ pub struct TorSupervisor {
     spawn_gave_up: bool,
     /// test hook ONLY: None in production → spawn_bundled (the real
     /// hidden-window spawn of the bundled tor.exe)
-    spawn_override:
-        Option<Arc<dyn Fn(TorSpawnRequest) -> Result<Child, String> + Send + Sync>>,
+    spawn_override: Option<Arc<dyn Fn(TorSpawnRequest) -> Result<Child, String> + Send + Sync>>,
     /// system probe port (9050 in production; tests point it at a bound port)
     system_probe_port: u16,
     /// the PINNED bundled-port probe/spawn target (BUNDLED_TOR_SOCKS_PORT in
@@ -225,8 +224,7 @@ pub struct TorSupervisor {
     /// test hook: overrides the PROCESS-BOUND listener resolution (production
     /// resolves the pinned port's LISTENER pid + exe path on Windows). None in
     /// production → the real resolver runs; unresolvable ports yield None.
-    listener_resolver:
-        Option<Arc<dyn Fn(u16) -> Option<(u32, String)> + Send + Sync>>,
+    listener_resolver: Option<Arc<dyn Fn(u16) -> Option<(u32, String)> + Send + Sync>>,
     /// (2026-11-28, sami-pc port drift) consecutive health checks on which
     /// our live child's SOCKS port did not answer. The child is restarted
     /// only when this reaches `fails_before_restart`; one success clears it.
@@ -437,9 +435,9 @@ impl TorSupervisor {
             }
         }
         self.kill_child(); // exited — or alive without OUR socks; restart
-        // 3. the bundled exe path — resolved first: needed by the
-        //    process-bound orphan adoption, the same-port respawn (1b) and
-        //    the spawn path below
+                           // 3. the bundled exe path — resolved first: needed by the
+                           //    process-bound orphan adoption, the same-port respawn (1b) and
+                           //    the spawn path below
         let exe = Self::bundled_tor_exe(node_dir);
         // 1b. (2026-11-28, sami-pc port drift) THE RUN DIALLS THE PORT IT WAS
         //     SPAWNED WITH. The node argv and conf carry exactly one SOCKS
@@ -474,10 +472,8 @@ impl TorSupervisor {
         //    torrc must exist as the second witness. A stale torrc alone, or
         //    a foreign SOCKS speaker alone, adopts NOTHING.
         if let Some(exe) = &exe {
-            let resolved = Self::resolve_listener(
-                self.listener_resolver.as_deref(),
-                self.bundled_probe_port,
-            );
+            let resolved =
+                Self::resolve_listener(self.listener_resolver.as_deref(), self.bundled_probe_port);
             let torrc_witness = node_dir.join("state").join("torrc");
             if Self::listener_is_wallet_tor(&resolved, exe)
                 && socks_endpoint_answers("127.0.0.1", self.bundled_probe_port)
@@ -662,8 +658,7 @@ impl TorSupervisor {
                 // the loop as a failure. Where attribution is unavailable
                 // (non-Windows — no bundled payload ships there), the real
                 // handshake remains the gate.
-                let resolved =
-                    Self::resolve_listener(self.listener_resolver.as_deref(), port);
+                let resolved = Self::resolve_listener(self.listener_resolver.as_deref(), port);
                 let attributed = match resolved {
                     Some(_) => Self::listener_pid_is(&resolved, Some(child.id())),
                     // (2026-11-21, sami-pc) TRUST-THE-SPAWN (the ensure-path
@@ -886,7 +881,7 @@ impl TorSupervisor {
     /// primary Windows resolution: Get-NetTCPConnection + Get-Process Path,
     /// ONE query (judge r4 — no pid/path turnover pairing).
 
-#[cfg(windows)]
+    #[cfg(windows)]
     /// Resolve PowerShell by ABSOLUTE path: a scheduled-task-launched
     /// wallet can inherit an environment whose PATH does not carry
     /// System32\WindowsPowerShell, and Command::new("powershell") then
@@ -1262,7 +1257,11 @@ fn i2p_path(p: &Path) -> String {
 /// the generated datadir conf. tunnels.conf is NEVER a CLI flag (the
 /// datadir convention is the one spelling that works on both i2pd
 /// generations). Every path argument is rendered forward-slashed (i2p_path).
-fn i2pd_spawn_argv(conf_path: &Path, data_dir: &Path, windows_like: bool) -> Vec<std::ffi::OsString> {
+fn i2pd_spawn_argv(
+    conf_path: &Path,
+    data_dir: &Path,
+    windows_like: bool,
+) -> Vec<std::ffi::OsString> {
     let mut argv = vec![std::ffi::OsString::from(format!(
         "--datadir={}",
         i2p_path(data_dir)
@@ -1296,7 +1295,12 @@ fn i2pd_spawn_argv(conf_path: &Path, data_dir: &Path, windows_like: bool) -> Vec
 /// ([socksproxy]/[sam]/[http] — NOT the pre-2.55 [socks] spelling).
 /// Carries NO filesystem paths by design (log goes to stdout, teed into
 /// node.log; state lives in the --datadir).
-fn write_i2pd_conf(conf_path: &Path, socks_port: u16, sam_port: u16, webconsole_port: u16) -> std::io::Result<()> {
+fn write_i2pd_conf(
+    conf_path: &Path,
+    socks_port: u16,
+    sam_port: u16,
+    webconsole_port: u16,
+) -> std::io::Result<()> {
     if let Some(d) = conf_path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -1409,16 +1413,14 @@ pub struct I2pSupervisor {
     spawn_gave_up: bool,
     /// test hook ONLY: None in production → spawn_i2pd (the real hidden-window
     /// spawn of the i2pd binary)
-    spawn_override:
-        Option<Arc<dyn Fn(I2pSpawnRequest) -> Result<Child, String> + Send + Sync>>,
+    spawn_override: Option<Arc<dyn Fn(I2pSpawnRequest) -> Result<Child, String> + Send + Sync>>,
     /// system probe port (4447 in production; tests point it at a bound port)
     system_probe_port: u16,
     /// test hook: overrides the PROCESS-BOUND listener resolution for the
     /// pinned SOCKS port (production resolves the listener pid + image path on
     /// Windows). None in production → the real resolver runs; unresolvable
     /// ports yield None and the adoption path fails safe.
-    listener_resolver:
-        Option<Arc<dyn Fn(u16) -> Option<(u32, String)> + Send + Sync>>,
+    listener_resolver: Option<Arc<dyn Fn(u16) -> Option<(u32, String)> + Send + Sync>>,
     /// test hook ONLY: override the binary lookup (bundle/system resolution).
     /// Some(existing) = use exactly this binary; Some(missing) = the lookup
     /// CONCLUDED with no binary anywhere (pins the latched unavailable path
@@ -1510,10 +1512,7 @@ impl I2pSupervisor {
         //    pinned port: a live child whose SOCKS stopped answering is
         //    killed and respawned below, never reported.
         let child_pid = self.child.as_ref().map(|c| c.id());
-        let child_alive = matches!(
-            self.child.as_mut().map(|c| c.try_wait()),
-            Some(Ok(None))
-        );
+        let child_alive = matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)));
         let child_usable = if child_alive {
             match self.socks_port {
                 Some(p) => {
@@ -1526,10 +1525,8 @@ impl I2pSupervisor {
                         // listener cannot be resolved the handshake remains
                         // the gate (no bundled-payload attribution exists on
                         // those hosts).
-                        let resolved = TorSupervisor::resolve_listener(
-                            self.listener_resolver.as_deref(),
-                            p,
-                        );
+                        let resolved =
+                            TorSupervisor::resolve_listener(self.listener_resolver.as_deref(), p);
                         TorSupervisor::listener_pid_is(&resolved, child_pid) || resolved.is_none()
                     }
                 }
@@ -1546,26 +1543,26 @@ impl I2pSupervisor {
             }
         }
         self.kill_child(); // exited — or alive with a dead SOCKS port; respawn
-        // 2. already-answer rule: a daemon on the pinned port wins when we
-        //    have no live child of our own — but WHO owns that listener must
-        //    be established first (TRI7-I2P-01): taking any SOCKS5 speaker as
-        //    "system i2pd" let a wallet-owned orphan of a previous session be
-        //    misclassified as foreign, which then DELETED
-        //    state/i2p_destination.txt and stopped advertising a tunnel that
-        //    was live all along (the tor lane's listener-attribution lesson,
-        //    applied here).
-        //    - listener image path inside OUR wallet tree (+ our generated
-        //      tunnels.conf present) → wallet-owned orphan: adopt as OURS and
-        //      refresh the destination from the keys dat (its server tunnel IS
-        //      registered — it reads the same datadir).
-        //    - listener provably elsewhere → foreign system i2pd: use it and
-        //      never spawn; its tunnels are NOT ours, so any previously-known
-        //      (or stale on-disk) destination is dropped and its state file
-        //      removed — advertising an address nothing serves would be a lie
-        //      peers would dial forever (judge r2 blocker).
-        //    - listener UNRESOLVABLE (no attribution available on this host):
-        //      fail safe on the ADVERTISING side — we cannot prove a tunnel we
-        //      own is registered there, so the destination is not advertised.
+                           // 2. already-answer rule: a daemon on the pinned port wins when we
+                           //    have no live child of our own — but WHO owns that listener must
+                           //    be established first (TRI7-I2P-01): taking any SOCKS5 speaker as
+                           //    "system i2pd" let a wallet-owned orphan of a previous session be
+                           //    misclassified as foreign, which then DELETED
+                           //    state/i2p_destination.txt and stopped advertising a tunnel that
+                           //    was live all along (the tor lane's listener-attribution lesson,
+                           //    applied here).
+                           //    - listener image path inside OUR wallet tree (+ our generated
+                           //      tunnels.conf present) → wallet-owned orphan: adopt as OURS and
+                           //      refresh the destination from the keys dat (its server tunnel IS
+                           //      registered — it reads the same datadir).
+                           //    - listener provably elsewhere → foreign system i2pd: use it and
+                           //      never spawn; its tunnels are NOT ours, so any previously-known
+                           //      (or stale on-disk) destination is dropped and its state file
+                           //      removed — advertising an address nothing serves would be a lie
+                           //      peers would dial forever (judge r2 blocker).
+                           //    - listener UNRESOLVABLE (no attribution available on this host):
+                           //      fail safe on the ADVERTISING side — we cannot prove a tunnel we
+                           //      own is registered there, so the destination is not advertised.
         if socks_endpoint_answers("127.0.0.1", self.system_probe_port) {
             let port = self.system_probe_port;
             self.kill_child();
@@ -1776,9 +1773,7 @@ impl I2pSupervisor {
         let Some((_, path)) = resolved else {
             return false;
         };
-        let norm = |p: &Path| -> String {
-            p.to_string_lossy().replace('/', "\\").to_lowercase()
-        };
+        let norm = |p: &Path| -> String { p.to_string_lossy().replace('/', "\\").to_lowercase() };
         let listener = norm(Path::new(path));
         if listener.is_empty() {
             return false;
@@ -1885,7 +1880,9 @@ impl I2pSupervisor {
     /// without certificates still runs (reseed verification then fails
     /// honestly and i2p stays limited until one is provided).
     fn install_certificates(exe: &Path, data_dir: &Path) {
-        let Some(payload_dir) = exe.parent() else { return };
+        let Some(payload_dir) = exe.parent() else {
+            return;
+        };
         let src = payload_dir.join("certificates");
         if !src.is_dir() {
             return;
@@ -1895,13 +1892,18 @@ impl I2pSupervisor {
         if let Ok(entries) = std::fs::read_dir(&src) {
             for entry in entries.flatten() {
                 let sub = entry.path();
-                let Some(name) = sub.file_name() else { continue };
+                let Some(name) = sub.file_name() else {
+                    continue;
+                };
                 let target = dst.join(name);
                 if sub.is_dir() {
                     let _ = std::fs::create_dir_all(&target);
                     if let Ok(files) = std::fs::read_dir(&sub) {
                         for f in files.flatten() {
-                            let _ = std::fs::copy(f.path(), target.join(f.path().file_name().unwrap_or_default()));
+                            let _ = std::fs::copy(
+                                f.path(),
+                                target.join(f.path().file_name().unwrap_or_default()),
+                            );
                         }
                     }
                 } else {
@@ -1917,7 +1919,12 @@ impl I2pSupervisor {
     /// executable is Command::new(exe) ONLY — i2pd_spawn_argv carries the
     /// ARGUMENTS (passing the exe path again aborts i2pd with
     /// "unrecognised option", judge r1).
-    fn spawn_i2pd(exe: &Path, conf_path: &Path, data_dir: &Path, log_path: &Path) -> Result<Child, String> {
+    fn spawn_i2pd(
+        exe: &Path,
+        conf_path: &Path,
+        data_dir: &Path,
+        log_path: &Path,
+    ) -> Result<Child, String> {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -2547,8 +2554,7 @@ impl EmbeddedNode {
         //     bounded (a flapping tor must not respawn-loop it). A run with
         //     no tor that still has none is left alone: a respawn would buy
         //     nothing.
-        let run_dialling =
-            self.node_thread.is_some() && !self.node_finished.load(Ordering::SeqCst);
+        let run_dialling = self.node_thread.is_some() && !self.node_finished.load(Ordering::SeqCst);
         let drift = run_dialling
             && match (self.run_tor_port, tor_port) {
                 (Some(before), Some(now)) => before != now,
@@ -2691,7 +2697,10 @@ impl EmbeddedNode {
                      answering earlier this run — HUNG; an in-process run cannot be restarted in \
                      place, the wallet must be reopened"
                 ));
-                refresh_diag(&diag_path, &format!("ensure: run_hung=1 silent_s={secs}s\n"));
+                refresh_diag(
+                    &diag_path,
+                    &format!("ensure: run_hung=1 silent_s={secs}s\n"),
+                );
             }
             return Ok(true);
         }
@@ -2704,9 +2713,8 @@ impl EmbeddedNode {
             // (i2p inbound respawn, tor port change, operator `stop`) was
             // logged as "restart #1" and then as "not counted" — two lines
             // disagreeing about one event.
-            let intentional = self.respawn_for_inbound
-                || self.respawn_for_tor
-                || crate::shutdown::rpc_stopped();
+            let intentional =
+                self.respawn_for_inbound || self.respawn_for_tor || crate::shutdown::rpc_stopped();
             crate::node_embedded::embedded_log(&format!(
                 "supervisor: reaping node run (exit code {code}), {}",
                 if intentional {
@@ -2730,7 +2738,7 @@ impl EmbeddedNode {
                 ),
             );
             self.node_thread = None; // reap
-            // (2026-11-28, sami-pc port drift) no run is dialling any port now
+                                     // (2026-11-28, sami-pc port drift) no run is dialling any port now
             self.run_tor_port = None;
             self.tor.commit_run_port(None);
             // (TRI7-RPC-02) / (TRI7-I2P-02) an INTENTIONAL stop is not a
@@ -2956,9 +2964,7 @@ impl EmbeddedNode {
                     let code = match runner(&argv) {
                         Ok(code) => code,
                         Err(e) => {
-                            crate::node_embedded::embedded_log(&format!(
-                                "node panicked: {e}"
-                            ));
+                            crate::node_embedded::embedded_log(&format!("node panicked: {e}"));
                             -1
                         }
                     };
@@ -2997,20 +3003,14 @@ impl EmbeddedNode {
                 // the node answered external probes — confess the handoff's
                 // own view to gui-refresh.log so the failing link names
                 // itself.
-                let mut handoff = format!(
-                    "handoff: file_exists={} ",
-                    token_path.exists()
-                );
+                let mut handoff = format!("handoff: file_exists={} ", token_path.exists());
                 for _ in 0..5 {
                     match std::fs::read_to_string(&token_path) {
                         Ok(t) => {
                             let t = t.trim().to_string();
                             if !t.is_empty() {
                                 crate::gui::rpc_client::set_rpc_token(&t);
-                                handoff.push_str(&format!(
-                                    "set=true len={}",
-                                    t.len()
-                                ));
+                                handoff.push_str(&format!("set=true len={}", t.len()));
                                 break;
                             }
                             handoff.push_str("empty_read ");
@@ -3041,11 +3041,7 @@ impl EmbeddedNode {
     /// show real balance and history without anyone running snapshot tooling
     /// by hand). Runs once; the node itself keeps its snapshots fresh in
     /// follow mode afterwards via the balances files it re-reads on restart.
-    pub fn ensure_snapshots(
-        &mut self,
-        wallet_path: &Path,
-        node_dir: &Path,
-    ) -> Result<(), String> {
+    pub fn ensure_snapshots(&mut self, wallet_path: &Path, node_dir: &Path) -> Result<(), String> {
         if self.snapshot_done {
             return Ok(());
         }
@@ -3243,7 +3239,9 @@ mod tests {
                 return want; // `_held` is dropped here: the port is dead, and ours alone
             }
         }
-        panic!("no port left in {TEST_PORT_LO}..{TEST_PORT_HI}: every one is handed out or occupied");
+        panic!(
+            "no port left in {TEST_PORT_LO}..{TEST_PORT_HI}: every one is handed out or occupied"
+        );
     }
 
     /// The contract `free_dead_port` rests on: the OS's dynamic range and
@@ -3378,13 +3376,9 @@ mod tests {
 
     /// The tip answering on `port` right now (the supervisor's own probe).
     fn answering_tip(port: u16) -> Option<u64> {
-        crate::gui::rpc_client::rpc_call(
-            &format!("127.0.0.1:{port}"),
-            "getblockcount",
-            &[],
-        )
-        .ok()
-        .and_then(|v| v.as_u64())
+        crate::gui::rpc_client::rpc_call(&format!("127.0.0.1:{port}"), "getblockcount", &[])
+            .ok()
+            .and_then(|v| v.as_u64())
     }
 
     /// The tip the frozen wallet kept serving in the incident of 2026-11-25.
@@ -3396,7 +3390,9 @@ mod tests {
     /// Stop the live run of a test and leave the process-global flags clean.
     fn stop_and_reset(n: &mut EmbeddedNode) {
         crate::shutdown::request();
-        wait_until(Duration::from_secs(5), || n.node_finished.load(Ordering::SeqCst));
+        wait_until(Duration::from_secs(5), || {
+            n.node_finished.load(Ordering::SeqCst)
+        });
         crate::shutdown::reset();
     }
 
@@ -3476,7 +3472,10 @@ mod tests {
         );
         // ensure_conf must ALSO refuse (not write a fresh identity over it)
         EmbeddedNode::ensure_conf(&conf, 19199);
-        assert!(conf.is_dir(), "ensure_conf must not clobber an unreadable conf");
+        assert!(
+            conf.is_dir(),
+            "ensure_conf must not clobber an unreadable conf"
+        );
     }
 
     #[test]
@@ -3500,8 +3499,14 @@ mod tests {
         assert!(text.contains("rpcallowip=127.0.0.1"));
         assert!(text.contains("rpcuser=tri7"));
         assert!(text.contains("rpcpassword="));
-        let pw_line = text.lines().find(|l| l.starts_with("rpcpassword=")).unwrap();
-        assert!(pw_line.len() > "rpcpassword=".len() + 8, "password must be non-trivial");
+        let pw_line = text
+            .lines()
+            .find(|l| l.starts_with("rpcpassword="))
+            .unwrap();
+        assert!(
+            pw_line.len() > "rpcpassword=".len() + 8,
+            "password must be non-trivial"
+        );
         // idempotent: a second call must NOT regenerate/rotate the password
         EmbeddedNode::ensure_conf(&conf, 19199);
         let text2 = std::fs::read_to_string(&conf).unwrap();
@@ -3587,9 +3592,7 @@ mod tests {
             // until the test releases it (30s hang-safety net only) so run 1
             // FINISHES deterministically for the exit+restart phase below.
             let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-            listener
-                .set_nonblocking(true)
-                .expect("set_nonblocking");
+            listener.set_nonblocking(true).expect("set_nonblocking");
             let safety_deadline = Instant::now() + std::time::Duration::from_secs(30);
             while !rel.load(Ordering::SeqCst) && Instant::now() < safety_deadline {
                 match listener.accept() {
@@ -3706,7 +3709,10 @@ mod tests {
             ok3,
             "a finished previous run must NOT poison the next spawn (r1 reset)"
         );
-        assert!(n.running(), "run 3's node thread must be alive after live RPC");
+        assert!(
+            n.running(),
+            "run 3's node thread must be alive after live RPC"
+        );
         assert!(
             stub_calls.load(Ordering::SeqCst) >= 1,
             "run 2's exit runner was invoked"
@@ -3784,8 +3790,10 @@ mod tests {
                 n.restarts
             );
         }
-        assert!(spawns.load(Ordering::SeqCst) > MAX_RESTARTS as usize,
-            "the supervisor must keep respawning after intentional stops");
+        assert!(
+            spawns.load(Ordering::SeqCst) > MAX_RESTARTS as usize,
+            "the supervisor must keep respawning after intentional stops"
+        );
         // leave the process-global flag clean for the rest of the suite (the
         // last respawn's run is still live and will request again on exit)
         crate::shutdown::reset();
@@ -3853,7 +3861,9 @@ mod tests {
             "run 1 must answer RPC through its own stub listener"
         );
         assert!(n.spawn_without_listen, "no destination → --no-listen");
-        assert!(!argv_log.lock().unwrap()[0].iter().any(|a| a == "--listen-bind"));
+        assert!(!argv_log.lock().unwrap()[0]
+            .iter()
+            .any(|a| a == "--listen-bind"));
 
         // 2. the tunnel finishes building: the destination appears mid-run.
         //    The stop is cooperative, so the reap+respawn lands on whichever
@@ -3933,9 +3943,7 @@ mod tests {
                     .expect("run 1 binds the RPC port");
                 let rel_orphan = Arc::clone(&release);
                 std::thread::spawn(move || {
-                    answer_loop(orphan, STALE_TIP, move || {
-                        rel_orphan.load(Ordering::SeqCst)
-                    })
+                    answer_loop(orphan, STALE_TIP, move || rel_orphan.load(Ordering::SeqCst))
                 });
                 return Ok(0);
             }
@@ -3984,7 +3992,8 @@ mod tests {
         );
         assert_eq!(n.restarts, 1, "one unexpected exit, counted once");
         assert!(
-            wait_until(Duration::from_secs(5), || answering_tip(port) == Some(FRESH_TIP)),
+            wait_until(Duration::from_secs(5), || answering_tip(port)
+                == Some(FRESH_TIP)),
             "the port now answers with the SUCCESSOR's tip, not the stale one"
         );
 
@@ -4038,7 +4047,11 @@ mod tests {
                 // run 1: a live run on its own listener
                 let l = std::net::TcpListener::bind(("127.0.0.1", port))
                     .expect("run 1 binds the RPC port");
-                answer_loop(l.try_clone().expect("clone"), STALE_TIP, crate::shutdown::requested);
+                answer_loop(
+                    l.try_clone().expect("clone"),
+                    STALE_TIP,
+                    crate::shutdown::requested,
+                );
                 // ...which ends by handing that SAME listener to a detached
                 // thread: the pre-fix node's accept thread outliving its run
                 l
@@ -4100,7 +4113,8 @@ mod tests {
         assert_eq!(n.restarts, 0, "the inbound respawn is intentional");
         assert!(n.inbound_respawn_done && !n.spawn_without_listen);
         assert!(
-            wait_until(Duration::from_secs(5), || answering_tip(port) == Some(FRESH_TIP)),
+            wait_until(Duration::from_secs(5), || answering_tip(port)
+                == Some(FRESH_TIP)),
             "run 2 answers with its OWN tip"
         );
 
@@ -4345,9 +4359,8 @@ mod tests {
     ) {
         let reg: Arc<std::sync::Mutex<Option<u32>>> = Arc::new(std::sync::Mutex::new(None));
         let reg2 = Arc::clone(&reg);
-        let resolver = Arc::new(move |_port: u16| {
-            reg2.lock().unwrap().map(|pid| (pid, bundled_path.clone()))
-        });
+        let resolver =
+            Arc::new(move |_port: u16| reg2.lock().unwrap().map(|pid| (pid, bundled_path.clone())));
         (reg, resolver)
     }
 
@@ -4375,8 +4388,7 @@ mod tests {
     /// a detached accept loop for `secs` (an orphan stand-in; the synchronous
     /// bind removes the thread-start race from the probe)
     fn orphan_socks_on(port: u16, secs: u64) {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind orphan port");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind orphan port");
         let _ = listener.set_nonblocking(true);
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(secs);
@@ -4426,7 +4438,12 @@ mod tests {
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
         let sc = Arc::clone(&spawns);
-        let (pid_reg, tor_listener_resolver) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, tor_listener_resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup.listener_resolver = Some(tor_listener_resolver);
         sup.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             sc.fetch_add(1, Ordering::SeqCst);
@@ -4442,9 +4459,20 @@ mod tests {
         // Until then the child is left alone and nothing is spawned.
         for seen in 1..sup.fails_before_restart {
             let st = sup.ensure(&dir, true);
-            assert_eq!(kills.load(Ordering::SeqCst), 0, "check {seen}: nothing killed yet");
-            assert_eq!(spawns.load(Ordering::SeqCst), 0, "check {seen}: nothing spawned yet");
-            assert!(matches!(&st, TorStatus::Bundled(p) if *p == dead_port), "{st:?}");
+            assert_eq!(
+                kills.load(Ordering::SeqCst),
+                0,
+                "check {seen}: nothing killed yet"
+            );
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                0,
+                "check {seen}: nothing spawned yet"
+            );
+            assert!(
+                matches!(&st, TorStatus::Bundled(p) if *p == dead_port),
+                "{st:?}"
+            );
         }
         let st = sup.ensure(&dir, true);
         assert_eq!(
@@ -4492,7 +4520,11 @@ mod tests {
         // PROCESS-BOUND identity: the pinned port's listener resolves to a
         // process whose exe path IS the bundled tor.exe (the production
         // Get-NetTCPConnection/Get-Process resolution, stubbed)
-        let bundled_path = dir.join("tor").join("tor.exe").to_string_lossy().to_string();
+        let bundled_path = dir
+            .join("tor")
+            .join("tor.exe")
+            .to_string_lossy()
+            .to_string();
         let pinned_for_hook = pinned;
         sup.listener_resolver = Some(Arc::new(move |port: u16| {
             if port == pinned_for_hook {
@@ -4696,7 +4728,10 @@ mod tests {
         // unresolvable → not attributed (host fallback governs instead)
         assert!(!TorSupervisor::listener_pid_is(&None, Some(42)));
         // no child pid → never attributed
-        assert!(!TorSupervisor::listener_pid_is(&Some((42, "x".into())), None));
+        assert!(!TorSupervisor::listener_pid_is(
+            &Some((42, "x".into())),
+            None
+        ));
     }
 
     /// (a8) judge: the netstat fallback's row parser — exact port match,
@@ -4716,7 +4751,8 @@ mod tests {
         // first loopback LISTENING match wins; lookalikes/UDP/foreign rows rejected
         assert_eq!(TorSupervisor::netstat_listen_pid(&rows, 58033), Some(4242));
         // the exact-port lookalike alone yields nothing (":58033" ≠ ":5803")
-        let lookalike = vec!["  TCP    127.0.0.1:5803     0.0.0.0:0    LISTENING    1111".to_string()];
+        let lookalike =
+            vec!["  TCP    127.0.0.1:5803     0.0.0.0:0    LISTENING    1111".to_string()];
         assert_eq!(TorSupervisor::netstat_listen_pid(&lookalike, 58033), None);
         // IPv6-only listener → REJECTED: every SOCKS probe targets 127.0.0.1,
         // and accepting a [::1] listener owned by a different process would
@@ -4731,10 +4767,12 @@ mod tests {
         ];
         assert_eq!(TorSupervisor::netstat_listen_pid(&both, 58033), Some(4242));
         // non-loopback bind → rejected
-        let foreign = vec!["  TCP    192.168.1.5:58033  0.0.0.0:0    LISTENING    4245".to_string()];
+        let foreign =
+            vec!["  TCP    192.168.1.5:58033  0.0.0.0:0    LISTENING    4245".to_string()];
         assert_eq!(TorSupervisor::netstat_listen_pid(&foreign, 58033), None);
         // only an ESTABLISHED row → no listener → None
-        let established = vec!["  TCP    127.0.0.1:58033    1.2.3.4:5    ESTABLISHED 4244".to_string()];
+        let established =
+            vec!["  TCP    127.0.0.1:58033    1.2.3.4:5    ESTABLISHED 4244".to_string()];
         assert_eq!(TorSupervisor::netstat_listen_pid(&established, 58033), None);
         let malformed_then_valid = vec![
             "  TCP    127.0.0.1:58033    0.0.0.0:0    LISTENING    not-a-pid".to_string(),
@@ -4762,7 +4800,12 @@ mod tests {
         let pinned = sup.bundled_probe_port;
         let spawns = Arc::new(AtomicUsize::new(0));
         let sc = Arc::clone(&spawns);
-        let (pid_reg, tor_listener_resolver) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, tor_listener_resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup.listener_resolver = Some(tor_listener_resolver);
         sup.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             sc.fetch_add(1, Ordering::SeqCst);
@@ -4792,7 +4835,12 @@ mod tests {
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
         let sc = Arc::clone(&spawns);
-        let (pid_reg, tor_listener_resolver) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, tor_listener_resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup.listener_resolver = Some(tor_listener_resolver);
         sup.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             sc.fetch_add(1, Ordering::SeqCst);
@@ -4830,7 +4878,12 @@ mod tests {
         //    nothing is silently inherited)
         let mut sup2 = tor_supervisor(&dir, probe);
         let sc2 = Arc::clone(&spawns);
-        let (pid_reg2, tor_listener_resolver2) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg2, tor_listener_resolver2) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup2.listener_resolver = Some(tor_listener_resolver2);
         sup2.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             sc2.fetch_add(1, Ordering::SeqCst);
@@ -4994,8 +5047,7 @@ mod tests {
                         let _ = s.set_nonblocking(false);
                         let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
                         let mut greeting = [0u8; 3];
-                        if s.read_exact(&mut greeting).is_ok() && greeting == [0x05, 0x01, 0x00]
-                        {
+                        if s.read_exact(&mut greeting).is_ok() && greeting == [0x05, 0x01, 0x00] {
                             let _ = s.write_all(&reply);
                         }
                         drop(s);
@@ -5082,11 +5134,9 @@ mod tests {
         let dir = crate::testsupport::test_dir("torprobe2");
         fake_bundle_exe(&dir);
         let mut sup = tor_supervisor(&dir, port);
-        sup.spawn_override = Some(Arc::new(
-            |_req: TorSpawnRequest| -> Result<Child, String> {
-                panic!("already-answer rule violated: spawned over an answering system tor");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: TorSpawnRequest| -> Result<Child, String> {
+            panic!("already-answer rule violated: spawned over an answering system tor");
+        }));
         let st = sup.ensure(&dir, true);
         assert_eq!(
             st,
@@ -5105,11 +5155,9 @@ mod tests {
         let dir = crate::testsupport::test_dir("tornone");
         // NO fake bundle here — the dev box (Linux/macOS CI) hits this path
         let mut sup = tor_supervisor(&dir, probe);
-        sup.spawn_override = Some(Arc::new(
-            |_req: TorSpawnRequest| -> Result<Child, String> {
-                panic!("must not spawn without a bundled tor.exe");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: TorSpawnRequest| -> Result<Child, String> {
+            panic!("must not spawn without a bundled tor.exe");
+        }));
         let st = sup.ensure(&dir, true);
         assert_eq!(st, TorStatus::Unavailable);
         assert_eq!(st.label(), "Tor: unavailable");
@@ -5119,11 +5167,9 @@ mod tests {
         assert_eq!(st2, TorStatus::Unavailable);
         // attach mode probes only — same honest answer, no state change
         let mut sup3 = tor_supervisor(&dir, probe);
-        sup3.spawn_override = Some(Arc::new(
-            |_req: TorSpawnRequest| -> Result<Child, String> {
-                panic!("attach mode must never spawn tor");
-            },
-        ));
+        sup3.spawn_override = Some(Arc::new(|_req: TorSpawnRequest| -> Result<Child, String> {
+            panic!("attach mode must never spawn tor");
+        }));
         assert_eq!(sup3.ensure(&dir, false), TorStatus::Unavailable);
     }
 
@@ -5149,7 +5195,12 @@ mod tests {
         let kills = n.tor.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
         let sc = Arc::clone(&spawns);
-        let (pid_reg, tor_listener_resolver) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, tor_listener_resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         n.tor.listener_resolver = Some(tor_listener_resolver);
         n.tor.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             sc.fetch_add(1, Ordering::SeqCst);
@@ -5309,8 +5360,8 @@ mod tests {
     #[test]
     fn i2pd_tunnels_conf_never_carries_backslashes() {
         let real = crate::testsupport::test_dir("i2ptunreal");
-        let written = write_i2pd_tunnels_conf(&real, I2P_TUNNEL_TARGET_PORT)
-            .expect("tunnels.conf writes");
+        let written =
+            write_i2pd_tunnels_conf(&real, I2P_TUNNEL_TARGET_PORT).expect("tunnels.conf writes");
         let text = std::fs::read_to_string(&written).unwrap();
         assert!(
             !text.contains('\\'),
@@ -5335,7 +5386,10 @@ mod tests {
         // the file lives IN the datadir (auto-read by i2pd — no CLI flag)
         assert_eq!(
             written,
-            real.join("state").join("i2p").join("data").join("tunnels.conf")
+            real.join("state")
+                .join("i2p")
+                .join("data")
+                .join("tunnels.conf")
         );
     }
 
@@ -5348,7 +5402,10 @@ mod tests {
         let conf = dir.join("i2pd.conf");
         write_i2pd_conf(&conf, SYSTEM_I2P_PORT, I2P_SAM_PORT, I2P_WEBCONSOLE_PORT).unwrap();
         let text = std::fs::read_to_string(&conf).unwrap();
-        assert!(text.contains("[socksproxy]"), "the 2.55+/3.x section name: {text}");
+        assert!(
+            text.contains("[socksproxy]"),
+            "the 2.55+/3.x section name: {text}"
+        );
         assert!(text.contains("[sam]"), "{text}");
         assert!(text.contains("[http]"), "{text}");
         assert!(
@@ -5356,7 +5413,10 @@ mod tests {
             "SOCKS on the pinned 4447: {text}"
         );
         assert!(text.contains(&format!("port = {I2P_SAM_PORT}")), "{text}");
-        assert!(text.contains(&format!("port = {I2P_WEBCONSOLE_PORT}")), "{text}");
+        assert!(
+            text.contains(&format!("port = {I2P_WEBCONSOLE_PORT}")),
+            "{text}"
+        );
         assert_eq!(
             text.matches("address = 127.0.0.1").count(),
             3,
@@ -5370,7 +5430,10 @@ mod tests {
                 .any(|l| l.trim() == "enabled = false");
             assert!(section_off, "{disabled} must be disabled: {text}");
         }
-        assert!(text.contains("verify = true"), "reseed verification on: {text}");
+        assert!(
+            text.contains("verify = true"),
+            "reseed verification on: {text}"
+        );
         assert!(
             !text.contains('\\'),
             "no backslash anywhere in i2pd.conf: {text}"
@@ -5406,7 +5469,10 @@ mod tests {
         let dir = crate::testsupport::test_dir("i2pdest");
         std::fs::create_dir_all(dir.join("state").join("i2p").join("data")).unwrap();
         std::fs::write(
-            dir.join("state").join("i2p").join("data").join(I2P_DEST_KEYS_FILE),
+            dir.join("state")
+                .join("i2p")
+                .join("data")
+                .join(I2P_DEST_KEYS_FILE),
             fixture_keys_dat(),
         )
         .unwrap();
@@ -5451,11 +5517,9 @@ mod tests {
         // Some(missing) pins "no binary anywhere" — this dev host HAS a
         // system i2pd, so the production lookup would find it
         sup.exe_override = Some(dir.join("missing-i2pd"));
-        sup.spawn_override = Some(Arc::new(
-            |_req: I2pSpawnRequest| -> Result<Child, String> {
-                panic!("must not spawn: no binary found is a latched unavailable");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
+            panic!("must not spawn: no binary found is a latched unavailable");
+        }));
         let st = sup.ensure(&dir, true);
         assert_eq!(st, I2pStatus::Unavailable);
         assert_eq!(st.label(), "I2P: unavailable");
@@ -5466,11 +5530,9 @@ mod tests {
         assert_eq!(st2, I2pStatus::Unavailable);
         // attach mode probes only — same honest answer, no state change
         let mut sup3 = i2p_supervisor(&dir, probe);
-        sup3.spawn_override = Some(Arc::new(
-            |_req: I2pSpawnRequest| -> Result<Child, String> {
-                panic!("attach mode must never spawn i2pd");
-            },
-        ));
+        sup3.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
+            panic!("attach mode must never spawn i2pd");
+        }));
         assert_eq!(sup3.ensure(&dir, false), I2pStatus::Unavailable);
 
         // a REAL SOCKS5 endpoint on the probe port is adopted as SYSTEM,
@@ -5499,11 +5561,9 @@ mod tests {
             }
         });
         let mut sup5 = i2p_supervisor(&dir, port);
-        sup5.spawn_override = Some(Arc::new(
-            |_req: I2pSpawnRequest| -> Result<Child, String> {
-                panic!("already-answer rule violated: spawned over an answering system i2pd");
-            },
-        ));
+        sup5.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
+            panic!("already-answer rule violated: spawned over an answering system i2pd");
+        }));
         let st6 = sup5.ensure(&dir, true);
         assert_eq!(
             st6,
@@ -5580,7 +5640,10 @@ mod tests {
         let sc = Arc::clone(&spawns);
         sup.spawn_override = Some(Arc::new(move |req: I2pSpawnRequest| {
             sc.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(req.socks_port, probe, "the SOCKS port must be PINNED to the probe");
+            assert_eq!(
+                req.socks_port, probe,
+                "the SOCKS port must be PINNED to the probe"
+            );
             assert_eq!(req.p2p_port, I2P_TUNNEL_TARGET_PORT);
             assert_eq!(req.sam_port, I2P_SAM_PORT);
             assert_eq!(
@@ -5598,7 +5661,9 @@ mod tests {
         );
         assert_eq!(st.socks_port(), sup.socks_port());
         assert_eq!(spawns.load(Ordering::SeqCst), 1, "exactly one spawn");
-        let dest = sup.destination().expect("tunnel keys fixture → destination");
+        let dest = sup
+            .destination()
+            .expect("tunnel keys fixture → destination");
         assert_eq!(
             dest,
             "vbomgzub5x4mm3zgzcr5v5h2n3lg5cw7zji2ps7324s2ciyojgha.b32.i2p"
@@ -5614,9 +5679,19 @@ mod tests {
         // confs were generated (i2pd.conf on non-Windows only — the Windows
         // spawn relies on i2pd's loopback-by-default listeners, no conf file)
         if !cfg!(windows) {
-            assert!(dir.join("state").join("i2p").join("data").join("i2pd.conf").exists());
+            assert!(dir
+                .join("state")
+                .join("i2p")
+                .join("data")
+                .join("i2pd.conf")
+                .exists());
         }
-        assert!(dir.join("state").join("i2p").join("data").join("tunnels.conf").exists());
+        assert!(dir
+            .join("state")
+            .join("i2p")
+            .join("data")
+            .join("tunnels.conf")
+            .exists());
         // 2. reuse while the child is alive — no second spawn
         let st2 = sup.ensure(&dir, true);
         assert_eq!(st2, st, "alive child is reused with the same SOCKS port");
@@ -5710,7 +5785,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("state").join("i2p").join("data")).unwrap();
         // stale wallet identity from a previous session (child long gone)
         std::fs::write(
-            dir.join("state").join("i2p").join("data").join(I2P_DEST_KEYS_FILE),
+            dir.join("state")
+                .join("i2p")
+                .join("data")
+                .join(I2P_DEST_KEYS_FILE),
             fixture_keys_dat(),
         )
         .unwrap();
@@ -5744,13 +5822,15 @@ mod tests {
             }
         });
         let mut sup = i2p_supervisor(&dir, port);
-        sup.spawn_override = Some(Arc::new(
-            |_req: I2pSpawnRequest| -> Result<Child, String> {
-                panic!("already-answer rule violated: spawned over a foreign system i2pd");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
+            panic!("already-answer rule violated: spawned over a foreign system i2pd");
+        }));
         let st = sup.ensure(&dir, true);
-        assert_eq!(st, I2pStatus::System(port), "foreign daemon adopted: {st:?}");
+        assert_eq!(
+            st,
+            I2pStatus::System(port),
+            "foreign daemon adopted: {st:?}"
+        );
         assert_eq!(
             sup.destination(),
             None,
@@ -5776,7 +5856,10 @@ mod tests {
         // OUR generated tunnel config (ownership witness #2) + our identity
         write_i2pd_tunnels_conf(&dir, I2P_TUNNEL_TARGET_PORT).unwrap();
         std::fs::write(
-            dir.join("state").join("i2p").join("data").join(I2P_DEST_KEYS_FILE),
+            dir.join("state")
+                .join("i2p")
+                .join("data")
+                .join(I2P_DEST_KEYS_FILE),
             fixture_keys_dat(),
         )
         .unwrap();
@@ -5812,11 +5895,9 @@ mod tests {
         sup.listener_resolver = Some(Arc::new(move |_p: u16| {
             Some((4242, own_exe.to_string_lossy().to_string()))
         }));
-        sup.spawn_override = Some(Arc::new(
-            |_req: I2pSpawnRequest| -> Result<Child, String> {
-                panic!("a wallet-owned orphan must be ADOPTED, never spawned over");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
+            panic!("a wallet-owned orphan must be ADOPTED, never spawned over");
+        }));
         let st = sup.ensure(&dir, true);
         assert_eq!(
             st,
@@ -5849,7 +5930,10 @@ mod tests {
         let conf = std::path::PathBuf::from("C:\\Wallet\\node\\state\\i2p\\data\\i2pd.conf");
         let data = std::path::PathBuf::from("C:\\Wallet\\node\\state\\i2p\\data");
         let win = i2pd_spawn_argv(&conf, &data, true);
-        let win_s: Vec<String> = win.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let win_s: Vec<String> = win
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         // THE r1 launch blocker: the exe path must never ride the args
         assert!(
             !win_s.iter().any(|a| a.contains("i2pd.exe")),
@@ -5865,8 +5949,7 @@ mod tests {
             "windows: --datadir + the webconsole disable flag: {win_s:?}"
         );
         assert_eq!(
-            win_s[0],
-            "--datadir=C:/Wallet/node/state/i2p/data",
+            win_s[0], "--datadir=C:/Wallet/node/state/i2p/data",
             "forward-slashed datadir: {win_s:?}"
         );
         assert!(
@@ -5886,7 +5969,10 @@ mod tests {
         let lx_conf = std::path::PathBuf::from("/w/node/state/i2p/data/i2pd.conf");
         let lx_data = std::path::PathBuf::from("/w/node/state/i2p/data");
         let lx = i2pd_spawn_argv(&lx_conf, &lx_data, false);
-        let lx_s: Vec<String> = lx.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let lx_s: Vec<String> = lx
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(lx_s.len(), 2);
         assert_eq!(lx_s[0], "--datadir=/w/node/state/i2p/data");
         assert_eq!(lx_s[1], "--conf=/w/node/state/i2p/data/i2pd.conf");
@@ -5949,7 +6035,12 @@ mod tests {
         let mut n = EmbeddedNode::new(free_dead_port(), dir.join("node.log"), false);
         n.tor.system_probe_port = tor_probe;
         let spawns = Arc::new(AtomicUsize::new(0));
-        let (pid_reg, tor_listener_resolver) = child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, tor_listener_resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         n.tor.listener_resolver = Some(tor_listener_resolver);
         n.tor.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
             stub_tor_spawn(req, Some(&pid_reg))
@@ -5974,11 +6065,18 @@ mod tests {
             .ensure_running(&wallet, &dir, &[])
             .expect("overlay failures must never error the node supervisor");
         assert!(!ok, "instant-exit node cannot pass the RPC wait");
-        assert_eq!(spawns.load(Ordering::SeqCst), 1, "i2pd spawned exactly once");
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "i2pd spawned exactly once"
+        );
         let status = n.i2p_status();
         assert!(matches!(status, I2pStatus::Bundled(_)), "{status:?}");
         let i2p_port = status.socks_port().expect("i2p live → a SOCKS port");
-        assert_eq!(status.label(), format!("I2P: bundled (running) · {i2p_port}"));
+        assert_eq!(
+            status.label(),
+            format!("I2P: bundled (running) · {i2p_port}")
+        );
         let dest = n.i2p_destination().expect("tunnel fixture → destination");
         let argv = &argvs.lock().unwrap()[0];
         let idx = argv
@@ -6073,19 +6171,35 @@ mod tests {
             "the stub node never came up"
         );
         let _ = n.ensure_running(&wallet, &dir, &[]).unwrap();
-        assert!(!n.run_hung(), "a run that has not answered yet is starting, not hung");
+        assert!(
+            !n.run_hung(),
+            "a run that has not answered yet is starting, not hung"
+        );
 
         // 2. it answered 10 s ago and nothing since. step1 is STILL `Ok` (the
         //    stub answers; in production the engine replays the old answer) and
         //    the run is alive — the trap. It must be flagged.
         say(Run::Silent(Instant::now() - Duration::from_secs(10)));
-        assert_eq!(answering_tip(port), Some(7), "step1 is Ok while the node is silent");
+        assert_eq!(
+            answering_tip(port),
+            Some(7),
+            "step1 is Ok while the node is silent"
+        );
         let _ = n.ensure_running(&wallet, &dir, &[]).unwrap();
-        assert!(n.run_hung(), "alive + silent past the window = hung, whatever step1 says");
-        assert_eq!(n.restarts, 0, "a hung run is not restarted — nothing can restart it in place");
+        assert!(
+            n.run_hung(),
+            "alive + silent past the window = hung, whatever step1 says"
+        );
+        assert_eq!(
+            n.restarts, 0,
+            "a hung run is not restarted — nothing can restart it in place"
+        );
         // and the flag is what the UI's snapshot carries
         let _ = n.ensure_running(&wallet, &dir, &[]).unwrap();
-        assert!(n.run_hung(), "hung is stable across ticks while the silence lasts");
+        assert!(
+            n.run_hung(),
+            "hung is stable across ticks while the silence lasts"
+        );
 
         // 3. a call is completing right now: the flag lifts
         say(Run::Answering);
@@ -6098,7 +6212,10 @@ mod tests {
         n.hang_confirm = Duration::from_secs(60);
         say(Run::Silent(Instant::now() - Duration::from_secs(1)));
         let _ = n.ensure_running(&wallet, &dir, &[]).unwrap();
-        assert!(!n.run_hung(), "inside the confirm window a silent run is not hung");
+        assert!(
+            !n.run_hung(),
+            "inside the confirm window a silent run is not hung"
+        );
 
         release.store(true, Ordering::SeqCst);
         stop_and_reset(&mut n);
@@ -6164,8 +6281,7 @@ mod tests {
     /// `answers` is set and drops the connection unanswered while it is not,
     /// until `stop` is set. Returns (port, answers, stop).
     fn socks_switch() -> (u16, Arc<AtomicBool>, Arc<AtomicBool>) {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind switch port");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind switch port");
         let port = listener.local_addr().expect("local_addr").port();
         let _ = listener.set_nonblocking(true);
         let answers = Arc::new(AtomicBool::new(false));
@@ -6220,8 +6336,12 @@ mod tests {
         n.restart_backoff_base = Duration::ZERO;
         n.tor.system_probe_port = sys;
         n.tor.bundled_probe_port = free_dead_port();
-        let (pid_reg, resolver) =
-            child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         n.tor.listener_resolver = Some(resolver);
         let reg = Arc::clone(&pid_reg);
         n.tor.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
@@ -6236,11 +6356,9 @@ mod tests {
             av.lock().unwrap().push(argv.to_vec());
             let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
             let safety_deadline = Instant::now() + Duration::from_secs(30);
-            answer_loop(
-                listener,
-                7,
-                || crate::shutdown::requested() || Instant::now() > safety_deadline,
-            );
+            answer_loop(listener, 7, || {
+                crate::shutdown::requested() || Instant::now() > safety_deadline
+            });
             Ok(0)
         }));
         (n, dir, wallet, argvs, sys, answers, stop)
@@ -6271,11 +6389,19 @@ mod tests {
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
         let stall_left = Arc::new(AtomicUsize::new(0));
-        let (pid_reg, resolver) =
-            child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup.listener_resolver = Some(resolver);
         {
-            let (sc, reg, sl) = (Arc::clone(&spawns), Arc::clone(&pid_reg), Arc::clone(&stall_left));
+            let (sc, reg, sl) = (
+                Arc::clone(&spawns),
+                Arc::clone(&pid_reg),
+                Arc::clone(&stall_left),
+            );
             sup.spawn_override = Some(Arc::new(move |req: TorSpawnRequest| {
                 sc.fetch_add(1, Ordering::SeqCst);
                 stalling_tor_spawn(req, &reg, Arc::clone(&sl), need as usize + 1)
@@ -6298,7 +6424,10 @@ mod tests {
             "one stalled probe must not restart a healthy tor"
         );
         assert_eq!(sup.tor_pid(), pid, "the same child — nothing was killed");
-        assert!(matches!(&st, TorStatus::Bundled(p) if *p == pinned), "{st:?}");
+        assert!(
+            matches!(&st, TorStatus::Bundled(p) if *p == pinned),
+            "{st:?}"
+        );
 
         // 2. it answers again: the streak is forgotten…
         sup.ensure(&dir, true);
@@ -6306,14 +6435,22 @@ mod tests {
         stall_left.store(need as usize - 1, Ordering::SeqCst);
         for seen in 1..need {
             sup.ensure(&dir, true);
-            assert_eq!(kills.load(Ordering::SeqCst), 0, "check {seen} of a fresh streak");
+            assert_eq!(
+                kills.load(Ordering::SeqCst),
+                0,
+                "check {seen} of a fresh streak"
+            );
             assert_eq!(sup.tor_pid(), pid);
         }
 
         // 3. `need` CONSECUTIVE stalled checks restart it — on the pinned port
         stall_left.store(1, Ordering::SeqCst);
         let st = sup.ensure(&dir, true);
-        assert_eq!(kills.load(Ordering::SeqCst), 1, "confirmed silence does restart");
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            1,
+            "confirmed silence does restart"
+        );
         assert_eq!(spawns.load(Ordering::SeqCst), 2, "and respawns");
         assert!(
             matches!(&st, TorStatus::Bundled(p) if *p == pinned),
@@ -6350,8 +6487,12 @@ mod tests {
         let pinned = sup.bundled_probe_port;
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
-        let (pid_reg, resolver) =
-            child_identity_pair(dir.join("tor").join("tor.exe").to_string_lossy().to_string());
+        let (pid_reg, resolver) = child_identity_pair(
+            dir.join("tor")
+                .join("tor.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
         sup.listener_resolver = Some(resolver);
         {
             let (sc, reg) = (Arc::clone(&spawns), Arc::clone(&pid_reg));
@@ -6369,12 +6510,28 @@ mod tests {
 
         for seen in 1..sup.fails_before_restart {
             let st = sup.ensure(&dir, true);
-            assert_eq!(kills.load(Ordering::SeqCst), 0, "check {seen}: still re-checking");
-            assert_ne!(st, TorStatus::System(sys), "not while the child may still answer");
+            assert_eq!(
+                kills.load(Ordering::SeqCst),
+                0,
+                "check {seen}: still re-checking"
+            );
+            assert_ne!(
+                st,
+                TorStatus::System(sys),
+                "not while the child may still answer"
+            );
         }
         let st = sup.ensure(&dir, true);
-        assert_eq!(kills.load(Ordering::SeqCst), 1, "confirmed dead listener → restarted");
-        assert_eq!(spawns.load(Ordering::SeqCst), 1, "the bundled tor is brought back");
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            1,
+            "confirmed dead listener → restarted"
+        );
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "the bundled tor is brought back"
+        );
         assert!(
             matches!(&st, TorStatus::Bundled(p) if *p == pinned),
             "same port, so the run keeps dialling it: {st:?}"
@@ -6392,7 +6549,8 @@ mod tests {
     /// that still answers is named — not a silent "unavailable" that leaves
     /// the run dialling a closed port.
     #[test]
-    fn tor_lost_child_of_a_live_run_falls_back_to_the_system_tor_when_the_same_port_respawn_fails() {
+    fn tor_lost_child_of_a_live_run_falls_back_to_the_system_tor_when_the_same_port_respawn_fails()
+    {
         let (sys, answers, _stop) = socks_switch();
         answers.store(true, Ordering::SeqCst);
         let dir = crate::testsupport::test_dir("tordrift2");
@@ -6400,11 +6558,9 @@ mod tests {
         let mut sup = tor_supervisor(&dir, sys);
         let pinned = sup.bundled_probe_port;
         let kills = sup.kills_handle();
-        sup.spawn_override = Some(Arc::new(
-            |_req: TorSpawnRequest| -> Result<Child, String> {
-                Err("bind: the port is still held".into())
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: TorSpawnRequest| -> Result<Child, String> {
+            Err("bind: the port is still held".into())
+        }));
         sup.commit_run_port(Some(pinned));
         sup.child = Some(long_lived_child());
         sup.socks_port = Some(pinned);
@@ -6423,7 +6579,11 @@ mod tests {
         assert!(log.contains("falling back to the system tor"), "{log}");
         // and it stays that way on later checks
         assert_eq!(sup.ensure(&dir, true), TorStatus::System(sys));
-        assert_eq!(kills.load(Ordering::SeqCst), 1, "no second kill, no respawn storm");
+        assert_eq!(
+            kills.load(Ordering::SeqCst),
+            1,
+            "no second kill, no respawn storm"
+        );
     }
 
     /// (2026-11-28) the twin of the latch: with no bundled tor.exe
@@ -6436,11 +6596,9 @@ mod tests {
         let dir = crate::testsupport::test_dir("torrelatch");
         // NO bundle here — the dev-box (Linux/macOS CI) path
         let mut sup = tor_supervisor(&dir, sys);
-        sup.spawn_override = Some(Arc::new(
-            |_req: TorSpawnRequest| -> Result<Child, String> {
-                panic!("no payload → never spawn");
-            },
-        ));
+        sup.spawn_override = Some(Arc::new(|_req: TorSpawnRequest| -> Result<Child, String> {
+            panic!("no payload → never spawn");
+        }));
         assert_eq!(
             sup.ensure(&dir, true),
             TorStatus::Unavailable,
@@ -6481,7 +6639,10 @@ mod tests {
         assert!(exited, "the stand-in child never exited");
         assert_eq!(sup.ensure(&dir, true), TorStatus::System(sys));
         let log = std::fs::read_to_string(dir.join("node.log")).unwrap();
-        assert!(log.contains("using the system tor"), "the switch is in the log:\n{log}");
+        assert!(
+            log.contains("using the system tor"),
+            "the switch is in the log:\n{log}"
+        );
     }
 
     /// (2026-11-28, sami-pc port drift) THE SAFETY NET. Whatever the tor lane
@@ -6518,7 +6679,8 @@ mod tests {
         n.ensure_running(&wallet, &dir, &[])
             .expect("tor never errors the node supervisor");
         assert!(
-            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port) == Some(7)),
+            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port)
+                == Some(7)),
             "the stub node never came up"
         );
         assert_eq!(n.tor_status(), TorStatus::System(sys));
@@ -6536,8 +6698,15 @@ mod tests {
         // 2. the system tor goes away; the bundled tor takes over on ITS port
         answers.store(false, Ordering::SeqCst);
         n.ensure_running(&wallet, &dir, &[]).unwrap();
-        assert_eq!(n.tor_status(), TorStatus::Bundled(pinned), "the bundled tor took over");
-        assert!(!crate::shutdown::requested(), "one check of drift is no reason to restart the node");
+        assert_eq!(
+            n.tor_status(),
+            TorStatus::Bundled(pinned),
+            "the bundled tor took over"
+        );
+        assert!(
+            !crate::shutdown::requested(),
+            "one check of drift is no reason to restart the node"
+        );
         assert!(!n.respawn_for_tor);
         assert_eq!(n.tor_drift_streak, 1);
 
@@ -6552,7 +6721,10 @@ mod tests {
             let _ = n.ensure_running(&wallet, &dir, &[]);
             false
         });
-        assert!(moved, "the run was never respawned onto the port that answers");
+        assert!(
+            moved,
+            "the run was never respawned onto the port that answers"
+        );
         assert_eq!(n.restarts, 0, "a tor port change is not a crash");
         assert!(
             !n.respawn_for_tor && !crate::shutdown::requested(),
@@ -6570,7 +6742,8 @@ mod tests {
             );
         }
         assert!(
-            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port) == Some(7)),
+            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port)
+                == Some(7)),
             "the respawned stub never came up"
         );
         let conf = std::fs::read_to_string(dir.join("triangles.conf")).unwrap();
@@ -6618,11 +6791,16 @@ mod tests {
         // 1. nothing answers → a torless spawn
         n.ensure_running(&wallet, &dir, &[]).unwrap();
         assert!(
-            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port) == Some(7)),
+            wait_until(Duration::from_secs(5), || answering_tip(n.rpc_port)
+                == Some(7)),
             "the stub node never came up"
         );
         assert_eq!(n.run_tor_port, None);
-        assert_eq!(socks_arg(&argvs.lock().unwrap()[0]), None, "no tor → no --socks");
+        assert_eq!(
+            socks_arg(&argvs.lock().unwrap()[0]),
+            None,
+            "no tor → no --socks"
+        );
 
         // 2. a system tor appears: seen once, nothing happens yet
         answers.store(true, Ordering::SeqCst);
@@ -6759,18 +6937,21 @@ impl NodeWorker {
                 crate::node_embedded::embedded_log(
                     "supervisor: node worker stopped (state persisted)",
                 );
-            })
-            {
-                Ok(h) => Some(h),
-                Err(e) => {
-                    // the node would silently never start; say so instead
-                    if let Ok(mut s) = status.lock() {
-                        s.last_error = Some(format!("could not start the node's worker thread: {e}"));
-                    }
-                    None
+            }) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                // the node would silently never start; say so instead
+                if let Ok(mut s) = status.lock() {
+                    s.last_error = Some(format!("could not start the node's worker thread: {e}"));
                 }
-            };
-        NodeWorker { status, stop, handle }
+                None
+            }
+        };
+        NodeWorker {
+            status,
+            stop,
+            handle,
+        }
     }
 
     pub fn status(&self) -> NodeStatusView {

@@ -162,7 +162,11 @@ static RPC_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 
 pub fn set_rpc_token(token: &str) {
     if let Ok(mut g) = RPC_TOKEN.lock() {
-        *g = if token.is_empty() { None } else { Some(token.to_string()) };
+        *g = if token.is_empty() {
+            None
+        } else {
+            Some(token.to_string())
+        };
     }
 }
 
@@ -310,7 +314,10 @@ pub(crate) fn last_answer_age() -> Option<Duration> {
     if !crate::node_embedded::local_rpc_ready() {
         return None;
     }
-    LAST_ANSWER_AT.lock().ok().and_then(|g| g.map(|t| t.elapsed()))
+    LAST_ANSWER_AT
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|t| t.elapsed()))
 }
 
 /// (2026-11-28) start the liveness clock over. Called when `rpc_call` finds
@@ -366,14 +373,7 @@ fn snapshot(key: &str) -> Option<Seen> {
 }
 
 fn stored(key: &str) -> Option<RpcAnswer> {
-    ANSWERS
-        .lock()
-        .ok()?
-        .as_ref()?
-        .map
-        .get(key)?
-        .answer
-        .clone()
+    ANSWERS.lock().ok()?.as_ref()?.map.get(key)?.answer.clone()
 }
 
 fn evict(c: &mut AnswerCache) {
@@ -433,7 +433,10 @@ impl Drop for Flight {
             })
             .unwrap_or(false);
         if mine {
-            finish(&self.key, Err("The wallet's node stopped answering — please try again.".into()));
+            finish(
+                &self.key,
+                Err("The wallet's node stopped answering — please try again.".into()),
+            );
         }
     }
 }
@@ -473,7 +476,10 @@ fn start_flight(key: &str, run: Run) -> Result<bool, ()> {
     let spawned = std::thread::Builder::new()
         .name("tri7-rpc".into())
         .spawn(move || {
-            let _flight = Flight { key: k.clone(), id: began };
+            let _flight = Flight {
+                key: k.clone(),
+                id: began,
+            };
             let answer = run();
             finish(&k, answer);
         });
@@ -515,13 +521,18 @@ fn wait_for(key: &str, seen: Seen, budget: Duration) -> Option<RpcAnswer> {
             .map(|e| e.gen > seen.gen && e.answer.is_some())
             .unwrap_or(false);
         if fresh {
-            return guard.as_ref().and_then(|c| c.map.get(key)).and_then(|e| e.answer.clone());
+            return guard
+                .as_ref()
+                .and_then(|c| c.map.get(key))
+                .and_then(|e| e.answer.clone());
         }
         let now = Instant::now();
         if now >= deadline {
             return None;
         }
-        let (g, _) = CHANGED.wait_timeout(guard, deadline - now).unwrap_or_else(|p| p.into_inner());
+        let (g, _) = CHANGED
+            .wait_timeout(guard, deadline - now)
+            .unwrap_or_else(|p| p.into_inner());
         guard = g;
     }
 }
@@ -546,8 +557,9 @@ fn cached_call(key: String, action: bool, run: Run) -> RpcAnswer {
                 forget_settled_answers();
                 return answer;
             }
-            return stored(&key)
-                .unwrap_or_else(|| Err("The wallet is still starting up — this appears in a moment.".into()));
+            return stored(&key).unwrap_or_else(|| {
+                Err("The wallet is still starting up — this appears in a moment.".into())
+            });
         }
     }
     let budget = if action {
@@ -570,7 +582,9 @@ fn cached_call(key: String, action: bool, run: Run) -> RpcAnswer {
     }
     // The node is busy with something bigger: show the previous answer now;
     // the worker keeps going and the next frame shows the new one.
-    stored(&key).unwrap_or_else(|| Err("The wallet is still starting up — this appears in a moment.".into()))
+    stored(&key).unwrap_or_else(|| {
+        Err("The wallet is still starting up — this appears in a moment.".into())
+    })
 }
 
 /// A READ asked again within READ_COALESCE gets the same answer, provided the
@@ -579,7 +593,10 @@ fn cached_call(key: String, action: bool, run: Run) -> RpcAnswer {
 fn coalescible(key: &str) -> Option<RpcAnswer> {
     let g = ANSWERS.lock().ok()?;
     let e = g.as_ref()?.map.get(key)?;
-    if e.inflight.is_some() || e.answer.is_none() || e.answer.as_ref().map(|a| a.is_err()).unwrap_or(true) {
+    if e.inflight.is_some()
+        || e.answer.is_none()
+        || e.answer.as_ref().map(|a| a.is_err()).unwrap_or(true)
+    {
         return None;
     }
     let age = e.at?.elapsed();
@@ -776,7 +793,10 @@ mod tests {
         }));
         let e = rpc_call("127.0.0.1:1", "getconnectioncount", &[]).unwrap_err();
         crate::node_embedded::clear_local_rpc();
-        assert_eq!(e, "nope", "rpc error envelopes are humanized as on the wire");
+        assert_eq!(
+            e, "nope",
+            "rpc error envelopes are humanized as on the wire"
+        );
     }
 
     /// (2026-11-21, sami-pc) regression pin: the per-boot capability token
@@ -862,7 +882,8 @@ mod tests {
 
         // rpc envelope with a daemon message → message ALONE (no JSON blob)
         let e = humanize_error(
-            "rpc error: {\"code\":-14,\"message\":\"The wallet passphrase entered was incorrect\"}".into(),
+            "rpc error: {\"code\":-14,\"message\":\"The wallet passphrase entered was incorrect\"}"
+                .into(),
         );
         assert_eq!(e, "The wallet passphrase entered was incorrect");
 
@@ -915,17 +936,27 @@ mod tests {
         let t0 = Instant::now();
         let first = cached_call(key.clone(), false, slow(7, 400));
         assert_eq!(val(&first), 7);
-        assert!(t0.elapsed() >= Duration::from_millis(400), "the first answer must be the real one");
+        assert!(
+            t0.elapsed() >= Duration::from_millis(400),
+            "the first answer must be the real one"
+        );
 
         // inside the coalesce window: the same answer, no new worker
         let t1 = Instant::now();
         assert_eq!(val(&cached_call(key.clone(), false, slow(99, 5000))), 7);
-        assert!(t1.elapsed() < Duration::from_millis(50), "coalesced ask must be instant");
+        assert!(
+            t1.elapsed() < Duration::from_millis(50),
+            "coalesced ask must be instant"
+        );
 
         // past the window with a slow node: the PREVIOUS answer, quickly
         std::thread::sleep(READ_COALESCE + Duration::from_millis(20));
         let t2 = Instant::now();
-        assert_eq!(val(&cached_call(key.clone(), false, slow(8, 1500))), 7, "must not block for the new answer");
+        assert_eq!(
+            val(&cached_call(key.clone(), false, slow(8, 1500))),
+            7,
+            "must not block for the new answer"
+        );
         assert!(
             t2.elapsed() < Duration::from_millis(1200),
             "a READ with something to show waited {:?} — longer than the worker itself",
@@ -957,7 +988,11 @@ mod tests {
                     Ok(json!(r.fetch_add(1, AtomicOrdering::SeqCst) + 1))
                 }),
             );
-            assert_eq!(val(&answer), expected as i64, "an ACTION must not repeat an earlier answer");
+            assert_eq!(
+                val(&answer),
+                expected as i64,
+                "an ACTION must not repeat an earlier answer"
+            );
         }
         assert_eq!(runs.load(AtomicOrdering::SeqCst), 2);
     }
@@ -991,7 +1026,11 @@ mod tests {
             "more node workers than the cap"
         );
         std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(ACTIVE_WORKERS.load(AtomicOrdering::SeqCst), 0, "workers must all come home");
+        assert_eq!(
+            ACTIVE_WORKERS.load(AtomicOrdering::SeqCst),
+            0,
+            "workers must all come home"
+        );
     }
 
     /// The same verb with two different arguments: each gets its own answer,
@@ -1034,7 +1073,10 @@ mod tests {
         crate::node_embedded::set_local_rpc(Box::new(|_m, _p| Ok(serde_json::json!(7))));
         // dispatcher up, nothing completed yet
         assert_eq!(last_answer_age(), None);
-        assert!(!crate::gui::node_supervisor::answered_lately(last_answer_age(), Duration::from_secs(180)));
+        assert!(!crate::gui::node_supervisor::answered_lately(
+            last_answer_age(),
+            Duration::from_secs(180)
+        ));
         let got = cached_call(cache_key("getblockcount", &[]), false, slow(7, 30));
         assert_eq!(val(&got), 7);
         // Read the liveness facts WHILE this dispatcher is installed. With no
@@ -1043,7 +1085,10 @@ mod tests {
         // unrelated parallel test happened to hold the global dispatcher.
         let age = last_answer_age().expect("a completed call is recorded");
         assert!(age < Duration::from_secs(30), "{age:?}");
-        assert!(crate::gui::node_supervisor::answered_lately(last_answer_age(), Duration::from_secs(180)));
+        assert!(crate::gui::node_supervisor::answered_lately(
+            last_answer_age(),
+            Duration::from_secs(180)
+        ));
         crate::node_embedded::clear_local_rpc();
     }
 
@@ -1101,12 +1146,17 @@ mod tests {
             backdate_last_answer_for_tests(Duration::from_secs(240));
             let shown = cached_call(key, false, Arc::clone(&stuck));
             assert_eq!(val(&shown), 7, "the caller is shown the previous answer");
-            assert!(shown.is_ok(), "and rpc_call reports Ok — while the node has not answered");
+            assert!(
+                shown.is_ok(),
+                "and rpc_call reports Ok — while the node has not answered"
+            );
             std::thread::sleep(Duration::from_millis(100));
             // both verdicts from ONE read of the stamp
             last_age = last_answer_age().expect("the earlier completion still counts");
-            not_answering =
-                !crate::gui::node_supervisor::answered_lately(Some(last_age), Duration::from_secs(180));
+            not_answering = !crate::gui::node_supervisor::answered_lately(
+                Some(last_age),
+                Duration::from_secs(180),
+            );
             if last_age >= Duration::from_secs(239) {
                 unmoved = true;
                 break;
@@ -1126,10 +1176,16 @@ mod tests {
         let key = keys.last().expect("at least one attempt");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !stored(key).map(|a| val(&a) == 9).unwrap_or(false) {
-            assert!(Instant::now() < deadline, "the released worker never published");
+            assert!(
+                Instant::now() < deadline,
+                "the released worker never published"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(crate::gui::node_supervisor::answered_lately(last_answer_age(), Duration::from_secs(180)));
+        assert!(crate::gui::node_supervisor::answered_lately(
+            last_answer_age(),
+            Duration::from_secs(180)
+        ));
         crate::node_embedded::clear_local_rpc();
     }
 
@@ -1162,7 +1218,10 @@ mod tests {
             None,
             "the previous run's answer must not vouch for this one"
         );
-        assert!(!crate::gui::node_supervisor::answered_lately(last_answer_age(), Duration::from_secs(180)));
+        assert!(!crate::gui::node_supervisor::answered_lately(
+            last_answer_age(),
+            Duration::from_secs(180)
+        ));
         crate::node_embedded::clear_local_rpc();
     }
 }

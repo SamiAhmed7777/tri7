@@ -244,7 +244,9 @@ pub fn create_raw(
     // raw-script outputs (legacy "data" keys): emitted verbatim, value 0
     for (name, script) in scripts {
         if name != "data" {
-            return Err(format!("createrawtransaction: unknown non-address output {name}"));
+            return Err(format!(
+                "createrawtransaction: unknown non-address output {name}"
+            ));
         }
         if script.is_empty() {
             return Err("createrawtransaction: empty data script".into());
@@ -318,8 +320,13 @@ mod tests {
         assert!(create_raw(&[], &[], &[], 0).is_err());
         let txid = crate::p2p::internal_to_display(&[9u8; 32]);
         let script = vec![OP_RETURN, 2, 0xaa, 0xbb];
-        let tx = create_raw(&[(txid.clone(), 1)], &[], &[("data".into(), script)], 1_700_000_001)
-            .expect("create");
+        let tx = create_raw(
+            &[(txid.clone(), 1)],
+            &[],
+            &[("data".into(), script)],
+            1_700_000_001,
+        )
+        .expect("create");
         assert_eq!(tx.vin[0].prev_hash, [9u8; 32]);
         assert_eq!(tx.vout[0].value, 0);
         assert_eq!(tx.vout[0].script_pubkey[0], OP_RETURN);

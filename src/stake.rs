@@ -980,7 +980,9 @@ mod tests {
 
     #[test]
     fn kernel_solve_loop_finds_solution_on_easy_target() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("staker");
         let coin = make_coin("staker", 0xAA, 50 * COIN, secret, &pubkey);
@@ -1034,7 +1036,9 @@ mod tests {
 
     #[test]
     fn kernel_search_exhausts_on_impossible_target() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("exhaust");
         let coin = make_coin("exhaust", 0xBB, 50 * COIN, secret, &pubkey);
@@ -1076,7 +1080,9 @@ mod tests {
     fn solver_and_validator_share_one_kernel_path_despite_stale_wallet_block_time() {
         use crate::kernel::check_proof_of_stake;
 
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let t1 = BLOCK_TIME; // the chain's truth at h1 (idx.entries[1].time)
         let (secret, pubkey) = synth_key("stale-wallet");
@@ -1097,13 +1103,25 @@ mod tests {
         let balance = 60 * COIN;
         let next_height = 41; // capped-weight era (>= V6_RESTART_HEIGHT)
         let (plan_h, rep_h) = create_coinstake(
-            &idx, &[healthy.clone()], EASY_BITS, 0, probe,
-            MAX_STAKE_SEARCH_INTERVAL, balance, next_height,
+            &idx,
+            &[healthy.clone()],
+            EASY_BITS,
+            0,
+            probe,
+            MAX_STAKE_SEARCH_INTERVAL,
+            balance,
+            next_height,
         )
         .expect("search healthy");
         let (plan_p, rep_p) = create_coinstake(
-            &idx, &[phantom.clone()], EASY_BITS, 0, probe,
-            MAX_STAKE_SEARCH_INTERVAL, balance, next_height,
+            &idx,
+            &[phantom.clone()],
+            EASY_BITS,
+            0,
+            probe,
+            MAX_STAKE_SEARCH_INTERVAL,
+            balance,
+            next_height,
         )
         .expect("search phantom-evidence");
         let plan_h = plan_h.expect("healthy coin must solve");
@@ -1118,7 +1136,10 @@ mod tests {
             "kernel hash must be block_time-independent (chain-index derived)"
         );
         assert_eq!(plan_h.kernel.modifier, plan_p.kernel.modifier);
-        assert_eq!(plan_h.coin_age, plan_p.coin_age, "GetCoinAge must read the chain's containing-block times");
+        assert_eq!(
+            plan_h.coin_age, plan_p.coin_age,
+            "GetCoinAge must read the chain's containing-block times"
+        );
         assert_eq!(plan_h.reward, plan_p.reward);
 
         // Validator: the solver-accepted candidate must PASS — check first
@@ -1136,13 +1157,16 @@ mod tests {
         )
         .expect("assemble");
         sign_block(&mut block, &plan_p.signer.secret).expect("sign");
-        let kernel = check_proof_of_stake(&idx, &block, &outputs, EASY_BITS, tip)
-            .expect("validator kernel");
+        let kernel =
+            check_proof_of_stake(&idx, &block, &outputs, EASY_BITS, tip).expect("validator kernel");
         assert!(
             kernel.meets_target,
             "a candidate the solver accepted must pass the validator"
         );
-        assert_eq!(kernel.hash_proof_of_stake, plan_p.kernel.hash_proof_of_stake);
+        assert_eq!(
+            kernel.hash_proof_of_stake,
+            plan_p.kernel.hash_proof_of_stake
+        );
         assert_eq!(kernel.block_from_height, 1, "the coin's chain slot is h1");
         assert_eq!(kernel.coin_day_weight, plan_p.kernel.coin_day_weight);
         let val = validate_dryrun_block(&idx, &outputs, &block, i64::MAX / 2).expect("validate");
@@ -1159,7 +1183,9 @@ mod tests {
     /// "min age violation".
     #[test]
     fn kernel_min_age_reads_the_chain_block_time_not_the_wallets() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("minage-chain");
         // chain truth at h2 = t0 + 240 = 1_400_000_640; the wallet claims a
@@ -1191,7 +1217,9 @@ mod tests {
 
     #[test]
     fn min_age_filter_skips_young_coins() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("young");
         // the coin's CHAIN slot (h1, time = BLOCK_TIME) is 10 s old at the
@@ -1374,7 +1402,9 @@ mod tests {
 
     #[test]
     fn split_stake_rule_three_outputs_when_weight_young() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("splitter");
         let script = crate::spend::script_pubkey_p2pk(&pubkey).unwrap();
@@ -1427,7 +1457,9 @@ mod tests {
 
     #[test]
     fn combine_pass_adds_same_key_inputs_under_threshold() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("combiner");
         let script = crate::spend::script_pubkey_p2pk(&pubkey).unwrap();
@@ -1475,7 +1507,9 @@ mod tests {
 
     #[test]
     fn block_signature_roundtrip_and_tamper() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("signer");
         let coin = make_coin("signer", 0x31, 10 * COIN, secret, &pubkey);
@@ -1521,7 +1555,9 @@ mod tests {
 
     #[test]
     fn timestamp_protocol_rejects_stale_coinstake() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("stale");
         let coin = make_coin("stale", 0x41, 10 * COIN, secret, &pubkey);
@@ -1552,7 +1588,9 @@ mod tests {
 
     #[test]
     fn reserve_balance_gates_staking_like_nreservebalance() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let (secret, pubkey) = synth_key("reserved");
         let coin = make_coin("reserved", 0x51, 10 * COIN, secret, &pubkey);
@@ -1695,7 +1733,9 @@ mod tests {
     /// ABSOLUTE next height — and gates FutureDrift/PastDrift on it.
     #[test]
     fn coinbase_script_sig_stamps_absolute_height_on_a_full_window() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut idx = ReplayIndex::new();
         let t0 = 1_400_000_400u32;
         for h in 0..4600usize {
@@ -1737,7 +1777,9 @@ mod tests {
     /// tip.height + 1 exactly as the genesis-era chain recorded it.
     #[test]
     fn coinbase_script_sig_stamps_next_height_on_a_partial_window() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index(); // 40 entries, base 0, tip rel 39
         let tip = idx.tip().unwrap().clone();
         let next_abs = (tip.height + 1) as u64;
@@ -1761,7 +1803,9 @@ mod tests {
     /// function of (timestamp, height) again.
     #[test]
     fn same_timestamp_coinbase_txids_differ_by_height() {
-        let _g = RESERVE_GLOBAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let idx = synthetic_index();
         let tip = idx.tip().unwrap().clone();
         let mtp = median_of_last_11(&idx);
@@ -1781,8 +1825,7 @@ mod tests {
         );
         assert_ne!(b1.hash(), b2.hash(), "the block hashes differ too");
         // determinism is preserved: the same inputs still assemble identically
-        let b1_again = assemble_pos_block(&tip, base, mtp, &cs, &[], EASY_BITS)
-            .expect("b1 again");
+        let b1_again = assemble_pos_block(&tip, base, mtp, &cs, &[], EASY_BITS).expect("b1 again");
         assert_eq!(b1.hash(), b1_again.hash());
     }
 }

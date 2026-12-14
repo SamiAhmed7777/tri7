@@ -55,7 +55,8 @@ fn main() {
     );
 
     let start = std::time::Instant::now();
-    let mut r = std::io::BufReader::with_capacity(1 << 20, File::open(&blk).expect("open blocks file"));
+    let mut r =
+        std::io::BufReader::with_capacity(1 << 20, File::open(&blk).expect("open blocks file"));
     let mut frames: Vec<Frame> = Vec::new();
     let mut occ: HashMap<Hash, Vec<u32>> = HashMap::new();
     let mut hdr = [0u8; 8];
@@ -126,8 +127,16 @@ fn main() {
                 dup_canon += 1;
                 if dup_canon <= 40 {
                     let hh = oracle[h];
-                    let offs: Vec<String> = seqs.iter().map(|s| format!("#{}@{}", s, frames[*s as usize].off)).collect();
-                    println!("DUP canonical h{hh} {} ×{}: {}", short(h), seqs.len(), offs.join("  "));
+                    let offs: Vec<String> = seqs
+                        .iter()
+                        .map(|s| format!("#{}@{}", s, frames[*s as usize].off))
+                        .collect();
+                    println!(
+                        "DUP canonical h{hh} {} ×{}: {}",
+                        short(h),
+                        seqs.len(),
+                        offs.join("  ")
+                    );
                 }
             }
         }
@@ -143,11 +152,19 @@ fn main() {
             }
         };
         let seqs = occ.get(&key).cloned().unwrap_or_default();
-        println!("\n--- {} ({}) occurrences: {}", short(&key), arg, seqs.len());
+        println!(
+            "\n--- {} ({}) occurrences: {}",
+            short(&key),
+            arg,
+            seqs.len()
+        );
         for s in &seqs {
             let lo = (*s as usize).saturating_sub(6);
             let hi = (*s as usize + 6).min(frames.len() - 1);
-            println!("  around occurrence #{s} @ offset {}:", frames[*s as usize].off);
+            println!(
+                "  around occurrence #{s} @ offset {}:",
+                frames[*s as usize].off
+            );
             for i in lo..=hi {
                 let f = &frames[i];
                 let mark = if i as u32 == *s { "<<" } else { "  " };
@@ -156,14 +173,27 @@ fn main() {
                     None => "  -----".to_string(),
                 };
                 // where is this frame's parent? (latest occurrence stored BEFORE it)
-                let link = match occ.get(&f.prev).and_then(|v| v.iter().rev().find(|p| **p < i as u32)) {
+                let link = match occ
+                    .get(&f.prev)
+                    .and_then(|v| v.iter().rev().find(|p| **p < i as u32))
+                {
                     Some(p) if *p + 1 == i as u32 => format!("prev=#{} (adjacent)", p),
                     Some(p) => format!("prev=#{} (gap of {} frames)", p, i as u32 - p - 1),
                     None => "prev NOT stored earlier".to_string(),
                 };
                 let dup = occ[&f.hash].len();
-                let dupm = if dup > 1 { format!(" DUP×{dup}") } else { String::new() };
-                println!("  {mark} #{i:<8} @ {:<12} {} {} {}{dupm}", f.off, short(&f.hash), height, link);
+                let dupm = if dup > 1 {
+                    format!(" DUP×{dup}")
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  {mark} #{i:<8} @ {:<12} {} {} {}{dupm}",
+                    f.off,
+                    short(&f.hash),
+                    height,
+                    link
+                );
             }
         }
     }

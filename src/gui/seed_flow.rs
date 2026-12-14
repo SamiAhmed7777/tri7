@@ -118,8 +118,7 @@ impl SeedFlow {
     pub fn confirm_saved(&mut self) {
         if !self.saved_confirmed {
             self.error = Some(
-                "Tick the box to confirm you wrote the words down — this is the only copy."
-                    .into(),
+                "Tick the box to confirm you wrote the words down — this is the only copy.".into(),
             );
             return;
         }
@@ -276,7 +275,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(w.keys.len(), DEFAULT_KEY_COUNT);
-        assert_eq!(w.keys.iter().map(|k| k.address.clone()).collect::<Vec<_>>(), addresses);
+        assert_eq!(
+            w.keys.iter().map(|k| k.address.clone()).collect::<Vec<_>>(),
+            addresses
+        );
         assert!(w.hd_mnemonic.is_some());
         assert_eq!(w.hd_chain_index, Some(DEFAULT_KEY_COUNT as i64));
     }

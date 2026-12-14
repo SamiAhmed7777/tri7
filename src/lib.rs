@@ -9,7 +9,9 @@
 extern crate self as tri7_core;
 
 pub mod address;
+pub mod addrindex;
 pub mod balances_build;
+pub mod bdb_import;
 pub mod blob;
 pub mod blkfile;
 pub mod blockindex;
@@ -17,8 +19,8 @@ pub mod consensus;
 pub mod difficulty;
 pub mod events;
 pub mod forkchoice;
-pub mod history;
 pub mod gui;
+pub mod history;
 pub mod kernel;
 pub mod keytool;
 pub mod legacy;
@@ -28,7 +30,9 @@ pub mod light_wallet;
 pub mod multisig;
 /// The embedded follow-tip node, welded into the GUI process (single-exe).
 pub mod node_embedded;
+pub mod onion;
 pub mod p2p;
+pub mod peers;
 pub mod rawtx;
 pub mod replay;
 pub mod rpc;
@@ -36,20 +40,16 @@ pub mod seed;
 pub mod sent_txs;
 pub mod shutdown;
 pub mod smsg;
-pub mod sync_progress;
 pub mod smsg_net;
 pub mod spend;
-pub mod walletcrypto;
-pub mod wallet_encrypt;
-pub mod addrindex;
-pub mod bdb_import;
-pub mod onion;
-pub mod peers;
 pub mod stake;
 pub mod sweep;
+pub mod sync_progress;
 pub mod txpool;
 pub mod updater;
 pub mod wallet;
+pub mod wallet_encrypt;
+pub mod walletcrypto;
 
 /// Test-only support shared by unit and integration tests (item 45
 /// TEST-TMPDIR-LEAK). Integration tests include the same file by `#[path]`;

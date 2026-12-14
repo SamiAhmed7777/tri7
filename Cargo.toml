@@ -6,6 +6,7 @@ description = "Modern full-node core for the Triangles chain — replays the leg
 
 [build-dependencies]
 cc = "1"
+cmake = "0.1"
 # unconditional: build.rs runs on the HOST even when cross-compiling, so the
 # target gate in cfg() would hide it exactly when needed; the runtime
 # CARGO_CFG_WINDOWS check inside build.rs decides whether to embed
@@ -94,6 +95,7 @@ cbc = { version = "0.1", features = ["alloc"] }
 
 [features]
 default = []
+embedded-i2p = []
 # Watch-only light wallet (src/light_wallet.rs + the tri7_light_wallet bin):
 # explorer REST polling needs a TLS stack, kept opt-in.
 light-wallet = ["dep:ureq"]

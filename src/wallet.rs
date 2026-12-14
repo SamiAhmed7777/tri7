@@ -345,7 +345,8 @@ fn read_wallet_inner(path: &Path, allow_encrypted: bool) -> Result<WalletKeys, S
                 w.hd_mnemonic = Some(cs_string(&value).map_err(|e| format!("hdmnemonic: {}", e))?);
             }
             "hdpassphrase" => {
-                w.hd_passphrase = Some(cs_string(&value).map_err(|e| format!("hdpassphrase: {}", e))?);
+                w.hd_passphrase =
+                    Some(cs_string(&value).map_err(|e| format!("hdpassphrase: {}", e))?);
             }
             "hdchain" => {
                 // value = int64 LE (their WriteHDChain(int64_t) raw int).
@@ -410,7 +411,9 @@ pub fn read_settings(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
              WHERE hex(substr(key,1,1))='07' AND hex(substr(key,2,7))='73657474696E67'",
         )
         .map_err(|e| format!("select settings: {}", e))?;
-    let mut rows = stmt.query([]).map_err(|e| format!("query settings: {}", e))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| format!("query settings: {}", e))?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(|e| format!("row iteration: {}", e))? {
         let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
@@ -450,7 +453,9 @@ pub fn keypool_stats(path: &Path) -> Result<(usize, Option<i64>), String> {
              WHERE hex(substr(key,1,1))='04' AND hex(substr(key,2,4))='706F6F6C'",
         )
         .map_err(|e| format!("select pool rows: {}", e))?;
-    let mut rows = stmt.query([]).map_err(|e| format!("query pool rows: {}", e))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| format!("query pool rows: {}", e))?;
     let mut count = 0usize;
     let mut oldest: Option<i64> = None;
     while let Some(row) = rows.next().map_err(|e| format!("row iteration: {}", e))? {
@@ -469,9 +474,9 @@ pub fn keypool_stats(path: &Path) -> Result<(usize, Option<i64>), String> {
 /// (the live wallet's numeric-setting shape, `addrIncoming` parity). The
 /// read-side mirror of WalletHandle::mark_seed_migrated.
 pub fn seed_migration_done(path: &Path) -> Result<bool, String> {
-    Ok(read_settings(path)?.iter().any(|(n, v)| {
-        n == SEED_MIGRATED_SETTING && v == &encode_setting_value_i32(1)
-    }))
+    Ok(read_settings(path)?
+        .iter()
+        .any(|(n, v)| n == SEED_MIGRATED_SETTING && v == &encode_setting_value_i32(1)))
 }
 
 // ===========================================================================
@@ -1100,7 +1105,12 @@ impl WalletHandle {
         // Swap in atomically; the previous backup survives any failure above.
         std::fs::rename(&tmp, &bak).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
-            format!("backup: rename {} -> {}: {}", tmp.display(), bak.display(), e)
+            format!(
+                "backup: rename {} -> {}: {}",
+                tmp.display(),
+                bak.display(),
+                e
+            )
         })?;
 
         self.backup_done = true;
@@ -1122,8 +1132,9 @@ impl WalletHandle {
         // the SHARED lock is really held while we stream the file.
         match self
             .conn
-            .query_row("SELECT key FROM main LIMIT 1", [], |r| r.get::<_, Vec<u8>>(0))
-        {
+            .query_row("SELECT key FROM main LIMIT 1", [], |r| {
+                r.get::<_, Vec<u8>>(0)
+            }) {
             Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
             Err(e) => return Err(format!("backup: read lock: {}", e)),
         }
@@ -1182,7 +1193,10 @@ impl WalletHandle {
         }
         if schema <= 0 {
             let _ = std::fs::remove_file(tmp);
-            return Err(format!("backup: copy has no schema (schema_version {})", schema));
+            return Err(format!(
+                "backup: copy has no schema (schema_version {})",
+                schema
+            ));
         }
         Ok(total)
     }
@@ -1274,7 +1288,10 @@ impl WalletHandle {
         let now = now_unix();
         let meta_row = (encode_keymeta_keyblob(&pubkey33), encode_keymeta_value(now));
         let address = pubkey_to_address(&pubkey33);
-        let name_row = (encode_legacy_name_keyblob(&address), encode_name_value(label));
+        let name_row = (
+            encode_legacy_name_keyblob(&address),
+            encode_name_value(label),
+        );
 
         // Legacy WriteKey passes fOverwrite=false for the key row — an
         // existing key is an error, never a silent overwrite. (The rows all
@@ -1370,7 +1387,10 @@ impl WalletHandle {
         decode_address_payload(address)?;
         // LEGACY layout: a new label must be readable by the original client,
         // so write the single-CompactSize form (see encode_legacy_name_keyblob)
-        let row = (encode_legacy_name_keyblob(address), encode_name_value(label));
+        let row = (
+            encode_legacy_name_keyblob(address),
+            encode_name_value(label),
+        );
         self.ensure_backup()?;
         self.write_rows(&[row], "set_label")?;
         // Reader verification on the label surface (names vector).
@@ -1704,7 +1724,10 @@ impl WalletHandle {
         let now = now_unix();
         let meta_row = (encode_keymeta_keyblob(&pubkey33), encode_keymeta_value(now));
         let address = pubkey_to_address(&pubkey33);
-        let name_row = (encode_legacy_name_keyblob(&address), encode_name_value(label));
+        let name_row = (
+            encode_legacy_name_keyblob(&address),
+            encode_name_value(label),
+        );
         let next = index + 1;
         let chain_row = (encode_key_blob("hdchain", &[]), encode_hdchain_value(next));
 
@@ -1842,7 +1865,10 @@ impl WalletHandle {
             .query([])
             .map_err(|e| format!("pool_entries query: {}", e))?;
         let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| format!("pool_entries iterate: {}", e))? {
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| format!("pool_entries iterate: {}", e))?
+        {
             let key: Vec<u8> = row.get(0).map_err(|e| e.to_string())?;
             let value: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
             // blob = CS(4) "pool" + 8-byte LE index → suffix at byte 5
@@ -2051,9 +2077,7 @@ impl WalletHandle {
                     })
                     .map_err(|e| format!("pop_keypool verify: {}", e))?;
                 if gone_check.is_some() {
-                    return Err(
-                        "pop_keypool verify: pool row still present after COMMIT".into()
-                    );
+                    return Err("pop_keypool verify: pool row still present after COMMIT".into());
                 }
                 let back: Option<Vec<u8>> = self
                     .conn
@@ -2069,9 +2093,7 @@ impl WalletHandle {
                     })
                     .map_err(|e| format!("pop_keypool verify: {}", e))?;
                 if back.as_deref() != Some(name_row.1.as_slice()) {
-                    return Err(
-                        "pop_keypool verify: name row not byte-exact after COMMIT".into()
-                    );
+                    return Err("pop_keypool verify: name row not byte-exact after COMMIT".into());
                 }
                 self.log(format!(
                     "pop_keypool: {} (index={}) handed out with label=\"{}\" — key row kept, \
@@ -2139,9 +2161,7 @@ impl WalletHandle {
         self.ensure_backup()?;
         self.write_rows(&[row], "mark_seed_migrated")?;
         if !seed_migration_done(&self.path)? {
-            return Err(
-                "mark_seed_migrated verify: the reader does not see the marker".into(),
-            );
+            return Err("mark_seed_migrated verify: the reader does not see the marker".into());
         }
         self.seed_migrated = true;
         self.log(format!(
@@ -2253,8 +2273,8 @@ pub fn restore_wallet_from_seed(
     if count == 0 || count > 10_000 {
         return Err(format!("key count out of range 1..=10000: {}", count));
     }
-    let canonical = crate::seed::normalize_words(mnemonic)
-        .ok_or_else(|| "mnemonic is empty".to_string())?;
+    let canonical =
+        crate::seed::normalize_words(mnemonic).ok_or_else(|| "mnemonic is empty".to_string())?;
     if !crate::seed::check_mnemonic(&canonical) {
         return Err("invalid mnemonic (unknown word or bad checksum)".into());
     }
@@ -2904,7 +2924,10 @@ mod tests {
         assert_eq!(kb, want);
         // numeric value = RAW int32 LE (no CompactSize wrapper);
         // live bytes 84 57 3D 00 = 4_020_100 little-endian
-        assert_eq!(encode_setting_value_i32(4_020_100), [0x84, 0x57, 0x3D, 0x00]);
+        assert_eq!(
+            encode_setting_value_i32(4_020_100),
+            [0x84, 0x57, 0x3D, 0x00]
+        );
         // the marker roundtrips through the targeted reader
         let dir = test_dir("setting_row");
         let path = synth_wallet(&dir, "setting_row");
@@ -2987,10 +3010,16 @@ mod tests {
         assert_eq!(encode_pool_value(entry.created, &entry.pubkey), value);
         // malformed shapes are skipped (None), never a panic
         assert!(parse_pool_row(&key[..4], &value).is_none(), "short index");
-        assert!(parse_pool_row(&key[5..], &value[..12]).is_none(), "truncated value");
+        assert!(
+            parse_pool_row(&key[5..], &value[..12]).is_none(),
+            "truncated value"
+        );
         let mut bad_len = value.clone();
         bad_len[12] = 0x40; // CS claims 64 bytes, only 33 present
-        assert!(parse_pool_row(&key[5..], &bad_len).is_none(), "pubkey overruns");
+        assert!(
+            parse_pool_row(&key[5..], &bad_len).is_none(),
+            "pubkey overruns"
+        );
     }
 
     /// Full keypool lifecycle on a seeded wallet: refill derives fresh
@@ -3029,7 +3058,10 @@ mod tests {
         assert_eq!(w1.keys.len(), 7);
         let (n, oldest) = keypool_stats(&path).unwrap();
         assert_eq!(n, 5);
-        assert_eq!(oldest, Some(entries.iter().map(|e| e.created).min().unwrap()));
+        assert_eq!(
+            oldest,
+            Some(entries.iter().map(|e| e.created).min().unwrap())
+        );
         // every pooled key is the PURE phrase derivation at its index and
         // carries its own key row (restorable AND spendable)
         for e in &entries {
@@ -3054,7 +3086,10 @@ mod tests {
 
         // pop: lowest index first, relabels, keeps the key row, erases the
         // pool row
-        let popped = wh.pop_keypool("operator").unwrap().expect("pool has entries");
+        let popped = wh
+            .pop_keypool("operator")
+            .unwrap()
+            .expect("pool has entries");
         assert_eq!(popped.index, entries[0].index);
         wh.close();
         let w2 = read_wallet(&path).unwrap();
@@ -3158,8 +3193,8 @@ mod tests {
         let dir = kp_seed_dir("keypool_replace");
         let path = dir.join("wallet.dat");
         restore_wallet_from_seed(&path, KP_MN12, "", 2).unwrap(); // counter 2
-        // inject the legacy artifact AT the counter: pool index 2, a pubkey
-        // with no key row (the imported-set shape DNS2 had)
+                                                                  // inject the legacy artifact AT the counter: pool index 2, a pubkey
+                                                                  // with no key row (the imported-set shape DNS2 had)
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO main (key, value) VALUES (?1, ?2)",
@@ -3259,7 +3294,6 @@ mod seed_tests {
     use super::*;
     use std::path::PathBuf;
 
-
     /// Minimal legacy (random-key, no seed) wallet for cross checks — local
     /// copy of the main tests' fixture shape (mod-private there).
     fn synth_legacy_wallet(dir: &Path, tag: &str) -> PathBuf {
@@ -3320,7 +3354,8 @@ mod seed_tests {
 
         // every derived key must equal the pure derivation at its index
         for (i, k) in out.keys.iter().enumerate() {
-            let expected = crate::seed::derive_triangles(&out.mnemonic, "", 0, 0, i as u32).unwrap();
+            let expected =
+                crate::seed::derive_triangles(&out.mnemonic, "", 0, 0, i as u32).unwrap();
             assert_eq!(k.secret, expected, "index {}", i);
         }
 
@@ -3330,7 +3365,10 @@ mod seed_tests {
         assert_eq!(w.hd_mnemonic.as_deref(), Some(out.mnemonic.as_str()));
         assert_eq!(w.hd_passphrase, None);
         assert_eq!(w.hd_chain_index, Some(5));
-        assert_eq!(w.default_key.as_deref(), Some(out.keys[0].pubkey.as_slice()));
+        assert_eq!(
+            w.default_key.as_deref(),
+            Some(out.keys[0].pubkey.as_slice())
+        );
     }
 
     #[test]
@@ -3440,7 +3478,7 @@ mod seed_tests {
                 )
                 .unwrap();
             assert_eq!(mv.len(), 12); // int32 version + int64 time
-            // name row present (empty label)
+                                      // name row present (empty label)
             let mut nb = vec![0x04];
             nb.extend_from_slice(b"name");
             nb.push(k.address.len() as u8);
@@ -3477,8 +3515,7 @@ mod seed_tests {
         }
         // and both match the pure derivation
         for i in 0usize..10 {
-            let expected =
-                crate::seed::derive_triangles(MN24, "", 0, 0, i as u32).unwrap();
+            let expected = crate::seed::derive_triangles(MN24, "", 0, 0, i as u32).unwrap();
             assert_eq!(created.keys[i].secret, expected);
         }
     }
@@ -3563,12 +3600,11 @@ mod seed_tests {
         let dir = seed_test_dir("badmn");
         let path = dir.join("wallet.dat");
         // wrong checksum
-        let err = restore_wallet_from_seed(&path, &MN12.replace("about", "abandon"), "", 1)
-            .unwrap_err();
+        let err =
+            restore_wallet_from_seed(&path, &MN12.replace("about", "abandon"), "", 1).unwrap_err();
         assert!(err.contains("invalid mnemonic"), "{}", err);
         // unknown word
-        let err =
-            restore_wallet_from_seed(&path, &format!("{} zzzz", MN12), "", 1).unwrap_err();
+        let err = restore_wallet_from_seed(&path, &format!("{} zzzz", MN12), "", 1).unwrap_err();
         assert!(err.contains("invalid mnemonic"), "{}", err);
         // absurd count
         let err = restore_wallet_from_seed(&path, MN12, "", 0).unwrap_err();
@@ -3624,8 +3660,7 @@ mod seed_tests {
         let a = dir.join("a.dat");
         let b = dir.join("b.dat");
         let created = restore_wallet_from_seed(&a, MN24, "tri7 25th word", 3).unwrap();
-        let restored =
-            restore_wallet_from_seed(&b, MN24, "tri7 25th word", 3).unwrap();
+        let restored = restore_wallet_from_seed(&b, MN24, "tri7 25th word", 3).unwrap();
         for (ka, kb) in created.keys.iter().zip(restored.keys.iter()) {
             assert_eq!(ka.address, kb.address);
         }

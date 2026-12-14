@@ -35,8 +35,8 @@ struct Rpc {
 
 impl Rpc {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-            .to_string();
+        let body =
+            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
         use std::io::{Read, Write};
         let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port))
             .map_err(|e| format!("rpc connect: {}", e))?;
@@ -48,7 +48,8 @@ impl Rpc {
         s.write_all(req.as_bytes())
             .map_err(|e| format!("rpc write: {}", e))?;
         let mut buf = Vec::new();
-        s.read_to_end(&mut buf).map_err(|e| format!("rpc read: {}", e))?;
+        s.read_to_end(&mut buf)
+            .map_err(|e| format!("rpc read: {}", e))?;
         let text = String::from_utf8_lossy(&buf).to_string();
         let payload = text
             .split("\r\n\r\n")
@@ -97,12 +98,20 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(19112);
     let prev_txid_display = need("--prev-txid");
-    let prev_vout: u32 = need("--prev-vout").parse().unwrap_or_else(|_| die("bad vout"));
-    let prev_height: u32 = need("--prev-height").parse().unwrap_or_else(|_| die("bad height"));
-    let prev_time: i64 = need("--prev-time").parse().unwrap_or_else(|_| die("bad time"));
+    let prev_vout: u32 = need("--prev-vout")
+        .parse()
+        .unwrap_or_else(|_| die("bad vout"));
+    let prev_height: u32 = need("--prev-height")
+        .parse()
+        .unwrap_or_else(|_| die("bad height"));
+    let prev_time: i64 = need("--prev-time")
+        .parse()
+        .unwrap_or_else(|_| die("bad time"));
     let prev_time_u32: u32 = u32::try_from(prev_time).unwrap_or_else(|_| die("bad time range"));
     let dest_addr = need("--dest");
-    let amount: i64 = need("--amount").parse().unwrap_or_else(|_| die("bad amount"));
+    let amount: i64 = need("--amount")
+        .parse()
+        .unwrap_or_else(|_| die("bad amount"));
     let fee: i64 = arg(&args, "--fee")
         .and_then(|s| s.parse().ok())
         .unwrap_or(100);

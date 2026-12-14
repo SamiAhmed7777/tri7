@@ -104,7 +104,10 @@ impl BlkFileReader {
             let frame = match self.next_frame_checked() {
                 Ok(Some(f)) => f,
                 Ok(None) => return Ok(None), // clean EOF (incl. tolerant torn tail)
-                Err(FrameRead::TornTail { last_complete, offset }) => {
+                Err(FrameRead::TornTail {
+                    last_complete,
+                    offset,
+                }) => {
                     self.log_torn_tail(last_complete, offset);
                     return Ok(None);
                 }
@@ -133,11 +136,7 @@ impl BlkFileReader {
                         }
                     };
                     use std::io::{Read, Seek, SeekFrom};
-                    if self
-                        .inner
-                        .seek(SeekFrom::Start(self.offset))
-                        .is_err()
-                    {
+                    if self.inner.seek(SeekFrom::Start(self.offset)).is_err() {
                         return Err("resync: seek failed during magic hunt".into());
                     }
                     let mut buf = vec![0u8; 1 << 20];

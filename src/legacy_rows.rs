@@ -126,7 +126,12 @@ impl LegacyRow {
 ///
 /// `asset` is the GUI asset key; None means "no glyph" (legacy returns a
 /// colour instead for the open-until cases, which we never render).
-pub fn status_glyph(status: &LegacyStatus, depth: i64, _mature: bool, matures_in: i64) -> Option<&'static str> {
+pub fn status_glyph(
+    status: &LegacyStatus,
+    depth: i64,
+    _mature: bool,
+    matures_in: i64,
+) -> Option<&'static str> {
     match status {
         LegacyStatus::Unconfirmed => Some("icons/tx_zero"),
         LegacyStatus::Confirming => Some(match depth {
@@ -199,7 +204,12 @@ fn in_main_chain(height: u64, tip_height: u64) -> bool {
     height > 0 && height <= tip_height
 }
 
-pub fn status_for(kind: LegacyKind, depth: i64, tip_height: u64, height: u64) -> (LegacyStatus, i64) {
+pub fn status_for(
+    kind: LegacyKind,
+    depth: i64,
+    tip_height: u64,
+    height: u64,
+) -> (LegacyStatus, i64) {
     let generated = matches!(kind, LegacyKind::Generated);
     if generated {
         // GetBlocksToMaturity(): max(0, nCoinbaseMaturity - depth)
@@ -261,7 +271,10 @@ mod tests {
             depth,
             matures_in,
         };
-        assert_eq!(mk(LegacyStatus::Unconfirmed, 0, 0).status_text(), "Unconfirmed");
+        assert_eq!(
+            mk(LegacyStatus::Unconfirmed, 0, 0).status_text(),
+            "Unconfirmed"
+        );
         assert_eq!(
             mk(LegacyStatus::Confirming, 2, 0).status_text(),
             "Confirming (2 of 4 confirmations)"
@@ -283,12 +296,27 @@ mod tests {
     #[test]
     fn receive_states_follow_update_status() {
         // depth 0 -> Unconfirmed, 1..3 -> Confirming, >=4 -> Confirmed
-        assert_eq!(status_for(LegacyKind::RecvWithAddress, 0, 1000, 0).0, LegacyStatus::Unconfirmed);
-        assert_eq!(status_for(LegacyKind::RecvWithAddress, 1, 1000, 1000).0, LegacyStatus::Confirming);
-        assert_eq!(status_for(LegacyKind::RecvWithAddress, 3, 1000, 998).0, LegacyStatus::Confirming);
-        assert_eq!(status_for(LegacyKind::RecvWithAddress, 4, 1000, 997).0, LegacyStatus::Confirmed);
+        assert_eq!(
+            status_for(LegacyKind::RecvWithAddress, 0, 1000, 0).0,
+            LegacyStatus::Unconfirmed
+        );
+        assert_eq!(
+            status_for(LegacyKind::RecvWithAddress, 1, 1000, 1000).0,
+            LegacyStatus::Confirming
+        );
+        assert_eq!(
+            status_for(LegacyKind::RecvWithAddress, 3, 1000, 998).0,
+            LegacyStatus::Confirming
+        );
+        assert_eq!(
+            status_for(LegacyKind::RecvWithAddress, 4, 1000, 997).0,
+            LegacyStatus::Confirmed
+        );
         // negative depth = conflicted
-        assert_eq!(status_for(LegacyKind::SendToAddress, -2, 1000, 900).0, LegacyStatus::Conflicted);
+        assert_eq!(
+            status_for(LegacyKind::SendToAddress, -2, 1000, 900).0,
+            LegacyStatus::Conflicted
+        );
     }
 
     #[test]
@@ -300,7 +328,10 @@ mod tests {
         // depth 6 -> 1 block left
         assert_eq!(status_for(LegacyKind::Generated, 6, 1006, 1001).1, 1);
         // depth 7 -> mature, Confirmed
-        assert_eq!(status_for(LegacyKind::Generated, 7, 1007, 1001).0, LegacyStatus::Confirmed);
+        assert_eq!(
+            status_for(LegacyKind::Generated, 7, 1007, 1001).0,
+            LegacyStatus::Confirmed
+        );
         // not in the main chain -> NotAccepted
         assert_eq!(
             status_for(LegacyKind::Generated, 2, 900, 1000).0,
@@ -313,7 +344,10 @@ mod tests {
         // GetBlocksToMaturity(): max(0, nCoinbaseMaturity - depth)
         for depth in 0..12i64 {
             let expect = (COINBASE_MATURITY - depth).max(0);
-            assert_eq!(status_for(LegacyKind::Generated, depth, 5000, 4000).1, expect);
+            assert_eq!(
+                status_for(LegacyKind::Generated, depth, 5000, 4000).1,
+                expect
+            );
         }
     }
 

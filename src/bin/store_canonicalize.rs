@@ -125,7 +125,8 @@ fn load_window(path: &Path) -> Result<Vec<(u64, [u8; 32])>, String> {
         if window[i].0 != next {
             return Err(format!(
                 "tipstate window is not contiguous: h{} is followed by h{}",
-                window[i - 1].0, window[i].0
+                window[i - 1].0,
+                window[i].0
             ));
         }
     }
@@ -169,9 +170,7 @@ fn scan_frames(path: &Path) -> Result<(HashMap<[u8; 32], Frame>, u64, u64), Stri
             return Err(format!("bad frame magic {magic:08x} at offset {off}"));
         }
         if len < HEADER_LEN as u32 || len > (8 << 20) {
-            return Err(format!(
-                "implausible frame length {len} at offset {off}"
-            ));
+            return Err(format!("implausible frame length {len} at offset {off}"));
         }
         body.clear();
         body.resize(len as usize, 0);
@@ -389,7 +388,8 @@ fn write_canonical(
                 f.off, f.len
             ));
         }
-        w.write_all(&hdr).map_err(|e| format!("write frame header: {e}"))?;
+        w.write_all(&hdr)
+            .map_err(|e| format!("write frame header: {e}"))?;
         let mut left = len as usize;
         let mut copied: Vec<u8> = Vec::with_capacity(len as usize);
         while left > 0 {
@@ -399,7 +399,8 @@ fn write_canonical(
                 f.off + FRAME_HDR as u64 + (len as usize - left) as u64,
             )
             .map_err(|e| format!("read frame body: {e}"))?;
-            w.write_all(&buf[..n]).map_err(|e| format!("write frame body: {e}"))?;
+            w.write_all(&buf[..n])
+                .map_err(|e| format!("write frame body: {e}"))?;
             copied.extend_from_slice(&buf[..n]);
             left -= n;
         }
@@ -476,8 +477,7 @@ fn verify_output(
         }
         body.clear();
         body.resize(len as usize, 0);
-        read_frame_body(&mut or, &mut body)
-            .map_err(|e| format!("output frame body {n}: {e}"))?;
+        read_frame_body(&mut or, &mut body).map_err(|e| format!("output frame body {n}: {e}"))?;
         let h = hash9(&body[..HEADER_LEN]);
         let this_offset = frame_offset;
         frame_offset += (FRAME_HDR + len as usize) as u64;
@@ -625,7 +625,10 @@ impl ReadAt for std::io::BufReader<File> {
 /// the repair ran is detected by comparing this.
 fn source_identity(path: &Path) -> Result<(u64, std::time::SystemTime), String> {
     let m = std::fs::metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-    Ok((m.len(), m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH)))
+    Ok((
+        m.len(),
+        m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+    ))
 }
 
 /// Refuse to continue when the source file is no longer the file that was
@@ -1048,7 +1051,10 @@ mod tests {
 
         // the output holds the canonical frames ONLY: no debris
         let (out_hashes, physical, _) = scan_frames(&out).unwrap();
-        assert_eq!(physical, 5, "the output must hold exactly the canonical frames");
+        assert_eq!(
+            physical, 5,
+            "the output must hold exactly the canonical frames"
+        );
         assert!(
             !out_hashes.contains_key(&debris_hash),
             "the fork debris must be excluded from the output"
@@ -1121,8 +1127,14 @@ mod tests {
         bytes[start + FRAME_HDR + 75] ^= 0xFF;
         std::fs::write(&blk, &bytes).unwrap();
         // the copy of the CANONICAL frames is unaffected
-        write_canonical(&blk, &out, &by_hash, &hashes[1..], source_identity(&blk).unwrap())
-            .expect("a mutation of an excluded frame must not disturb the copy");
+        write_canonical(
+            &blk,
+            &out,
+            &by_hash,
+            &hashes[1..],
+            source_identity(&blk).unwrap(),
+        )
+        .expect("a mutation of an excluded frame must not disturb the copy");
     }
 
     #[test]
@@ -1240,9 +1252,14 @@ mod tests {
         let last = bytes.len();
         bytes[last - 10] ^= 0xFF;
         std::fs::write(&blk, &bytes).unwrap();
-        let err =
-            write_canonical(&blk, &out, &by_hash, &hashes[1..], source_identity(&blk).unwrap())
-                .unwrap_err();
+        let err = write_canonical(
+            &blk,
+            &out,
+            &by_hash,
+            &hashes[1..],
+            source_identity(&blk).unwrap(),
+        )
+        .unwrap_err();
         assert!(
             err.contains("changed while the repair was running")
                 || err.contains("does not match the digest"),

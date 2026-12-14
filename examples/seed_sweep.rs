@@ -17,23 +17,30 @@ const SWEEP_ADDR_COUNT: usize = 10;
 
 fn post_json(url: &str, body: &str) -> Result<String, String> {
     // url: http://127.0.0.1:PORT
-    let rest = url.strip_prefix("http://").ok_or("rpc url must be http://host:port")?;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("rpc url must be http://host:port")?;
     let (host, port) = rest
         .split_once(':')
         .ok_or("rpc url must be http://host:port")?;
-    let mut s = std::net::TcpStream::connect((host, port.parse::<u16>().map_err(|e| e.to_string())?))
-        .map_err(|e| format!("connect: {e}"))?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(60))).ok();
-    s.set_write_timeout(Some(std::time::Duration::from_secs(30))).ok();
+    let mut s =
+        std::net::TcpStream::connect((host, port.parse::<u16>().map_err(|e| e.to_string())?))
+            .map_err(|e| format!("connect: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
     let req = format!(
         "POST / HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
     use std::io::{Read, Write};
-    s.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
     let mut out = String::new();
-    s.read_to_string(&mut out).map_err(|e| format!("read: {e}"))?;
+    s.read_to_string(&mut out)
+        .map_err(|e| format!("read: {e}"))?;
     Ok(out)
 }
 
@@ -85,7 +92,10 @@ fn main() {
             }
             "--exclude" => {
                 i += 1;
-                excludes = a.get(i).map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default();
+                excludes = a
+                    .get(i)
+                    .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
+                    .unwrap_or_default();
             }
             "--dry-run" => dry = true,
             other if wallet.is_none() => wallet = Some(other.to_string()),
@@ -142,7 +152,9 @@ fn main() {
             Ok(k) => k,
             Err(_) => continue,
         };
-        let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize().to_vec();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk)
+            .serialize()
+            .to_vec();
         let payload = tri7_core::address::pubkey_payload(&pk);
         by_payload.insert(payload, (pk.clone(), secret));
         by_pubkey.insert(pk, secret);
@@ -180,7 +192,11 @@ fn main() {
     let mut skipped_nokey = 0usize;
     let mut skipped_zero = 0usize;
     for u in &arr {
-        let addr = u.get("address").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let addr = u
+            .get("address")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let value = u.get("amount_sats").and_then(|x| x.as_i64()).unwrap_or(0);
         if value <= 0 {
             skipped_zero += 1;
@@ -194,7 +210,11 @@ fn main() {
             skipped_excluded += 1;
             continue;
         }
-        let prev_kind = u.get("prev_kind").and_then(|x| x.as_str()).unwrap_or("regular").to_string();
+        let prev_kind = u
+            .get("prev_kind")
+            .and_then(|x| x.as_str())
+            .unwrap_or("regular")
+            .to_string();
         let height = u.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
         let tx_time = u.get("tx_time").and_then(|x| x.as_i64()).unwrap_or(0) as u32;
         if !tri7_core::sweep::sweep_spendable(&prev_kind, height, tip.saturating_add(1)) {
@@ -222,8 +242,8 @@ fn main() {
         let txid_display = u.get("txid").and_then(|x| x.as_str()).unwrap_or("");
         let mut txid = [0u8; 32];
         if txid_display.len() == 64 {
-            let ok = (0..32)
-                .all(|i| u8::from_str_radix(&txid_display[i * 2..i * 2 + 2], 16).is_ok());
+            let ok =
+                (0..32).all(|i| u8::from_str_radix(&txid_display[i * 2..i * 2 + 2], 16).is_ok());
             if ok {
                 for j in 0..32 {
                     txid[j] = u8::from_str_radix(&txid_display[j * 2..j * 2 + 2], 16).unwrap_or(0);
@@ -250,7 +270,7 @@ fn main() {
         inputs.len()
     );
 
-        // drop coins already on the seed addresses (sweep convention: they stay)
+    // drop coins already on the seed addresses (sweep convention: they stay)
     let sources = tri7_core::sweep::sweep_source_inputs(&inputs, &dests);
     let total: i64 = sources.iter().map(|s| s.value).sum();
     println!(
@@ -261,7 +281,7 @@ fn main() {
         total % 1_000_000
     );
 
-let total: i64 = sources.iter().map(|s| s.value).sum();
+    let total: i64 = sources.iter().map(|s| s.value).sum();
     println!(
         "sweep sources: {} coins, {} sats ({}.{:06} TRI)",
         sources.len(),

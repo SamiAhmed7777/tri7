@@ -9,6 +9,9 @@ fn main() {
     let dest = std::env::args().nth(2).expect("dest sqlite");
     match tri7_core::bdb_import::anchor_metadata_into(Path::new(&src), Path::new(&dest)) {
         Ok(r) => println!("{}", r.to_json()),
-        Err(e) => { eprintln!("ERR: {e}"); std::process::exit(1) }
+        Err(e) => {
+            eprintln!("ERR: {e}");
+            std::process::exit(1)
+        }
     }
 }

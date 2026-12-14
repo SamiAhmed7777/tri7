@@ -11,7 +11,8 @@ fn main() {
     let wallet_path = args.get(1).cloned().unwrap_or_default();
     let db_path = args.get(2).cloned().unwrap_or_default();
 
-    let (rows, n) = tri7_core::keytool::dump_wallet(std::path::Path::new(&wallet_path)).expect("wallet");
+    let (rows, n) =
+        tri7_core::keytool::dump_wallet(std::path::Path::new(&wallet_path)).expect("wallet");
     let addrs: Vec<String> = rows.iter().map(|r| r.address.clone()).collect();
     println!("wallet rows: {} | addresses: {}", n, addrs.len());
 

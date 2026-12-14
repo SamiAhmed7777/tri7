@@ -1240,12 +1240,28 @@ fn daemon_tip(
     pass: &str,
     timeout: Duration,
 ) -> Result<(i64, String), String> {
-    let c = rpc_call(host, port, user, pass, "getblockcount", serde_json::json!([]), timeout)?;
+    let c = rpc_call(
+        host,
+        port,
+        user,
+        pass,
+        "getblockcount",
+        serde_json::json!([]),
+        timeout,
+    )?;
     let n = c
         .get("result")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| format!("getblockcount: unexpected reply {}", c))?;
-    let b = rpc_call(host, port, user, pass, "getbestblockhash", serde_json::json!([]), timeout)?;
+    let b = rpc_call(
+        host,
+        port,
+        user,
+        pass,
+        "getbestblockhash",
+        serde_json::json!([]),
+        timeout,
+    )?;
     let s = b
         .get("result")
         .and_then(|v| v.as_str())
@@ -1333,7 +1349,9 @@ fn p2p_submit(
         TcpStream::connect(addr).map_err(|e| format!("p2p connect {}: {}", addr, e))?;
     stream.set_nodelay(true).ok();
     stream.set_write_timeout(Some(Duration::from_secs(15))).ok();
-    stream.set_read_timeout(Some(Duration::from_millis(300))).ok();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .ok();
     let mut dec = tri7_core::p2p::MessageDecoder::new();
 
     // Handshake (the daemon is "be shy": it answers version+verack after ours).
@@ -1400,7 +1418,9 @@ fn p2p_submit(
                     peer_subver = v.user_agent.clone();
                     if !verack_sent {
                         let vf = tri7_core::p2p::encode_message("verack", &[])?;
-                        stream.write_all(&vf).map_err(|e| format!("send verack: {}", e))?;
+                        stream
+                            .write_all(&vf)
+                            .map_err(|e| format!("send verack: {}", e))?;
                         verack_sent = true;
                     }
                 }
@@ -1471,9 +1491,8 @@ fn submit_to_legacy_flow(
     let timeout = Duration::from_secs(30);
 
     // ---- guard: the daemon must still sit on the tip we built on ----------
-    let (cnt, best) =
-        daemon_tip(rpc_host, rpc_port, rpc_user, rpc_pass, timeout)
-            .map_err(|e| format!("daemon tip probe: {}", e))?;
+    let (cnt, best) = daemon_tip(rpc_host, rpc_port, rpc_user, rpc_pass, timeout)
+        .map_err(|e| format!("daemon tip probe: {}", e))?;
     if cnt != tip_height as i64 || !best.eq_ignore_ascii_case(tip_hash) {
         let why = format!(
             "daemon tip moved (getblockcount={} getbestblockhash={}) — refusing to submit a block built on h{} {}",
@@ -1659,7 +1678,6 @@ fn verify_acceptance(
 }
 
 #[cfg(test)]
-
 #[cfg(test)]
 mod maturity_row_tests {
     use super::*;

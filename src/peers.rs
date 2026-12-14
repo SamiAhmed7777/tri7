@@ -265,9 +265,7 @@ impl PeerStore {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     last = Some(e);
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        50 * (attempt + 1) as u64,
-                    ));
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1) as u64));
                 }
             }
         }
@@ -347,8 +345,7 @@ impl PeerStore {
         }
         let before = self.peers.len();
         let idents = self.self_idents.clone();
-        self.peers
-            .retain(|e| !idents.iter().any(|s| *s == e.host));
+        self.peers.retain(|e| !idents.iter().any(|s| *s == e.host));
         let removed = before - self.peers.len();
         if removed > 0 {
             self.dirty = true;
@@ -363,14 +360,7 @@ impl PeerStore {
     /// entries keep their original source unless it was never named.
     /// Keeps the store capped: on overflow the worst entry (lowest score)
     /// is evicted.
-    pub fn upsert(
-        &mut self,
-        host: &str,
-        port: u16,
-        services: u64,
-        source: &str,
-        now: u64,
-    ) -> bool {
+    pub fn upsert(&mut self, host: &str, port: u16, services: u64, source: &str, now: u64) -> bool {
         if host.is_empty() || self.is_self(host) {
             return false;
         }
@@ -489,8 +479,7 @@ impl PeerStore {
     /// (the legacy verb errors on remove of an unknown node).
     pub fn remove(&mut self, host: &str, port: u16) -> bool {
         let before = self.peers.len();
-        self.peers
-            .retain(|e| !(e.host == host && e.port == port));
+        self.peers.retain(|e| !(e.host == host && e.port == port));
         let removed = self.peers.len() != before;
         if removed {
             self.dirty = true;
@@ -544,7 +533,10 @@ impl PeerStore {
             .take(cap)
             .filter_map(|e| {
                 let addr = WireAddr::from_store_key(&e.host, e.port, e.services)?;
-                Some(AddrEntry { time: now.min(u32::MAX as u64) as u32, addr })
+                Some(AddrEntry {
+                    time: now.min(u32::MAX as u64) as u32,
+                    addr,
+                })
             })
             .collect()
     }
@@ -554,11 +546,7 @@ impl PeerStore {
     /// exponential backoff (`fail_count` → 2^n seconds, capped at an hour),
     /// except seeds which are config-mandated and always surfaced last
     /// within their group. Returns `(host, port)` pairs ready to dial.
-    pub fn dial_order(
-        &self,
-        now: u64,
-        seeds: &[(String, u16)],
-    ) -> Vec<(String, u16)> {
+    pub fn dial_order(&self, now: u64, seeds: &[(String, u16)]) -> Vec<(String, u16)> {
         let mut answered: Vec<&PeerEntry> = Vec::new();
         let mut fresh: Vec<&PeerEntry> = Vec::new();
         for e in &self.peers {
@@ -586,10 +574,8 @@ impl PeerStore {
             let is_seed = seeds.iter().any(|(h, p)| h == &e.host && *p == e.port);
             (!is_seed, e.fail_count, e.host.clone())
         });
-        let mut out: Vec<(String, u16)> = answered
-            .iter()
-            .map(|e| (e.host.clone(), e.port))
-            .collect();
+        let mut out: Vec<(String, u16)> =
+            answered.iter().map(|e| (e.host.clone(), e.port)).collect();
         out.extend(fresh.iter().map(|e| (e.host.clone(), e.port)));
         // configured seeds not already known get appended (they are always
         // worth a try — the network's last resort)
@@ -630,7 +616,9 @@ fn in_backoff(e: &PeerEntry, now: u64) -> bool {
     if e.fail_count == 0 || e.last_fail == 0 {
         return false;
     }
-    let delay = 1u64.checked_shl(e.fail_count.min(63) as u32).unwrap_or(u64::MAX);
+    let delay = 1u64
+        .checked_shl(e.fail_count.min(63) as u32)
+        .unwrap_or(u64::MAX);
     let delay = delay.min(3600);
     now.saturating_sub(e.last_fail) < delay
 }
@@ -642,10 +630,8 @@ fn in_backoff(e: &PeerEntry, now: u64) -> bool {
 mod tests {
     use super::*;
 
-    const KEY_A: &str =
-        "35eb13d77044da2f29c189e519139e0b04544db8081ee8edd1db859cd2edf1cb";
-    const KEY_B: &str =
-        "1111111111111111111111111111111111111111111111111111111111111111";
+    const KEY_A: &str = "35eb13d77044da2f29c189e519139e0b04544db8081ee8edd1db859cd2edf1cb";
+    const KEY_B: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
     /// The store file lives inside a guard directory (item 45) — bind it:
     /// `let (_dir, path) = tmp_path(..);` — so both die with the binding.
@@ -663,9 +649,23 @@ mod tests {
         store.set_self(&["myonion.onion".to_string(), KEY_A.to_string()]);
         store.upsert(KEY_B, 24113, 1, "addr", 1000);
         store.record_ok(KEY_B, 24113, 1100);
-        store.upsert("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion", 24113, 1, "seed", 1000);
-        store.record_fail("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion", 24113, 1050);
-        store.record_fail("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion", 24113, 1060);
+        store.upsert(
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion",
+            24113,
+            1,
+            "seed",
+            1000,
+        );
+        store.record_fail(
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion",
+            24113,
+            1050,
+        );
+        store.record_fail(
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion",
+            24113,
+            1060,
+        );
         store.save(&path).unwrap();
 
         let loaded = PeerStore::load(&path);
@@ -760,7 +760,10 @@ mod tests {
         // shutdown-drop path: flush persists the pending merge
         store.flush().unwrap();
         let reloaded = PeerStore::load(&path);
-        assert!(reloaded.contains(KEY_B, 24113), "flushed merge reaches disk");
+        assert!(
+            reloaded.contains(KEY_B, 24113),
+            "flushed merge reaches disk"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -780,7 +783,11 @@ mod tests {
             "addr",
             100,
         );
-        store.record_ok("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24113, 1000);
+        store.record_ok(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24113,
+            1000,
+        );
         // C: never answered, one failure (ready: backoff 2s < 4000-2000)
         let c = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7777.onion";
         store.upsert(c, 24113, 1, "addr", 100);
@@ -799,7 +806,10 @@ mod tests {
         let names: Vec<&str> = order.iter().map(|(h, _)| h.as_str()).collect();
         // best-seen: A (most recent ok) before B; C ready; D skipped (backoff); seed appended
         assert_eq!(names[0], KEY_A);
-        assert_eq!(names[1], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion");
+        assert_eq!(
+            names[1],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion"
+        );
         assert_eq!(names[2], c);
         assert!(names.contains(&"gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion"));
         assert!(!names.contains(&d), "backed-off peer must be skipped");
@@ -834,9 +844,18 @@ mod tests {
         let host_b = onion_b.onion_hostname().unwrap();
         let clear = WireAddr::ipv4(10, 0, 0, 1, 24113, 1);
         let entries = vec![
-            AddrEntry { time: 10, addr: onion_a.clone() }, // self → skipped
-            AddrEntry { time: 11, addr: onion_b.clone() }, // kept
-            AddrEntry { time: 12, addr: clear },           // Tor-only → skipped
+            AddrEntry {
+                time: 10,
+                addr: onion_a.clone(),
+            }, // self → skipped
+            AddrEntry {
+                time: 11,
+                addr: onion_b.clone(),
+            }, // kept
+            AddrEntry {
+                time: 12,
+                addr: clear,
+            }, // Tor-only → skipped
         ];
         let merged = store.merge_addr(&entries, 100);
         assert_eq!(merged, 1);
@@ -911,7 +930,10 @@ mod tests {
             (SEED.to_string(), 24113u16),
             "dial plan must contain B's .onion:24113"
         );
-        assert!(plan.iter().all(|(h, _)| h != &host_a), "A never dials itself");
+        assert!(
+            plan.iter().all(|(h, _)| h != &host_a),
+            "A never dials itself"
+        );
 
         // and B survives a store save/load (discovery persists restarts)
         let (_dir, path) = tmp_path("e2e-discovery");
@@ -959,7 +981,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         // record_unserved feeds the same backoff the dial order honours
         store.record_unserved(talker, 24113, 9_100);
-        assert!(store.peers().iter().any(|e| e.host == talker && e.fail_count == 1));
+        assert!(store
+            .peers()
+            .iter()
+            .any(|e| e.host == talker && e.fail_count == 1));
     }
 
     /// The 1000-entry cap holds on save and on upsert.
@@ -984,16 +1009,43 @@ mod tests {
     #[test]
     fn addnode_add_remove_on_the_store() {
         let mut store = PeerStore::default();
-        store.upsert("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24113, 1, "addnode", 100);
-        store.upsert("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7777.onion", 24113, 1, "addr", 100);
+        store.upsert(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24113,
+            1,
+            "addnode",
+            100,
+        );
+        store.upsert(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7777.onion",
+            24113,
+            1,
+            "addr",
+            100,
+        );
         // add of an existing endpoint is the legacy duplicate error
-        assert!(store.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24113));
-        assert!(!store.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24000));
+        assert!(store.contains(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24113
+        ));
+        assert!(!store.contains(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24000
+        ));
         // remove is per host AND port, and reports presence
-        assert!(store.remove("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24113));
-        assert!(!store.remove("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion", 24113));
+        assert!(store.remove(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24113
+        ));
+        assert!(!store.remove(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5555.onion",
+            24113
+        ));
         assert_eq!(store.len(), 1);
-        assert_eq!(store.peers()[0].host, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7777.onion");
+        assert_eq!(
+            store.peers()[0].host,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7777.onion"
+        );
     }
 
     /// HIGH-4a (dual-stack directive): `merge_addr` accepts i2p (GarliCat /
@@ -1019,16 +1071,28 @@ mod tests {
         let clear = WireAddr::ipv4(192, 168, 1, 5, 24113, crate::p2p::NODE_NETWORK);
         let merged = store.merge_addr(
             &[
-                AddrEntry { time: 1, addr: i2p_addr.clone() },
-                AddrEntry { time: 2, addr: onion.clone() },
-                AddrEntry { time: 3, addr: clear },
+                AddrEntry {
+                    time: 1,
+                    addr: i2p_addr.clone(),
+                },
+                AddrEntry {
+                    time: 2,
+                    addr: onion.clone(),
+                },
+                AddrEntry {
+                    time: 3,
+                    addr: clear,
+                },
             ],
             100,
         );
         assert_eq!(merged, 2, "i2p + tor merge, clearnet rejected");
         assert_eq!(store.len(), 2);
         let hosts: Vec<&str> = store.peers().iter().map(|e| e.host.as_str()).collect();
-        assert!(hosts.contains(&i2p_host.as_str()), "i2p keyed by b32 hostname");
+        assert!(
+            hosts.contains(&i2p_host.as_str()),
+            "i2p keyed by b32 hostname"
+        );
         assert!(hosts.contains(&onion_host.as_str()));
         // re-served over getaddr in wire form (the from_store_key inverse)
         let served = store.addr_entries(200, 1000);

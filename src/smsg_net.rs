@@ -30,10 +30,10 @@
 
 use crate::legacy::Reader;
 use crate::smsg::{
-    bucket_time_of, smsg_decrypt, smsg_decrypt_with_keys, smsg_encrypt_ex, smsg_validate,
-    seal_outbox_keys, token_of, unseal_outbox_keys, Bucket, DecryptedMessage, MessageStore,
-    SecureMessage, SmsgKey, SMSG_MAX_BUCKETS, SMSG_OK, SMSG_RETENTION, SMSG_TIME_LEEWAY,
-    FOLDER_INBOX, FOLDER_OUTBOX,
+    bucket_time_of, seal_outbox_keys, smsg_decrypt, smsg_decrypt_with_keys, smsg_encrypt_ex,
+    smsg_validate, token_of, unseal_outbox_keys, Bucket, DecryptedMessage, MessageStore,
+    SecureMessage, SmsgKey, FOLDER_INBOX, FOLDER_OUTBOX, SMSG_MAX_BUCKETS, SMSG_OK, SMSG_RETENTION,
+    SMSG_TIME_LEEWAY,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -470,13 +470,7 @@ impl SmsgEngine {
 
     /// Handle one inbound smsg command. Returns replies/requests to send.
     /// All failures are peer-local (logged + dropped), never node-fatal.
-    pub fn handle(
-        &self,
-        label: &str,
-        command: &str,
-        payload: &[u8],
-        now: i64,
-    ) -> Vec<SmsgNetMsg> {
+    pub fn handle(&self, label: &str, command: &str, payload: &[u8], now: i64) -> Vec<SmsgNetMsg> {
         let body = match dec_vch(payload) {
             Ok(b) => b,
             Err(e) => {
@@ -656,7 +650,12 @@ impl SmsgEngine {
             let have = st
                 .buckets
                 .get(&time)
-                .map(|b| b.tokens.contains(&crate::smsg::Token { timestamp: ts, sample }))
+                .map(|b| {
+                    b.tokens.contains(&crate::smsg::Token {
+                        timestamp: ts,
+                        sample,
+                    })
+                })
                 .unwrap_or(false);
             if !have {
                 want.push((ts, sample));
@@ -666,7 +665,8 @@ impl SmsgEngine {
             return vec![];
         }
         // lock the bucket while the pull is in flight (3 ticks)
-        st.locks.insert(time, (BUCKET_LOCK_TICKS, label.to_string()));
+        st.locks
+            .insert(time, (BUCKET_LOCK_TICKS, label.to_string()));
         vec![SmsgNetMsg {
             command: "smsgWant",
             payload: enc_vch(&build_token_body(time, &want)),
@@ -691,7 +691,10 @@ impl SmsgEngine {
             let off = 8 + i * 16;
             let ts = i64::from_le_bytes(body[off..off + 8].try_into().unwrap());
             let sample: [u8; 8] = body[off + 8..off + 16].try_into().unwrap();
-            let token = crate::smsg::Token { timestamp: ts, sample };
+            let token = crate::smsg::Token {
+                timestamp: ts,
+                sample,
+            };
             if !b.tokens.contains(&token) {
                 continue;
             }
@@ -739,9 +742,8 @@ impl SmsgEngine {
             if body.len() - off < crate::smsg::SMSG_HDR_LEN {
                 break;
             }
-            let payload_len = u32::from_le_bytes(
-                body[off + 100..off + 104].try_into().unwrap(),
-            ) as usize;
+            let payload_len =
+                u32::from_le_bytes(body[off + 100..off + 104].try_into().unwrap()) as usize;
             if body.len() - off < crate::smsg::SMSG_HDR_LEN + payload_len {
                 break;
             }
@@ -929,7 +931,10 @@ impl SmsgEngine {
     pub fn add_address(&self, address: &str, pubkey: &[u8]) -> Result<bool, String> {
         let h160 = address_to_hash160(address)?;
         if pubkey.len() != 33 {
-            return Err(format!("pubkey must be 33 bytes (compressed), got {}", pubkey.len()));
+            return Err(format!(
+                "pubkey must be 33 bytes (compressed), got {}",
+                pubkey.len()
+            ));
         }
         // sanity: the pubkey must hash to the address
         let derived = crate::wallet::pubkey_to_address(pubkey);
@@ -1093,7 +1098,8 @@ impl SmsgEngine {
         // wire-byte size per bucket, deduped by token exactly like the
         // in-memory token sets (a message stored in two folders counts once)
         let mut bytes: HashMap<i64, u64> = HashMap::new();
-        let mut seen: std::collections::BTreeSet<crate::smsg::Token> = std::collections::BTreeSet::new();
+        let mut seen: std::collections::BTreeSet<crate::smsg::Token> =
+            std::collections::BTreeSet::new();
         for folder in [FOLDER_RELAY, FOLDER_INBOX, FOLDER_OUTBOX] {
             let Ok(msgs) = self.store.list(folder) else {
                 continue;
@@ -1103,8 +1109,7 @@ impl SmsgEngine {
                     continue;
                 };
                 if seen.insert(t) {
-                    *bytes.entry(bucket_time_of(t.timestamp)).or_default() +=
-                        m.data.len() as u64;
+                    *bytes.entry(bucket_time_of(t.timestamp)).or_default() += m.data.len() as u64;
                 }
             }
         }
@@ -1198,9 +1203,8 @@ impl SmsgEngine {
     /// never fires; tri7 enforces the documented "publicKey does not match
     /// address" intent instead.
     pub fn add_key_json(&self, address: &str, public_key: &str) -> Value {
-        let fail = |reason: &str| {
-            json!({ "result": "Public key not added to db.", "reason": reason })
-        };
+        let fail =
+            |reason: &str| json!({ "result": "Public key not added to db.", "reason": reason });
         // rv 5: address is invalid (CTrianglesAddress::IsValid + GetKeyID)
         let h160 = match address_to_hash160(address) {
             Ok(h) => h,
@@ -1210,12 +1214,7 @@ impl SmsgEngine {
         // IsValid check; tri7 additionally requires an on-curve point, the
         // same validation add_address / learn_pubkey already apply)
         let pk = match crate::address::base58_decode(public_key) {
-            Ok(pk)
-                if pk.len() == 33
-                    && secp256k1::PublicKey::from_slice(&pk).is_ok() =>
-            {
-                pk
-            }
+            Ok(pk) if pk.len() == 33 && secp256k1::PublicKey::from_slice(&pk).is_ok() => pk,
             _ => return fail("publicKey is invalid."),
         };
         // rv 3: publicKey does not match address (hash160 check)
@@ -1436,7 +1435,10 @@ fn fmt_bucket_time(ts: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mth = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mth <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, mth, d, h, mi, s)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        y, mth, d, h, mi, s
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,7 +1516,10 @@ mod tests {
         assert_eq!(inv.len(), 20);
         assert_eq!(u32::from_le_bytes(inv[0..4].try_into().unwrap()), 1);
         assert_eq!(i64::from_le_bytes(inv[4..12].try_into().unwrap()), 1234);
-        assert_eq!(u32::from_le_bytes(inv[16..20].try_into().unwrap()), 0xdeadbeef);
+        assert_eq!(
+            u32::from_le_bytes(inv[16..20].try_into().unwrap()),
+            0xdeadbeef
+        );
         // show: u32 + 8-byte times
         let show = build_show_body(&[-5, 7]);
         assert_eq!(show.len(), 20);
@@ -1536,10 +1541,12 @@ mod tests {
         let (a, _a) = engine("pingpong-a", vec![k.a.clone()]);
         let now = now_i64();
         // store a message locally so A has a non-empty bucket
-        a.send_local(&k.a.address, &k.b.address, "hello", now).unwrap_err(); // no pubkey known yet — but store... must fail
-        // add B's key to A's addrbook
+        a.send_local(&k.a.address, &k.b.address, "hello", now)
+            .unwrap_err(); // no pubkey known yet — but store... must fail
+                           // add B's key to A's addrbook
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "hello", now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "hello", now)
+            .unwrap();
 
         // first contact → ping
         let ping = a.send_data_tick("peer-b", now).unwrap();
@@ -1555,7 +1562,9 @@ mod tests {
         assert_eq!(u32::from_le_bytes(body[0..4].try_into().unwrap()), 1);
         // after a match, no more invs until something changes
         a.handle("peer-b", "smsgMatch", &enc_vch(&build_match_body(now)), now);
-        assert!(a.send_data_tick("peer-b", now + SMSG_SEND_DELAY + 1).is_none());
+        assert!(a
+            .send_data_tick("peer-b", now + SMSG_SEND_DELAY + 1)
+            .is_none());
     }
 
     #[test]
@@ -1567,7 +1576,9 @@ mod tests {
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
 
         // A composes to B
-        let (ts, sample) = a.send_local(&k.a.address, &k.b.address, "round trip", now).unwrap();
+        let (ts, sample) = a
+            .send_local(&k.a.address, &k.b.address, "round trip", now)
+            .unwrap();
 
         // wire handshake both directions
         let p1 = a.send_data_tick("b", now).unwrap();
@@ -1607,7 +1618,13 @@ mod tests {
         assert_eq!(rows[0]["to"], k.b.address);
         assert_eq!(rows[0]["text"], "round trip");
         assert_eq!(rows[0]["read"], false);
-        assert_eq!(rows[0]["key"], hex(&inbox_key(&Token { timestamp: ts, sample })));
+        assert_eq!(
+            rows[0]["key"],
+            hex(&inbox_key(&Token {
+                timestamp: ts,
+                sample
+            }))
+        );
         // learn: B now knows A's pubkey
         let h160 = address_to_hash160(&k.a.address).unwrap();
         assert!(b.store.lookup_pubkey(&h160).unwrap().is_some());
@@ -1637,7 +1654,10 @@ mod tests {
         assert_eq!(rows[0]["to"], k.b.address, "outbox 'to' = recipient");
         // SENDER-SIDE DECRYPT (was the phase-7 disclosed gap): the row's
         // sealed keys open with the sending key, so 'from'/'text' are real.
-        assert_eq!(rows[0]["from"], k.a.address, "outbox 'from' = sending identity");
+        assert_eq!(
+            rows[0]["from"], k.a.address,
+            "outbox 'from' = sending identity"
+        );
         assert_eq!(rows[0]["text"], "to myself via outbox");
         assert_eq!(rows[0]["sent"], true);
         assert_eq!(rows[0]["read"], true, "own sends start read");
@@ -1667,7 +1687,10 @@ mod tests {
         // receiver view (packet + receiving key)
         let inbox = b.list_folder_json(FOLDER_INBOX, false).unwrap();
         let irow = &inbox.as_array().unwrap()[0];
-        assert_eq!(irow["text"], orow["text"], "sender and receiver see the same plaintext");
+        assert_eq!(
+            irow["text"], orow["text"],
+            "sender and receiver see the same plaintext"
+        );
         assert_eq!(irow["from"], k.a.address);
         assert_eq!(irow["sent"], false);
         // single-row open (GUI view) agrees too
@@ -1735,18 +1758,25 @@ mod tests {
         let (b, _b) = engine("rp-b", vec![k.b.clone()]);
         let now = now_i64();
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "first", now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "first", now)
+            .unwrap();
         // deliver directly (bypass handshake for brevity)
         let wire = a.store.list(FOLDER_RELAY).unwrap()[0].data.clone();
         let body = build_msg_body(bucket_time_of(now), &[wire]);
         b.handle("a", "smsgMsg", &enc_vch(&body), now);
         // B replies — pubkey learned from A's message signature
-        b.send_local(&k.b.address, &k.a.address, "second", now + 5).unwrap();
+        b.send_local(&k.b.address, &k.a.address, "second", now + 5)
+            .unwrap();
         let relay = b.store.list(FOLDER_RELAY).unwrap();
         assert_eq!(relay.len(), 2);
         let reply_wire = relay
             .iter()
-            .find(|m| crate::smsg::SecureMessage::from_wire(&m.data).unwrap().timestamp == now + 5)
+            .find(|m| {
+                crate::smsg::SecureMessage::from_wire(&m.data)
+                    .unwrap()
+                    .timestamp
+                    == now + 5
+            })
             .unwrap()
             .data
             .clone();
@@ -1785,7 +1815,12 @@ mod tests {
         assert_eq!(smsg_validate(&m), crate::smsg::SMSG_OK);
         let body = build_msg_body(bucket_time_of(now), &[wire]);
         b.handle("a", "smsgMsg", &enc_vch(&body), now);
-        let rows = b.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().clone();
+        let rows = b
+            .list_folder_json(FOLDER_INBOX, false)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["from"], "anon");
         assert_eq!(rows[0]["text"], "anon hello");
@@ -1859,8 +1894,7 @@ mod tests {
         a.add_address(&c.address, &c.pubkey_bytes()).unwrap();
 
         let attestation = "520000:0000000000000000abc123:2026-11-09T00:00:00Z";
-        let (sent, failed, failures) =
-            a.broadcast_local(&k.a.address, attestation, now).unwrap();
+        let (sent, failed, failures) = a.broadcast_local(&k.a.address, attestation, now).unwrap();
         assert_eq!(sent, 2, "one envelope per addrbook pubkey");
         assert_eq!(failed, 0);
         assert!(failures.is_empty());
@@ -1902,7 +1936,12 @@ mod tests {
         assert_eq!(failed, 2);
         assert_eq!(failures.len(), 2);
         for (addr, err) in &failures {
-            assert!(err.contains("not a wallet key"), "failures[{}]: {}", addr, err);
+            assert!(
+                err.contains("not a wallet key"),
+                "failures[{}]: {}",
+                addr,
+                err
+            );
         }
     }
 
@@ -1913,7 +1952,8 @@ mod tests {
         let now = now_i64();
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
         for i in 0..3 {
-            a.send_local(&k.a.address, &k.b.address, &format!("m{}", i), now + i).unwrap();
+            a.send_local(&k.a.address, &k.b.address, &format!("m{}", i), now + i)
+                .unwrap();
         }
         // same-bucket messages: tokens must all be in one bucket
         let bt = bucket_time_of(now);
@@ -1966,11 +2006,17 @@ mod tests {
         let now = now_i64();
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
         let text = "x".repeat(2000) + " tail with entropy 1234567890";
-        a.send_local(&k.a.address, &k.b.address, &text, now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, &text, now)
+            .unwrap();
         let wire = a.store.list(FOLDER_RELAY).unwrap()[0].data.clone();
         let body = build_msg_body(bucket_time_of(now), &[wire]);
         b.handle("a", "smsgMsg", &enc_vch(&body), now);
-        let rows = b.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().clone();
+        let rows = b
+            .list_folder_json(FOLDER_INBOX, false)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["text"].as_str().unwrap(), text.as_str());
     }
@@ -1981,8 +2027,15 @@ mod tests {
         let (a, _a) = engine("purge-a", vec![k.a.clone()]);
         let now = now_i64();
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "old", now - SMSG_RETENTION - 100).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "fresh", now).unwrap();
+        a.send_local(
+            &k.a.address,
+            &k.b.address,
+            "old",
+            now - SMSG_RETENTION - 100,
+        )
+        .unwrap();
+        a.send_local(&k.a.address, &k.b.address, "fresh", now)
+            .unwrap();
         let n = a.purge(now);
         // one message past retention, but it occupies BOTH the relay and
         // outbox folders — purge counts rows across folders
@@ -2017,10 +2070,16 @@ mod tests {
         // encrypt a payload FROM forger's key but to b (valid MAC — b is the
         // recipient) — decrypt recovers the real sender == claimed, so this
         // is the positive control; the NEGATIVE control lives in smsg.rs
-        let wire = crate::smsg::smsg_encrypt(Some(&forger), &k.b.pubkey_bytes(), "spoof", now).unwrap();
+        let wire =
+            crate::smsg::smsg_encrypt(Some(&forger), &k.b.pubkey_bytes(), "spoof", now).unwrap();
         let body = build_msg_body(bucket_time_of(now), &[wire]);
         b.handle("f", "smsgMsg", &enc_vch(&body), now);
-        let rows = b.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().clone();
+        let rows = b
+            .list_folder_json(FOLDER_INBOX, false)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["from"], forger.address);
     }
@@ -2045,7 +2104,8 @@ mod tests {
         a.send_data_tick("p1", now); // first contact → ping
         a.handle("p1", "smsgPong", &enc_vch(&[]), now);
         // give the engine a bucket so an enabled peer gets an inv
-        a.send_local(&k.a.address, &k.b.address, "hello toggle", now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "hello toggle", now)
+            .unwrap();
         assert!(a.send_data_tick("p1", now + SMSG_SEND_DELAY).is_some());
 
         a.disable();
@@ -2056,12 +2116,18 @@ mod tests {
         assert_eq!(out.unwrap().command, "smsgDisabled");
         assert!(a.send_data_tick("p1", now + 12).is_none());
         // inbound data is refused while disabled (no pong, no storage)
-        assert!(a.handle("p1", "smsgPing", &enc_vch(&[]), now + 13).is_empty());
+        assert!(a
+            .handle("p1", "smsgPing", &enc_vch(&[]), now + 13)
+            .is_empty());
         let wire = crate::smsg::smsg_encrypt(Some(&k.b), &k.a.pubkey_bytes(), "x", now).unwrap();
         let body = build_msg_body(bucket_time_of(now), &[wire]);
         a.handle("p1", "smsgMsg", &enc_vch(&body), now + 14);
         assert_eq!(
-            a.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().len(),
+            a.list_folder_json(FOLDER_INBOX, false)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
             0,
             "disabled engine must not deliver"
         );
@@ -2077,7 +2143,8 @@ mod tests {
         let now = now_i64();
         a.send_data_tick("p1", now);
         a.handle("p1", "smsgPong", &enc_vch(&[]), now);
-        a.send_local(&k.a.address, &k.b.address, "again", now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "again", now)
+            .unwrap();
 
         a.disable();
         a.enable(now + 60);
@@ -2137,14 +2204,24 @@ mod tests {
         let (a, _a) = engine("scanb", vec![k.a.clone(), k.b.clone()]);
         let now = now_i64();
         // a local send lands in outbox + relay but NOT the inbox
-        a.send_local(&k.a.address, &k.b.address, "rescan me", now).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "rescan me", now)
+            .unwrap();
         assert_eq!(
-            a.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().len(),
+            a.list_folder_json(FOLDER_INBOX, false)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
             0
         );
         let found = a.scan_buckets(now + 1);
         assert_eq!(found, 1);
-        let rows = a.list_folder_json(FOLDER_INBOX, false).unwrap().as_array().unwrap().clone();
+        let rows = a
+            .list_folder_json(FOLDER_INBOX, false)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["to"], serde_json::json!(k.b.address));
         // idempotent: a second scan finds nothing new
@@ -2254,8 +2331,10 @@ mod tests {
         let (a, _a) = engine("bksh", vec![k.a.clone()]);
         let now = now_i64();
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "one", now).unwrap();
-        a.send_local(&k.a.address, &k.b.address, "two", now + 1).unwrap();
+        a.send_local(&k.a.address, &k.b.address, "one", now)
+            .unwrap();
+        a.send_local(&k.a.address, &k.b.address, "two", now + 1)
+            .unwrap();
 
         let bt = bucket_time_of(now);
         let stats = a.buckets_stats_json();

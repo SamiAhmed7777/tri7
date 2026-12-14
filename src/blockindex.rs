@@ -345,7 +345,11 @@ fn adopt_lineage(
             // thread's height backwards, so heights are NOT monotonic along
             // the file and a "stop below the band" shortcut would leave
             // stale slots.
-            for slot in height_off.iter_mut().take(last as usize + 1).skip(first as usize) {
+            for slot in height_off
+                .iter_mut()
+                .take(last as usize + 1)
+                .skip(first as usize)
+            {
                 *slot = HEIGHT_GAP;
             }
             for h in heights_by_seq.iter_mut().take(seq as usize) {
@@ -399,8 +403,13 @@ pub fn build_index(
     let mut torn_tail: Option<u64> = None;
     // hash -> height for the authoritative window, built ONCE. Scanning the
     // window per frame is O(frames x window) on a cold 2.2M-frame build.
-    let oracle_map: Option<std::collections::HashMap<Hash, u64>> =
-        oracle.map(|o| o.hashes.iter().enumerate().map(|(i, h)| (*h, o.base + i as u64)).collect());
+    let oracle_map: Option<std::collections::HashMap<Hash, u64>> = oracle.map(|o| {
+        o.hashes
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (*h, o.base + i as u64))
+            .collect()
+    });
 
     loop {
         let frame_off = off;
@@ -910,7 +919,11 @@ pub fn load_caches(
         heights_ok: c_heights_ok,
         skipped_frames: 0,
         fork_adopted: 0,
-        torn_tail: if c_torn == u64::MAX { None } else { Some(c_torn) },
+        torn_tail: if c_torn == u64::MAX {
+            None
+        } else {
+            Some(c_torn)
+        },
     }))
 }
 
@@ -1140,9 +1153,7 @@ fn log_resync(from: u64, to: u64) {
     };
     if !g.contains(&from) {
         g.push(from);
-        eprintln!(
-            "blockstore: resync — skipped debris at offset {from}, resumed at frame {to}"
-        );
+        eprintln!("blockstore: resync — skipped debris at offset {from}, resumed at frame {to}");
     }
 }
 
@@ -1297,7 +1308,10 @@ impl BlockStore {
     /// serve nothing at all until the adopted branch re-fills them (the
     /// chain-tip guard makes even the legacy map inert for those heights).
     pub fn drop_chain_slots_above(&self, height: u64) {
-        self.chain_slots.write().unwrap().retain(|h, _| *h <= height);
+        self.chain_slots
+            .write()
+            .unwrap()
+            .retain(|h, _| *h <= height);
         let mut tip = self.chain_tip.lock().unwrap();
         if let Some(t) = *tip {
             if t > height {
@@ -1332,7 +1346,10 @@ impl BlockStore {
     /// base is served from the frozen build-time map; the overlay tail stays
     /// bounded over long runs).
     pub fn drop_chain_slots_below(&self, height: u64) {
-        self.chain_slots.write().unwrap().retain(|h, _| *h >= height);
+        self.chain_slots
+            .write()
+            .unwrap()
+            .retain(|h, _| *h >= height);
     }
 
     /// Registered chain tip (None = no live chain seeded; legacy semantics).
@@ -1345,7 +1362,8 @@ impl BlockStore {
     }
 
     pub fn stale_slot_hits(&self) -> u64 {
-        self.stale_slot_hits.load(std::sync::atomic::Ordering::Relaxed)
+        self.stale_slot_hits
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Cache-ONLY load: swap in the on-disk cache when it matches the blocks
@@ -1584,7 +1602,8 @@ impl BlockStore {
                     let mut i = 0usize;
                     while i + 8 <= buf.len() {
                         let magic = u32::from_le_bytes(buf[i..i + 4].try_into().unwrap());
-                        let len = u32::from_le_bytes(buf[i + 4..i + 8].try_into().unwrap()) as usize;
+                        let len =
+                            u32::from_le_bytes(buf[i + 4..i + 8].try_into().unwrap()) as usize;
                         if magic == FRAME_MAGIC && len > 0 && len <= MAX_FRAME {
                             let found = scan + i as u64;
                             if let Ok(body) = Self::read_frame_strict(inner, found) {
@@ -1747,8 +1766,8 @@ impl BlockStore {
                     let h = header_hash(&body)?;
                     if &h == hash {
                         let block = Self::parse_frame(&body)?;
-                        let height =
-                            self.on_active_chain(f.height.or(inner.blocks.height_of_seq(f.seq)), &h);
+                        let height = self
+                            .on_active_chain(f.height.or(inner.blocks.height_of_seq(f.seq)), &h);
                         return Ok(Some(BlockHit {
                             block,
                             hash: h,
@@ -1912,7 +1931,10 @@ impl BlockStore {
         self.stale_slot_hits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fresh = {
-            let mut s = self.stale_slots_seen.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = self
+                .stale_slots_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if s.len() > 8192 {
                 // audit trail bound: a pathological store would grow the set
                 // without limit — clearing it only re-logs recent heights
@@ -2282,9 +2304,7 @@ impl BlockStore {
             return Ok(hash); // already on disk — nothing new to store
         }
         if !inner.writable.load(Ordering::SeqCst) {
-            return Err(
-                "blocks file is not writable (append needs a tri7-owned blk file)".into(),
-            );
+            return Err("blocks file is not writable (append needs a tri7-owned blk file)".into());
         }
         let f = &inner.file;
         let mut frame = Vec::with_capacity(8 + body.len());
@@ -2307,22 +2327,22 @@ impl BlockStore {
             .map_err(|_| "append: append lock poisoned".to_string())?;
         let torn_cut = inner.torn_tail.lock().map(|c| *c).unwrap_or(None);
         if let Some(cut) = torn_cut {
-                let cur = fh
-                    .metadata()
-                    .map_err(|e| format!("append: stat: {}", e))?
-                    .len();
-                if cur > cut {
-                    eprintln!(
-                        "[blockidx] cutting {} byte(s) of torn tail at offset {} before append",
-                        cur - cut,
-                        cut
-                    );
-                    fh.set_len(cut)
-                        .map_err(|e| format!("append: truncate torn tail: {}", e))?;
-                }
-                if let Ok(mut t) = inner.torn_tail.lock() {
-                    *t = None;
-                }
+            let cur = fh
+                .metadata()
+                .map_err(|e| format!("append: stat: {}", e))?
+                .len();
+            if cur > cut {
+                eprintln!(
+                    "[blockidx] cutting {} byte(s) of torn tail at offset {} before append",
+                    cur - cut,
+                    cut
+                );
+                fh.set_len(cut)
+                    .map_err(|e| format!("append: truncate torn tail: {}", e))?;
+            }
+            if let Ok(mut t) = inner.torn_tail.lock() {
+                *t = None;
+            }
         }
         let off = fh
             .metadata()
@@ -2499,9 +2519,7 @@ impl BlockStore {
             return Ok(hash); // already on disk — nothing new to store
         }
         if !inner.writable.load(Ordering::SeqCst) {
-            return Err(
-                "blocks file is not writable (append needs a tri7-owned blk file)".into(),
-            );
+            return Err("blocks file is not writable (append needs a tri7-owned blk file)".into());
         }
         let f = &inner.file;
         let mut frame = Vec::with_capacity(8 + body.len());
@@ -2524,22 +2542,22 @@ impl BlockStore {
             .map_err(|_| "append: append lock poisoned".to_string())?;
         let torn_cut = inner.torn_tail.lock().map(|c| *c).unwrap_or(None);
         if let Some(cut) = torn_cut {
-                let cur = fh
-                    .metadata()
-                    .map_err(|e| format!("append: stat: {}", e))?
-                    .len();
-                if cur > cut {
-                    eprintln!(
-                        "[blockidx] cutting {} byte(s) of torn tail at offset {} before append",
-                        cur - cut,
-                        cut
-                    );
-                    fh.set_len(cut)
-                        .map_err(|e| format!("append: truncate torn tail: {}", e))?;
-                }
-                if let Ok(mut t) = inner.torn_tail.lock() {
-                    *t = None;
-                }
+            let cur = fh
+                .metadata()
+                .map_err(|e| format!("append: stat: {}", e))?
+                .len();
+            if cur > cut {
+                eprintln!(
+                    "[blockidx] cutting {} byte(s) of torn tail at offset {} before append",
+                    cur - cut,
+                    cut
+                );
+                fh.set_len(cut)
+                    .map_err(|e| format!("append: truncate torn tail: {}", e))?;
+            }
+            if let Ok(mut t) = inner.torn_tail.lock() {
+                *t = None;
+            }
         }
         let off = fh
             .metadata()
@@ -2773,7 +2791,10 @@ mod tests {
         assert_eq!(again, hashes[3]);
 
         // the gap now serves by hash AND height; the tx inside is indexed
-        let hit3 = store.block_by_hash(&hashes[3]).unwrap().expect("gap filled");
+        let hit3 = store
+            .block_by_hash(&hashes[3])
+            .unwrap()
+            .expect("gap filled");
         assert_eq!(hit3.height, Some(3));
         let hit3h = store.block_by_height(3).unwrap().expect("by height");
         assert_eq!(hit3h.hash, hashes[3]);
@@ -2834,7 +2855,10 @@ mod tests {
         let again = store.append_block(body, Some(3)).expect("flush append");
         assert_eq!(again, hashes[3]);
 
-        let hit = store.block_by_height(3).unwrap().expect("served after ready");
+        let hit = store
+            .block_by_height(3)
+            .unwrap()
+            .expect("served after ready");
         assert_eq!(hit.hash, hashes[3]);
         let txid3 = txid(&hit.block.vtx[0]);
         let thit = store.tx_by_id(&txid3).unwrap().expect("tx indexed");
@@ -3134,7 +3158,10 @@ mod tests {
         // every height lookup now serves the chain's own body
         store.set_chain_slot(3, hashes[3]);
         let hit = store.block_by_height(3).unwrap().unwrap();
-        assert_eq!(hit.hash, hashes[3], "serving follows the chain, not arrival order");
+        assert_eq!(
+            hit.hash, hashes[3],
+            "serving follows the chain, not arrival order"
+        );
         assert_eq!(
             store.hash_at_height(3).unwrap().unwrap(),
             internal_to_display(&hashes[3]),
@@ -3328,7 +3355,10 @@ mod tests {
         let stale_hash = header_hash_ok(&frame_bytes(&b2_stale));
         store.set_chain_slot(2, stale_hash);
         let hit = store.block_by_height(2).unwrap().unwrap();
-        assert_eq!(hit.hash, stale_hash, "the chain's slot choice wins in-window too");
+        assert_eq!(
+            hit.hash, stale_hash,
+            "the chain's slot choice wins in-window too"
+        );
         assert_eq!(
             store.hash_at_height(2).unwrap().unwrap(),
             internal_to_display(&stale_hash)
@@ -3479,11 +3509,21 @@ mod tests {
         let mut frames = Vec::new();
         let mut canon: Vec<Hash> = Vec::new();
         let g = block([0u8; 32], vec![coin_tx(vec![0x51u8; 54], 50, vec![])]);
-        assert_eq!(frame_bytes(&g).len(), 8 + 200, "genesis frame must be 208 B");
+        assert_eq!(
+            frame_bytes(&g).len(),
+            8 + 200,
+            "genesis frame must be 208 B"
+        );
         let mut prev = header_hash_ok(&frame_bytes(&g));
         frames.extend_from_slice(&frame_bytes(&g));
         canon.push(prev);
-        let b1 = block(prev, vec![coin_tx(vec![], 0, vec![]), coin_tx(vec![], 1_000, vec![0x76])]);
+        let b1 = block(
+            prev,
+            vec![
+                coin_tx(vec![], 0, vec![]),
+                coin_tx(vec![], 1_000, vec![0x76]),
+            ],
+        );
         frames.extend_from_slice(&frame_bytes(&b1));
         prev = header_hash_ok(&frame_bytes(&b1));
         canon.push(prev);
@@ -3507,7 +3547,11 @@ mod tests {
             }
             let b = block(
                 prev,
-                vec![coin_tx(vec![0xc0 + i as u8], 7_777_777 - i as i64 * 7, vec![])],
+                vec![coin_tx(
+                    vec![0xc0 + i as u8],
+                    7_777_777 - i as i64 * 7,
+                    vec![],
+                )],
             );
             frames.extend_from_slice(&frame_bytes(&b));
             prev = header_hash_ok(&frame_bytes(&b));
@@ -3544,8 +3588,15 @@ mod tests {
         // the winner + its 2 pre-window children re-threaded, the loser de-heighted
         assert_eq!(build.fork_adopted, 4);
         assert_eq!(build.skipped_frames, 1, "only the loser is height-less");
-        assert_eq!(build.blocks.heights_by_seq, vec![0, 1, unset, 2, 3, 4, 5, 6]);
-        assert_eq!(build.blocks.height_off.len(), 7, "no hole: every height 0..=6 has a frame");
+        assert_eq!(
+            build.blocks.heights_by_seq,
+            vec![0, 1, unset, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            build.blocks.height_off.len(),
+            7,
+            "no hole: every height 0..=6 has a frame"
+        );
         // h2 → the WINNER's frame, not the loser's
         assert_eq!(build.blocks.offset_by_height(2), Some(winner_off));
         assert_ne!(winner_off, loser_off);
@@ -3565,9 +3616,15 @@ mod tests {
             Some(internal_to_display(&canon[2])),
             "getblockhash(2) = the canonical block"
         );
-        let loser = store.block_by_hash(&loser_hash).unwrap().expect("loser is stored");
+        let loser = store
+            .block_by_hash(&loser_hash)
+            .unwrap()
+            .expect("loser is stored");
         assert_eq!(loser.off, loser_off);
-        assert_eq!(loser.height, None, "getblock(loser) reports no active height");
+        assert_eq!(
+            loser.height, None,
+            "getblock(loser) reports no active height"
+        );
         assert_eq!(
             store.block_by_height(2).unwrap().unwrap().off,
             winner_off,
@@ -3583,7 +3640,10 @@ mod tests {
         store2.spawn_build(Some(oracle));
         wait_ready(&store2);
         assert_eq!(store2.block_by_height(2).unwrap().unwrap().hash, canon[2]);
-        assert_eq!(store2.block_by_hash(&loser_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store2.block_by_hash(&loser_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3603,9 +3663,15 @@ mod tests {
         let unset = HEIGHT_UNSET;
         let build = build_index(&path, Some(&oracle), &|_| {}).unwrap();
         assert!(build.heights_ok);
-        assert_eq!(build.fork_adopted, 0, "the thread reached the window: nothing to re-thread");
+        assert_eq!(
+            build.fork_adopted, 0,
+            "the thread reached the window: nothing to re-thread"
+        );
         assert_eq!(build.skipped_frames, 1);
-        assert_eq!(build.blocks.heights_by_seq, vec![0, 1, 2, 3, 4, 5, 6, unset]);
+        assert_eq!(
+            build.blocks.heights_by_seq,
+            vec![0, 1, 2, 3, 4, 5, 6, unset]
+        );
         assert_eq!(build.blocks.height_off.len(), 7);
         assert_eq!(build.blocks.offset_by_height(2), Some(winner_off));
 
@@ -3613,7 +3679,10 @@ mod tests {
         store.spawn_build(Some(oracle));
         wait_ready(&store);
         assert_eq!(store.block_by_height(2).unwrap().unwrap().hash, canon[2]);
-        assert_eq!(store.block_by_hash(&loser_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store.block_by_hash(&loser_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3649,7 +3718,10 @@ mod tests {
             store.hash_at_height(2).unwrap(),
             Some(internal_to_display(&canon[2]))
         );
-        assert_eq!(store.block_by_hash(&loser_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store.block_by_hash(&loser_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3675,8 +3747,15 @@ mod tests {
         assert_eq!(build.fork_adopted, 4);
         assert_eq!(build.skipped_frames, 3, "the loser + the 2 stale singles");
         // seq: 0 g, 1 b1, 2 loser, 3 winner, 4 stale, 5 child, 6 stale, 7..9 children
-        assert_eq!(build.blocks.heights_by_seq, vec![0, 1, unset, 2, unset, 3, unset, 4, 5, 6]);
-        assert_eq!(build.blocks.height_off.len(), 7, "no hole: every height 0..=6 has a frame");
+        assert_eq!(
+            build.blocks.heights_by_seq,
+            vec![0, 1, unset, 2, unset, 3, unset, 4, 5, 6]
+        );
+        assert_eq!(
+            build.blocks.height_off.len(),
+            7,
+            "no hole: every height 0..=6 has a frame"
+        );
         assert_eq!(build.blocks.offset_by_height(2), Some(winner_off));
         assert_eq!(build.blocks.tip_height(), Some(6));
 
@@ -3684,9 +3763,16 @@ mod tests {
         store.spawn_build(Some(oracle));
         wait_ready(&store);
         for h in 2..=6 {
-            assert_eq!(store.block_by_height(h).unwrap().unwrap().hash, canon[h as usize], "h{h}");
+            assert_eq!(
+                store.block_by_height(h).unwrap().unwrap().hash,
+                canon[h as usize],
+                "h{h}"
+            );
         }
-        assert_eq!(store.block_by_hash(&loser_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store.block_by_hash(&loser_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3706,7 +3792,10 @@ mod tests {
         for h in 1..=9u32 {
             let b = block(
                 *canon.last().unwrap(),
-                vec![coin_tx(vec![], 0, vec![]), coin_tx(vec![0x10 + h as u8], 1_000 * h as i64, vec![0x76])],
+                vec![
+                    coin_tx(vec![], 0, vec![]),
+                    coin_tx(vec![0x10 + h as u8], 1_000 * h as i64, vec![0x76]),
+                ],
             );
             canon.push(header_hash_ok(&frame_bytes(&b)));
             bodies.push(b);
@@ -3743,7 +3832,11 @@ mod tests {
             build.blocks.heights_by_seq,
             vec![0, 1, 2, 3, 4, unset, 5, 6, 8, 7, 9]
         );
-        assert_eq!(build.blocks.height_off.len(), 10, "every height 0..=9 has a frame");
+        assert_eq!(
+            build.blocks.height_off.len(),
+            10,
+            "every height 0..=9 has a frame"
+        );
         assert_eq!(build.blocks.tip_height(), Some(9));
         for h in 0..=9u64 {
             assert!(
@@ -3756,12 +3849,25 @@ mod tests {
         store.spawn_build(Some(oracle));
         wait_ready(&store);
         for h in 0..=9 {
-            assert_eq!(store.block_by_height(h).unwrap().unwrap().hash, canon[h as usize], "h{h}");
+            assert_eq!(
+                store.block_by_height(h).unwrap().unwrap().hash,
+                canon[h as usize],
+                "h{h}"
+            );
         }
         // the RPC read path (getblock <hash>): BOTH sides of the inversion
-        assert_eq!(store.block_by_hash(&canon[7]).unwrap().unwrap().height, Some(7));
-        assert_eq!(store.block_by_hash(&canon[8]).unwrap().unwrap().height, Some(8));
-        assert_eq!(store.block_by_hash(&loser_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store.block_by_hash(&canon[7]).unwrap().unwrap().height,
+            Some(7)
+        );
+        assert_eq!(
+            store.block_by_hash(&canon[8]).unwrap().unwrap().height,
+            Some(8)
+        );
+        assert_eq!(
+            store.block_by_hash(&loser_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3803,14 +3909,25 @@ mod tests {
         wait_ready(&store);
         // h3 is a Miss — never a neighbour's body
         assert!(store.block_by_height(3).unwrap().is_none(), "h3: Miss");
-        assert!(store.hash_at_height(3).unwrap().is_none(), "h3: getblockhash Miss");
+        assert!(
+            store.hash_at_height(3).unwrap().is_none(),
+            "h3: getblockhash Miss"
+        );
         // above the hole: the canonical blocks at their own heights
         for h in 4..=6 {
-            assert_eq!(store.block_by_height(h).unwrap().unwrap().hash, canon[h as usize], "h{h}");
+            assert_eq!(
+                store.block_by_height(h).unwrap().unwrap().hash,
+                canon[h as usize],
+                "h{h}"
+            );
         }
         // below the missing body: the documented limit — the first-arrival
         // loser still holds its claim there in THIS build
-        assert_eq!(store.block_by_height(2).unwrap().unwrap().hash, loser_hash, "(limit) h2");
+        assert_eq!(
+            store.block_by_height(2).unwrap().unwrap().hash,
+            loser_hash,
+            "(limit) h2"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3832,13 +3949,23 @@ mod tests {
         store.spawn_build(Some(oracle));
         wait_ready(&store);
         // before the overlay disagrees, the map's claim stands
-        assert_eq!(store.block_by_hash(&canon[2]).unwrap().unwrap().height, Some(2));
+        assert_eq!(
+            store.block_by_hash(&canon[2]).unwrap().unwrap().height,
+            Some(2)
+        );
         // a reorg at h2: the chain now holds another block there
         let other = block(canon[1], vec![coin_tx(vec![0x9d], 4_242_424, vec![])]);
         let other_hash = header_hash_ok(&frame_bytes(&other));
         assert_ne!(other_hash, canon[2]);
         for h in 0..=3 {
-            store.set_chain_slot(h, if h == 2 { other_hash } else { canon[h as usize] });
+            store.set_chain_slot(
+                h,
+                if h == 2 {
+                    other_hash
+                } else {
+                    canon[h as usize]
+                },
+            );
         }
         assert_eq!(
             store.block_by_hash(&canon[2]).unwrap().unwrap().height,
@@ -3846,11 +3973,17 @@ mod tests {
             "replaced block: no height"
         );
         // its parent (h1, still the chain's block) keeps its height
-        assert_eq!(store.block_by_hash(&canon[1]).unwrap().unwrap().height, Some(1));
+        assert_eq!(
+            store.block_by_hash(&canon[1]).unwrap().unwrap().height,
+            Some(1)
+        );
         // the window slid on past h2: that slot is gone → nothing left to
         // disprove the map, and its claim stands again
         store.drop_chain_slots_below(3);
-        assert_eq!(store.block_by_hash(&canon[2]).unwrap().unwrap().height, Some(2));
+        assert_eq!(
+            store.block_by_hash(&canon[2]).unwrap().unwrap().height,
+            Some(2)
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3884,15 +4017,23 @@ mod tests {
         let first_hash = header_hash_ok(&frame_bytes(&first));
         let second_hash = header_hash_ok(&frame_bytes(&second));
         assert_ne!(first_hash, second_hash);
-        store.append_block(&frame_bytes(&first)[8..], Some(7)).unwrap();
+        store
+            .append_block(&frame_bytes(&first)[8..], Some(7))
+            .unwrap();
         store.set_chain_slot(7, first_hash);
         assert_eq!(store.hash_at_height(7).unwrap(), Some(disp(&first_hash)));
 
         // reorg: roll back to the branch point (h6) — h7 serves nothing
         store.drop_chain_slots_above(6);
-        assert_eq!(store.hash_at_height(7).unwrap(), None, "rolled back: h7 is nobody's");
+        assert_eq!(
+            store.hash_at_height(7).unwrap(),
+            None,
+            "rolled back: h7 is nobody's"
+        );
         // the adopted child lands
-        store.append_block(&frame_bytes(&second)[8..], Some(7)).unwrap();
+        store
+            .append_block(&frame_bytes(&second)[8..], Some(7))
+            .unwrap();
         store.set_chain_slot(7, second_hash);
         // the live window slides past h7: the overlay is gone and the
         // appendix is all that is left — it must name the adopted block
@@ -3911,11 +4052,20 @@ mod tests {
 
         // ...and the abandoned block adopted AGAIN later re-states its claim
         store.drop_chain_slots_above(6);
-        store.append_block(&frame_bytes(&first)[8..], Some(7)).unwrap();
+        store
+            .append_block(&frame_bytes(&first)[8..], Some(7))
+            .unwrap();
         store.set_chain_slot(7, first_hash);
         store.drop_chain_slots_below(8);
-        assert_eq!(store.hash_at_height(7).unwrap(), Some(disp(&first_hash)), "re-accepted");
-        assert_eq!(store.block_by_hash(&second_hash).unwrap().unwrap().height, None);
+        assert_eq!(
+            store.hash_at_height(7).unwrap(),
+            Some(disp(&first_hash)),
+            "re-accepted"
+        );
+        assert_eq!(
+            store.block_by_hash(&second_hash).unwrap().unwrap().height,
+            None
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3927,9 +4077,30 @@ mod tests {
         let mk = |n: u8| [n; 32];
         // file: g(0) b1(1) L(2) | S(3, child of b1) W(4, child of b1) W1(5, child of W)
         let mut sides = SideFrames::new();
-        sides.insert(mk(20), SideFrame { parent: mk(1), off: 200, seq: 3 }); // S
-        sides.insert(mk(21), SideFrame { parent: mk(1), off: 300, seq: 4 }); // W
-        sides.insert(mk(22), SideFrame { parent: mk(21), off: 400, seq: 5 }); // W1
+        sides.insert(
+            mk(20),
+            SideFrame {
+                parent: mk(1),
+                off: 200,
+                seq: 3,
+            },
+        ); // S
+        sides.insert(
+            mk(21),
+            SideFrame {
+                parent: mk(1),
+                off: 300,
+                seq: 4,
+            },
+        ); // W
+        sides.insert(
+            mk(22),
+            SideFrame {
+                parent: mk(21),
+                off: 400,
+                seq: 5,
+            },
+        ); // W1
         let mut height_off = vec![10u64, 11, 12]; // g, b1, L on the thread
         height_off.resize(16, HEIGHT_GAP);
         let mut heights = vec![HEIGHT_UNSET; 256];
@@ -3937,7 +4108,7 @@ mod tests {
         heights[1] = 1;
         heights[2] = 2;
         let mut skipped = 3usize; // S, W, W1 refused
-        // oracle frame at h4 continues from W1 (h3) → W (h2): L (h2) is stranded
+                                  // oracle frame at h4 continues from W1 (h3) → W (h2): L (h2) is stranded
         let moved = adopt_lineage(
             &sides,
             &mk(22),
@@ -3952,7 +4123,10 @@ mod tests {
         assert_eq!(heights[4], 2, "W takes h2");
         assert_eq!(heights[5], 3, "W1 takes h3");
         assert_eq!(heights[2], HEIGHT_UNSET, "L stranded");
-        assert_eq!(heights[3], HEIGHT_UNSET, "stale sibling S stays height-less");
+        assert_eq!(
+            heights[3], HEIGHT_UNSET,
+            "stale sibling S stays height-less"
+        );
         assert_eq!(heights[1], 1, "the thread below the fork is untouched");
         assert_eq!(&height_off[..5], &[10, 11, 300, 400, HEIGHT_GAP]);
         assert_eq!(skipped, 2, "3 refused + 1 stranded - 2 adopted");
@@ -3979,7 +4153,12 @@ mod tests {
     fn journal_fixture(
         kept: usize,
         tag: &str,
-    ) -> (crate::testsupport::TestDir, PathBuf, Vec<Vec<u8>>, Vec<Hash>) {
+    ) -> (
+        crate::testsupport::TestDir,
+        PathBuf,
+        Vec<Vec<u8>>,
+        Vec<Hash>,
+    ) {
         let dir = tmpdir(tag);
         let path = dir.join("blk.dat");
         let g = block([0xAA; 32], vec![coin_tx(vec![0x11], 5_000_000, vec![])]);
@@ -4105,7 +4284,11 @@ mod tests {
 
         let (records, valid_len) = pending_journal_decode(&raw);
         assert_eq!(records.len(), 1);
-        assert_eq!(valid_len, good.len(), "the cut is at the end of the verified prefix");
+        assert_eq!(
+            valid_len,
+            good.len(),
+            "the cut is at the end of the verified prefix"
+        );
         assert_eq!(records[0], (bodies[2].clone(), Some(2)));
 
         let store = BlockStore::new(Some(path.clone()), Some(dir.join("idx")));

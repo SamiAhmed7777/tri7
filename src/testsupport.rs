@@ -35,7 +35,13 @@ fn next_seq() -> u64 {
 /// runtime values (a `/` would silently nest directories).
 fn sanitize(tag: &str) -> String {
     tag.chars()
-        .map(|c| if c == '/' || c == '\\' || c == '\0' { '_' } else { c })
+        .map(|c| {
+            if c == '/' || c == '\\' || c == '\0' {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -98,9 +104,8 @@ pub fn test_dir(tag: &str) -> TestDir {
         std::process::id(),
         next_seq()
     ));
-    std::fs::create_dir_all(&path).unwrap_or_else(|e| {
-        panic!("test_dir({tag}): create {:#?}: {e}", path.display())
-    });
+    std::fs::create_dir_all(&path)
+        .unwrap_or_else(|e| panic!("test_dir({tag}): create {:#?}: {e}", path.display()));
     TestDir(path)
 }
 
@@ -163,8 +168,15 @@ pub fn child_process(tag: &str, test: &str) -> Option<std::process::Output> {
             Err(e) => panic!("child process for {test}: {e}"),
         }
     };
-    let (stdout, stderr) = (out_pipe.join().unwrap_or_default(), err_pipe.join().unwrap_or_default());
-    let out = std::process::Output { status, stdout, stderr };
+    let (stdout, stderr) = (
+        out_pipe.join().unwrap_or_default(),
+        err_pipe.join().unwrap_or_default(),
+    );
+    let out = std::process::Output {
+        status,
+        stdout,
+        stderr,
+    };
     assert!(
         out.status.success(),
         "child {test} failed:\n{}\n{}",
@@ -205,7 +217,11 @@ mod tests {
     fn same_tag_never_aliases() {
         let a = test_dir("testsupport_alias");
         let b = test_dir("testsupport_alias");
-        assert_ne!(a.path(), b.path(), "unique per call, safe under the parallel runner");
+        assert_ne!(
+            a.path(),
+            b.path(),
+            "unique per call, safe under the parallel runner"
+        );
         std::fs::write(b.join("marker"), b"b").unwrap();
         assert!(b.join("marker").exists());
         assert!(!a.join("marker").exists());

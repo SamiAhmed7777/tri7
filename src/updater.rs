@@ -37,8 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // Constants
 // ===========================================================================
 
-pub const RELEASE_API_URL: &str =
-    "https://api.github.com/repos/SamiAhmed7777/tri7/releases/latest";
+pub const RELEASE_API_URL: &str = "https://api.github.com/repos/SamiAhmed7777/tri7/releases/latest";
 /// Periodic re-check cadence (Sami: "every 6h").
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// Size floor for any downloaded payload (a real installer/binary is MiB;
@@ -190,10 +189,7 @@ pub enum UpdateFlavor {
 impl UpdateFlavor {
     /// The release-asset name convention (CI uploads exactly these).
     pub fn asset_name(self, v: &Version) -> String {
-        let base = format!(
-            "CryptographicTriangles-{}",
-            v.to_string_short()
-        );
+        let base = format!("CryptographicTriangles-{}", v.to_string_short());
         match self {
             UpdateFlavor::WindowsInstaller => format!("{base}-win64-setup.exe"),
             UpdateFlavor::WindowsPortable => format!("{base}-win64-gui-portable.exe"),
@@ -445,8 +441,7 @@ pub fn pe_header_sanity(bytes: &[u8]) -> Result<(), String> {
     if &bytes[0..2] != b"MZ" {
         return Err("payload missing MZ (DOS) magic".into());
     }
-    let lfanew = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]])
-        as usize;
+    let lfanew = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
     if lfanew < 0x40 || lfanew + 4 > bytes.len() {
         return Err(format!("PE header offset out of range ({lfanew})"));
     }
@@ -490,7 +485,7 @@ pub fn macho_header_sanity(bytes: &[u8]) -> Result<(), String> {
     const MH_MAGIC_64: u32 = 0xfeedfacf; // 64-bit LE
     const MH_CIGAM_64: u32 = 0xcffaedfe; // 64-bit BE
     const FAT_MAGIC: u32 = 0xcafebabe; // universal BE (and java class — fine,
-    // it's a sanity gate under digest pinning, not a parser)
+                                       // it's a sanity gate under digest pinning, not a parser)
     const FAT_CIGAM: u32 = 0xbebafeca;
     let ok = matches!(
         le,
@@ -527,10 +522,7 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
     ar.set_overwrite(true);
     let out = dest_dir.join("tri7_wallet_gui");
     let mut extracted = false;
-    for entry in ar
-        .entries()
-        .map_err(|e| format!("read archive: {e}"))?
-    {
+    for entry in ar.entries().map_err(|e| format!("read archive: {e}"))? {
         let mut e = entry.map_err(|e| format!("archive entry: {e}"))?;
         if !e.header().entry_type().is_file() {
             continue;
@@ -704,21 +696,21 @@ impl UpdateState {
     pub fn in_memory() -> (UpdateState, crate::testsupport::TestDir) {
         let work_dir = crate::testsupport::test_dir("tri7-update-test");
         (
-        UpdateState {
-            phase: UpdatePhase::Idle,
-            release: None,
-            current: current_version(),
-            skipped: None,
-            last_check: None,
-            inflight: false,
-            check_manual: false,
-            downloaded: None,
-            persist_path: None,
-            work_dir: work_dir.path().to_path_buf(),
-            windows_install_root: None,
-            flavor_override: None,
-        },
-        work_dir,
+            UpdateState {
+                phase: UpdatePhase::Idle,
+                release: None,
+                current: current_version(),
+                skipped: None,
+                last_check: None,
+                inflight: false,
+                check_manual: false,
+                downloaded: None,
+                persist_path: None,
+                work_dir: work_dir.path().to_path_buf(),
+                windows_install_root: None,
+                flavor_override: None,
+            },
+            work_dir,
         )
     }
 
@@ -891,14 +883,12 @@ impl UpdateState {
         let flavor = self.resolve_flavor();
         let rel = self.release.clone().unwrap_or_default();
         let name = flavor.asset_name(&rel.version);
-        let pinned =
-            extract_digest_from_body(&rel.body, &name).or_else(|| {
-                // fall back to any digest line mentioning the asset stem
-                // (windows .exe / unix .tar.gz)
-                extract_digest_from_body(&rel.body, name.trim_end_matches(".exe")).or_else(
-                    || extract_digest_from_body(&rel.body, name.trim_end_matches(".tar.gz")),
-                )
-            });
+        let pinned = extract_digest_from_body(&rel.body, &name).or_else(|| {
+            // fall back to any digest line mentioning the asset stem
+            // (windows .exe / unix .tar.gz)
+            extract_digest_from_body(&rel.body, name.trim_end_matches(".exe"))
+                .or_else(|| extract_digest_from_body(&rel.body, name.trim_end_matches(".tar.gz")))
+        });
         (self.work_dir.join(&name), flavor, pinned)
     }
 
@@ -1246,7 +1236,11 @@ pub mod runtime {
         Ok(ureq::AgentBuilder::new()
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(60))
-            .user_agent(&format!("{}/{}", USER_AGENT_PREFIX, env!("CARGO_PKG_VERSION")))
+            .user_agent(&format!(
+                "{}/{}",
+                USER_AGENT_PREFIX,
+                env!("CARGO_PKG_VERSION")
+            ))
             .build())
     }
 
@@ -1261,8 +1255,7 @@ pub mod runtime {
         let text = resp
             .into_string()
             .map_err(|e| format!("github api read: {e}"))?;
-        let v: Value =
-            serde_json::from_str(&text).map_err(|e| format!("github api json: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("github api json: {e}"))?;
         parse_release_json(&v)
     }
 
@@ -1295,14 +1288,13 @@ pub mod runtime {
         let mut received: u64 = 0;
         let mut next_report: u64 = 512 * 1024;
         loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("read: {e}"))?;
+            let n = reader.read(&mut buf).map_err(|e| format!("read: {e}"))?;
             if n == 0 {
                 break;
             }
             use std::io::Write as _;
-            file.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("write: {e}"))?;
             received += n as u64;
             if received >= next_report {
                 next_report += 512 * 1024;
@@ -1464,7 +1456,10 @@ pub mod runtime {
         #[cfg(target_os = "macos")]
         let ok = std::process::Command::new("open").arg(url).spawn().is_ok();
         #[cfg(all(unix, not(target_os = "macos")))]
-        let ok = std::process::Command::new("xdg-open").arg(url).spawn().is_ok();
+        let ok = std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .is_ok();
         if ok {
             Ok(())
         } else {
@@ -1491,7 +1486,12 @@ mod tests {
     fn version_parses_basic_v_prefixed_and_prerelease() {
         assert_eq!(
             v("7.0.0"),
-            Version { major: 7, minor: 0, patch: 0, pre: None }
+            Version {
+                major: 7,
+                minor: 0,
+                patch: 0,
+                pre: None
+            }
         );
         assert_eq!(v("v7.0.2").to_string_short(), "7.0.2");
         assert_eq!(v(" 7.2.3-rc1 ").pre.as_deref(), Some("rc1"));
@@ -1622,18 +1622,25 @@ mod tests {
     fn parse_release_json_rejects_garbage() {
         assert!(parse_release_json(&serde_json::json!([])).is_err());
         assert!(parse_release_json(&serde_json::json!({"tag_name": "oops"})).is_err());
-        assert!(parse_release_json(&serde_json::json!({"tag_name": "v7.0.0", "draft": true, "assets": []})).is_err());
+        assert!(parse_release_json(
+            &serde_json::json!({"tag_name": "v7.0.0", "draft": true, "assets": []})
+        )
+        .is_err());
     }
 
     #[test]
     fn pick_asset_exact_and_per_platform() {
         let rel = sample_release();
         assert_eq!(
-            pick_asset(&rel, UpdateFlavor::WindowsInstaller).unwrap().name,
+            pick_asset(&rel, UpdateFlavor::WindowsInstaller)
+                .unwrap()
+                .name,
             "CryptographicTriangles-7.0.4-win64-setup.exe"
         );
         assert_eq!(
-            pick_asset(&rel, UpdateFlavor::WindowsPortable).unwrap().name,
+            pick_asset(&rel, UpdateFlavor::WindowsPortable)
+                .unwrap()
+                .name,
             "CryptographicTriangles-7.0.4-win64-gui-portable.exe"
         );
         assert_eq!(
@@ -1655,7 +1662,9 @@ mod tests {
         let mut rel = sample_release();
         rel.assets[0].name = "CryptographicTriangles-7.0.4-win64-setup.exe (1).exe".into();
         let a = pick_asset(&rel, UpdateFlavor::WindowsInstaller).expect("fallback match");
-        assert!(a.name.starts_with("CryptographicTriangles-7.0.4-win64-setup"));
+        assert!(a
+            .name
+            .starts_with("CryptographicTriangles-7.0.4-win64-setup"));
     }
 
     // ---- digest verification path ----
@@ -1696,7 +1705,10 @@ mod tests {
         let bytes = b"abc";
         // known sha256("abc")
         let h = sha256_hex(bytes);
-        assert_eq!(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            h,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert_eq!(verify_digest(bytes, Some(&h)), Ok(()));
         assert!(verify_digest(b"abd", Some(&h)).is_err());
         // TRI7-UPD-01: NO pin → FAIL CLOSED (a digest-less release must never
@@ -1822,7 +1834,10 @@ mod tests {
         st.request_download(false).unwrap();
         assert_eq!(
             st.phase,
-            UpdatePhase::Downloading { received: 0, total: 12345678 }
+            UpdatePhase::Downloading {
+                received: 0,
+                total: 12345678
+            }
         );
         // destination + pinned digest resolved for the worker thread
         let (dest, flavor, pinned) = st.download_started_meta();
@@ -1832,10 +1847,16 @@ mod tests {
             pinned.as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
-        st.handle_event(UpdateEvent::DownloadProgress { received: 4096, total: 12345678 });
+        st.handle_event(UpdateEvent::DownloadProgress {
+            received: 4096,
+            total: 12345678,
+        });
         assert_eq!(
             st.phase,
-            UpdatePhase::Downloading { received: 4096, total: 12345678 }
+            UpdatePhase::Downloading {
+                received: 4096,
+                total: 12345678
+            }
         );
         st.handle_event(UpdateEvent::DownloadDone(Ok(DownloadedUpdate {
             flavor: UpdateFlavor::WindowsInstaller,
@@ -2007,7 +2028,8 @@ mod tests {
         );
         // full identity (TaskPath + TaskName) persisted and used for restore
         assert!(
-            script.contains("$_.TaskPath + $_.TaskName") && script.contains("Stop-ScheduledTask -TaskPath"),
+            script.contains("$_.TaskPath + $_.TaskName")
+                && script.contains("Stop-ScheduledTask -TaskPath"),
             "FULL task identity is persisted and used for restoration"
         );
         // lifecycle (judge r11): the identity file is truncated at run start
@@ -2018,7 +2040,9 @@ mod tests {
             script.contains("break >") && !script.contains("del \"%~dp0update-tasks.txt\""),
             "identity file truncated at start, retained after restore"
         );
-        let restore = script.find("Start-ScheduledTask").expect("restoration present");
+        let restore = script
+            .find("Start-ScheduledTask")
+            .expect("restoration present");
         assert!(
             restore > script.find("start \"\"").unwrap(),
             "restoration happens after the relaunch"
@@ -2051,8 +2075,7 @@ mod tests {
             "the redirect precedes the echoed text"
         );
         assert!(
-            script.find("install-failed.marker").unwrap()
-                < script.rfind("start \"\"").unwrap(),
+            script.find("install-failed.marker").unwrap() < script.rfind("start \"\"").unwrap(),
             "the failure marker is written BEFORE the relaunch"
         );
         assert!(script.contains("start \"\""), "relaunch");
@@ -2154,7 +2177,8 @@ mod tests {
         h.set_size(payload.len() as u64);
         h.set_mode(0o755);
         h.set_cksum();
-        b.append_data(&mut h, "tri7_wallet_gui", payload.as_slice()).unwrap();
+        b.append_data(&mut h, "tri7_wallet_gui", payload.as_slice())
+            .unwrap();
         b.into_inner().unwrap().finish().unwrap();
         let out = extract_tarball_payload(&tar_path, &dir).expect("extract");
         assert_eq!(out, dir.join("tri7_wallet_gui"));
@@ -2169,7 +2193,8 @@ mod tests {
         let mut h2 = tar::Header::new_gnu();
         h2.set_size(junk.len() as u64);
         h2.set_cksum();
-        b2.append_data(&mut h2, "tri7_wallet_gui", junk.as_slice()).unwrap();
+        b2.append_data(&mut h2, "tri7_wallet_gui", junk.as_slice())
+            .unwrap();
         b2.into_inner().unwrap().finish().unwrap();
         assert!(extract_tarball_payload(&tar2, &dir).is_err());
         // an UNDER-SIZE payload must be rejected too
@@ -2181,7 +2206,8 @@ mod tests {
         let mut h3 = tar::Header::new_gnu();
         h3.set_size(small.len() as u64);
         h3.set_cksum();
-        b3.append_data(&mut h3, "tri7_wallet_gui", small.as_slice()).unwrap();
+        b3.append_data(&mut h3, "tri7_wallet_gui", small.as_slice())
+            .unwrap();
         b3.into_inner().unwrap().finish().unwrap();
         assert!(extract_tarball_payload(&tar3, &dir).is_err());
     }
@@ -2225,7 +2251,11 @@ mod live {
             rel.tag,
             rel.version,
             rel.name,
-            rel.assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+            rel.assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         // asset resolution per platform against the REAL release
         let setup = pick_asset(&rel, UpdateFlavor::WindowsInstaller)

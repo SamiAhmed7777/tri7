@@ -102,7 +102,11 @@ pub fn iv_for_mnemonic(salt: &[u8]) -> [u8; 16] {
 /// Decrypt an `hdcmnemonic` row written by `encrypt_wallet`. Symmetric with the
 /// write path: the IV comes from the mkey's salt, the key from the passphrase-
 /// unwrapped master key. Returns the mnemonic text.
-pub fn decrypt_mnemonic(crypted: &[u8], master_key: &[u8; KEY_SIZE], salt: &[u8]) -> Result<String, String> {
+pub fn decrypt_mnemonic(
+    crypted: &[u8],
+    master_key: &[u8; KEY_SIZE],
+    salt: &[u8],
+) -> Result<String, String> {
     let iv = iv_for_mnemonic(salt);
     let pt = decrypt(master_key, &iv, crypted)
         .map_err(|_| "hdcmnemonic: ciphertext did not decrypt".to_string())?;
@@ -322,7 +326,8 @@ pub fn encrypt_wallet(path: &std::path::Path, passphrase: &str) -> Result<Encryp
                     params![hk, val],
                 )
                 .ok();
-                tx.execute("DELETE FROM main WHERE key = ?1", params![mk2]).ok();
+                tx.execute("DELETE FROM main WHERE key = ?1", params![mk2])
+                    .ok();
                 mnemonic_done = true;
             }
         }
@@ -458,9 +463,7 @@ pub fn decrypt_wallet(
                 .to_vec()
         };
         if derived != pubkey {
-            return Err(
-                "wrong passphrase (a decrypted key does not match its public key)".into(),
-            );
+            return Err("wrong passphrase (a decrypted key does not match its public key)".into());
         }
         out.push((pubkey, s));
     }
@@ -472,7 +475,9 @@ pub fn decrypt_wallet(
 
 /// True when the wallet carries mkey/ckey rows.
 pub fn is_encrypted(path: &std::path::Path) -> bool {
-    let Ok(conn) = Connection::open(path) else { return false };
+    let Ok(conn) = Connection::open(path) else {
+        return false;
+    };
     let mut pk = Vec::new();
     push_cs(&mut pk, 4);
     pk.extend_from_slice(b"mkey");
@@ -484,7 +489,6 @@ pub fn is_encrypted(path: &std::path::Path) -> bool {
     .map(|n| n > 0)
     .unwrap_or(false)
 }
-
 
 /// Re-encrypt the master key under a new passphrase (legacy ChangePassphrase).
 /// The keys themselves are NOT re-encrypted: only the mkey row changes, exactly
@@ -536,10 +540,7 @@ pub fn change_passphrase(
 
 /// Strip encryption: rewrite every ckey row as a plaintext "key" row and delete
 /// mkey. Requires the passphrase and PROVES each secret against its pubkey.
-pub fn decrypt_wallet_file(
-    path: &std::path::Path,
-    passphrase: &str,
-) -> Result<usize, String> {
+pub fn decrypt_wallet_file(path: &std::path::Path, passphrase: &str) -> Result<usize, String> {
     let keys = decrypt_wallet(path, passphrase)?;
     let conn = Connection::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -631,7 +632,10 @@ mod tests {
         let der = encode_der_privkey(&secret, &pk.serialize().to_vec()).unwrap();
         conn.execute(
             "INSERT INTO main (key, value) VALUES (?1, ?2)",
-            [encode_key_keyblob(&pk.serialize().to_vec()), encode_key_value(&der)],
+            [
+                encode_key_keyblob(&pk.serialize().to_vec()),
+                encode_key_value(&der),
+            ],
         )
         .unwrap();
         path
@@ -665,7 +669,9 @@ mod tests {
         let secp = secp256k1::Secp256k1::signing_only();
         let sk = secp256k1::SecretKey::from_slice(secret).unwrap();
         assert_eq!(
-            secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize().to_vec(),
+            secp256k1::PublicKey::from_secret_key(&secp, &sk)
+                .serialize()
+                .to_vec(),
             *pubkey
         );
 
@@ -684,7 +690,6 @@ mod tests {
             err.contains("wrong passphrase") || err.starts_with("mkey: master key is"),
             "a wrong passphrase must be rejected, however it is rejected: {err}"
         );
-
     }
 
     /// The HD mnemonic must be encrypted under a DOMAIN-SEPARATED IV derived
@@ -738,7 +743,9 @@ mod tests {
         push_cs(&mut hk, 12);
         hk.extend_from_slice(b"hdcmnemonic");
         let row: Vec<u8> = conn
-            .query_row("SELECT value FROM main WHERE key = ?1", params![hk], |r| r.get(0))
+            .query_row("SELECT value FROM main WHERE key = ?1", params![hk], |r| {
+                r.get(0)
+            })
             .unwrap();
         let n = row[0] as usize;
         let ct = &row[1..1 + n];
@@ -751,7 +758,8 @@ mod tests {
         // ...and it is NOT the zero-IV ciphertext the old code wrote
         let zero_iv_ciphertext = encrypt(&master_key, &[0u8; 16], mnemonic.as_bytes());
         assert_ne!(
-            ct, &zero_iv_ciphertext[..],
+            ct,
+            &zero_iv_ciphertext[..],
             "the mnemonic must not be encrypted under a fixed zero IV"
         );
         assert_ne!(iv_for_mnemonic(&salt), [0u8; 16]);
@@ -788,7 +796,8 @@ mod uncompressed_tests {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(&format!(
                 "PRAGMA application_id = {};\nPRAGMA user_version = {};",
-                crate::wallet::WALLET_APP_ID, crate::wallet::WALLET_USER_VERSION
+                crate::wallet::WALLET_APP_ID,
+                crate::wallet::WALLET_USER_VERSION
             ))
             .unwrap();
             conn.execute_batch(
@@ -825,11 +834,8 @@ mod uncompressed_tests {
             let mut val = Vec::new();
             push_cs(&mut val, ct.len());
             val.extend_from_slice(&ct);
-            conn.execute(
-                "INSERT INTO main (key, value) VALUES (?1, ?2)",
-                [ck, val],
-            )
-            .unwrap();
+            conn.execute("INSERT INTO main (key, value) VALUES (?1, ?2)", [ck, val])
+                .unwrap();
         }
         let keys = decrypt_wallet(&path, "legacy pass").unwrap();
         assert_eq!(keys.len(), 1, "the uncompressed key must decrypt");

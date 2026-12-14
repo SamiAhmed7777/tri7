@@ -6,9 +6,7 @@
 //! (spacing) and §7 (shared components) verbatim.
 
 use eframe::egui;
-use egui::{
-    pos2, Color32, Rounding, Sense, Stroke, TextureHandle, TextStyle, Ui, Vec2,
-};
+use egui::{pos2, Color32, Rounding, Sense, Stroke, TextStyle, TextureHandle, Ui, Vec2};
 
 // ---------------------------------------------------------------------------
 // §3 Exact production palette
@@ -132,9 +130,9 @@ pub fn apply(ctx: &egui::Context) {
     // §4.1 explicit text styles (bundled font; family swap without layout change).
     style.text_styles = [
         (TextStyle::Heading, egui::FontId::proportional(25.0)), // page titles
-        (TextStyle::Body, egui::FontId::proportional(14.0)),   // body copy
+        (TextStyle::Body, egui::FontId::proportional(14.0)),    // body copy
         (TextStyle::Button, egui::FontId::proportional(14.0)),
-        (TextStyle::Small, egui::FontId::proportional(12.0)),  // small/meta
+        (TextStyle::Small, egui::FontId::proportional(12.0)), // small/meta
         (TextStyle::Monospace, egui::FontId::monospace(12.5)), // hashes, hex
     ]
     .into();
@@ -148,38 +146,39 @@ pub fn apply(ctx: &egui::Context) {
 // ---------------------------------------------------------------------------
 
 pub fn text_page_title(ui: &mut Ui, s: &str) {
-    ui.add(
-        egui::Label::new(egui::RichText::new(s).size(25.0).strong().color(TEXT_PRIMARY)),
-    );
+    ui.add(egui::Label::new(
+        egui::RichText::new(s)
+            .size(25.0)
+            .strong()
+            .color(TEXT_PRIMARY),
+    ));
 }
 
 pub fn text_subtitle(ui: &mut Ui, s: &str) {
-    ui.add(
-        egui::Label::new(egui::RichText::new(s).size(13.0).color(TEXT_SECONDARY)),
-    );
+    ui.add(egui::Label::new(
+        egui::RichText::new(s).size(13.0).color(TEXT_SECONDARY),
+    ));
 }
 
 pub fn text_section(ui: &mut Ui, s: &str) {
-    ui.add(
-        egui::Label::new(egui::RichText::new(s).size(15.0).strong().color(TEXT_PRIMARY)),
-    );
+    ui.add(egui::Label::new(
+        egui::RichText::new(s)
+            .size(15.0)
+            .strong()
+            .color(TEXT_PRIMARY),
+    ));
 }
 
 pub fn text_meta(ui: &mut Ui, s: &str) {
-    ui.add(
-        egui::Label::new(egui::RichText::new(s).size(12.0).color(TEXT_SECONDARY)),
-    );
+    ui.add(egui::Label::new(
+        egui::RichText::new(s).size(12.0).color(TEXT_SECONDARY),
+    ));
 }
 
 pub fn text_micro(ui: &mut Ui, s: &str) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(s)
-                .size(11.0)
-                .strong()
-                .color(TEXT_MUTED),
-        ),
-    );
+    ui.add(egui::Label::new(
+        egui::RichText::new(s).size(11.0).strong().color(TEXT_MUTED),
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +213,8 @@ pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::In
             // tables collapse into slivers (the broken Receive page bug).
             // `.inner` unwraps with_layout's own InnerResponse so the card's
             // declared return type stays InnerResponse<R> for callers.
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents).inner
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), add_contents)
+                .inner
         })
 }
 
@@ -254,10 +254,7 @@ pub fn card_hover<R>(
 // ---------------------------------------------------------------------------
 
 fn button_core(ui: &mut Ui, label: &str, height: f32) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label))
-            .min_size(Vec2::new(0.0, height)),
-    )
+    ui.add(egui::Button::new(egui::RichText::new(label)).min_size(Vec2::new(0.0, height)))
 }
 
 /// Primary: BRAND_RED / hover #F03A18 / pressed #C51B04, black semibold text.
@@ -526,11 +523,8 @@ pub fn disabled_input(ui: &mut Ui, width: f32, text: &str, why: &str) -> egui::R
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     ui.painter()
         .rect_filled(rect, Rounding::same(4.0), DISABLED_BG);
-    ui.painter().rect_stroke(
-        rect,
-        Rounding::same(4.0),
-        Stroke::new(1.0, BORDER_SUBTLE),
-    );
+    ui.painter()
+        .rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, BORDER_SUBTLE));
     ui.painter().galley(
         pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -555,9 +549,7 @@ pub fn nav_row(
 ) -> egui::Response {
     let size = Vec2::new(192.0, 40.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let hovered = resp.hovered() && resp.enabled();
     let fill = if selected || hovered {
         DEEP_RED
@@ -568,12 +560,16 @@ pub fn nav_row(
     if selected {
         // 3 px red left rail
         let rail = egui::Rect::from_min_size(rect.left_top(), Vec2::new(3.0, 40.0));
-        ui.painter().rect_filled(rail, Rounding::same(2.0), BRAND_RED);
+        ui.painter()
+            .rect_filled(rail, Rounding::same(2.0), BRAND_RED);
     }
     if resp.has_focus() {
         // keyboard focus: 1 px BRAND_RED inner stroke
-        ui.painter()
-            .rect_stroke(rect.shrink(1.0), Rounding::same(4.0), Stroke::new(1.0, BRAND_RED));
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            Rounding::same(4.0),
+            Stroke::new(1.0, BRAND_RED),
+        );
     }
     // icon 20×20 at x=12
     let icon_pos = pos2(rect.left() + 12.0, rect.center().y - 10.0);
@@ -606,12 +602,14 @@ pub fn nav_row(
     );
     // unread badge
     if let Some(n) = badge.filter(|n| *n > 0) {
-        let text = if n > 99 { "99+".to_string() } else { n.to_string() };
-        let galley = ui.painter().layout_no_wrap(
-            text,
-            egui::FontId::proportional(11.0),
-            Color32::BLACK,
-        );
+        let text = if n > 99 {
+            "99+".to_string()
+        } else {
+            n.to_string()
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text, egui::FontId::proportional(11.0), Color32::BLACK);
         let pad = 6.0;
         let w = galley.size().x + pad * 2.0;
         let pill = egui::Rect::from_min_size(
@@ -663,7 +661,11 @@ pub struct TableCol {
 
 impl TableCol {
     pub const fn new(label: &'static str, width: f32, right: bool) -> Self {
-        Self { label, width, right }
+        Self {
+            label,
+            width,
+            right,
+        }
     }
 }
 
@@ -688,8 +690,7 @@ pub fn table_header(ui: &mut Ui, cols: &[TableCol], total_width: f32) {
                         egui::FontId::proportional(12.0),
                         TEXT_SECONDARY,
                     );
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::hover());
                     let x = if c.right {
                         rect.right() - galley.size().x - 10.0
                     } else {
@@ -734,8 +735,7 @@ pub fn table_row<R>(
         pos2(rect.left(), rect.bottom() - 1.0),
         pos2(rect.right(), rect.bottom()),
     );
-    ui.painter()
-        .rect_filled(sep, Rounding::ZERO, BORDER_SUBTLE);
+    ui.painter().rect_filled(sep, Rounding::ZERO, BORDER_SUBTLE);
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), add)
 }
 
@@ -774,11 +774,10 @@ pub fn table_cell_text(
 /// that need interactive siblings).
 pub fn table_cell_widget(ui: &mut Ui, x: f32, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.allocate_new_ui(
-        egui::UiBuilder::new()
-            .max_rect(egui::Rect::from_min_size(
-                pos2(ui.max_rect().left() + x, ui.max_rect().top()),
-                Vec2::new(width, ui.max_rect().height()),
-            )),
+        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+            pos2(ui.max_rect().left() + x, ui.max_rect().top()),
+            Vec2::new(width, ui.max_rect().height()),
+        )),
         add,
     );
 }
@@ -804,10 +803,7 @@ pub fn row_click(ui: &mut Ui, height: f32) -> egui::Response {
 pub fn copyable_monospace(ui: &mut Ui, value: &str) -> bool {
     let mut copied = false;
     ui.horizontal(|ui| {
-        ui.add(
-            egui::Label::new(egui::RichText::new(value).monospace().color(TEXT_PRIMARY))
-                .wrap(),
-        );
+        ui.add(egui::Label::new(egui::RichText::new(value).monospace().color(TEXT_PRIMARY)).wrap());
         copied = ghost_button(ui, "copy").clicked();
     });
     copied
@@ -841,29 +837,20 @@ pub fn inline_notice(ui: &mut Ui, kind: Notice, title: &str, body: &str) {
         .rounding(Rounding::same(6.0))
         .inner_margin(egui::Margin::same(12.0))
         .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(title).strong().color(color),
-                ),
-            );
+            ui.add(egui::Label::new(
+                egui::RichText::new(title).strong().color(color),
+            ));
             if !body.is_empty() {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(body).size(13.0).color(TEXT_SECONDARY),
-                    )
-                    .wrap(),
+                    egui::Label::new(egui::RichText::new(body).size(13.0).color(TEXT_SECONDARY))
+                        .wrap(),
                 );
             }
         });
 }
 
 /// `empty_state` — intentional empty/loading state inside the table body.
-pub fn empty_state(
-    ui: &mut Ui,
-    icon: Option<&TextureHandle>,
-    title: &str,
-    body: &str,
-) {
+pub fn empty_state(ui: &mut Ui, icon: Option<&TextureHandle>, title: &str, body: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(24.0);
         if let Some(tex) = icon {
@@ -876,9 +863,7 @@ pub fn empty_state(
         ui.add(egui::Label::new(
             egui::RichText::new(title).strong().color(TEXT_SECONDARY),
         ));
-        ui.add(
-            egui::Label::new(egui::RichText::new(body).size(12.0).color(TEXT_MUTED)).wrap(),
-        );
+        ui.add(egui::Label::new(egui::RichText::new(body).size(12.0).color(TEXT_MUTED)).wrap());
         ui.add_space(24.0);
     });
 }
@@ -892,14 +877,9 @@ pub fn status_cluster(ui: &mut Ui, icon: Option<&TextureHandle>, label: &str, co
                 Vec2::splat(16.0),
             )));
         }
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(label)
-                    .size(11.0)
-                    .strong()
-                    .color(color),
-            ),
-        );
+        ui.add(egui::Label::new(
+            egui::RichText::new(label).size(11.0).strong().color(color),
+        ));
     });
     ui.add_space(4.0);
 }

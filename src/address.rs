@@ -194,7 +194,11 @@ pub fn address_to_payload(address: &str) -> Result<[u8; 21], String> {
     }
     let full = base58_decode(address)?;
     if full.len() != 25 {
-        return Err(format!("address {}: decoded length {}", address, full.len()));
+        return Err(format!(
+            "address {}: decoded length {}",
+            address,
+            full.len()
+        ));
     }
     let payload = &full[..21];
     let expect = &sha256d(payload)[..4];
@@ -370,8 +374,7 @@ mod tests {
         // string is not an address and can never equal a freshly-encoded one.
         for ch in SWEEP_ADDRESS_CORRUPTED.chars() {
             assert!(
-                "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-                    .contains(ch),
+                "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".contains(ch),
                 "char {ch} must be alphabet-legal for this corruption shape"
             );
         }

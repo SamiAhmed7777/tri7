@@ -88,7 +88,10 @@ fn main() {
         }
     }
     if list.len() > MAX_ADDRESSES {
-        eprintln!("error: {} addresses exceeds cap {MAX_ADDRESSES}", list.len());
+        eprintln!(
+            "error: {} addresses exceeds cap {MAX_ADDRESSES}",
+            list.len()
+        );
         exit(1);
     }
     for a in &list {

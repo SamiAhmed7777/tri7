@@ -157,8 +157,8 @@ pub struct UiConfig {
     /// Default FALSE: the weld's whole point — double-click starts the node
     /// inside the wallet. Attach is an explicit opt-in (fleet/advanced).
     pub attach_external: bool,
-    pub profile_dir: String,      // GUI side files (keystore/addressbook/options)
-    pub balances_path: String,    // phase-1e snapshot (explorer rich list)
+    pub profile_dir: String, // GUI side files (keystore/addressbook/options)
+    pub balances_path: String, // phase-1e snapshot (explorer rich list)
     pub explorer_endpoints: Vec<String>, // tried in order; 19112 native first
 }
 
@@ -168,10 +168,18 @@ impl Default for UiConfig {
         // on Windows (the hardcoded /root/... defaults made the Windows build
         // unusable — the load screen fought the operator with unix paths).
         if cfg!(windows) {
-            let appdata = std::env::var("APPDATA")
-                .unwrap_or_else(|_| format!("{}\\AppData\\Roaming", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".into())));
-            let local = std::env::var("LOCALAPPDATA")
-                .unwrap_or_else(|_| format!("{}\\AppData\\Local", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".into())));
+            let appdata = std::env::var("APPDATA").unwrap_or_else(|_| {
+                format!(
+                    "{}\\AppData\\Roaming",
+                    std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".into())
+                )
+            });
+            let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+                format!(
+                    "{}\\AppData\\Local",
+                    std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Public".into())
+                )
+            });
             UiConfig {
                 wallet_path: format!("{appdata}\\Triangles\\wallet.dat"),
                 wallet_path_explicit: false,
@@ -1397,7 +1405,10 @@ pub fn build_signed_send_with_book(
             // unrelated/unsignable P2SH with a log line (never wedge)
             match book.can_spend(&u.script) {
                 Ok(()) => {
-                    let redeem = book.redeem_for(&u.script).expect("can_spend passed").clone();
+                    let redeem = book
+                        .redeem_for(&u.script)
+                        .expect("can_spend passed")
+                        .clone();
                     let held = book.held_keys(&redeem);
                     let Some((secret, pubkey)) = held.first().cloned() else {
                         continue;
@@ -1450,7 +1461,12 @@ pub fn build_signed_send_with_book(
     // Legacy dialog wording (sendcoinsdialog.ui) — checked before selection so
     // the operator sees the exact legacy error, not the raw selector text.
     let pool_total: i64 = pool.iter().map(|u| u.value_sats).sum();
-    if req.amount_sats.checked_add(req.fee_sats).map(|t| t > pool_total).unwrap_or(true) {
+    if req
+        .amount_sats
+        .checked_add(req.fee_sats)
+        .map(|t| t > pool_total)
+        .unwrap_or(true)
+    {
         return Err("Insufficient funds!".into());
     }
     // Converge coins and fee with the SAME function the panel and validation
@@ -1466,11 +1482,8 @@ pub fn build_signed_send_with_book(
     if shape.fee < floor {
         let sum: i64 = shape.selected.iter().map(|c| c.value).sum();
         if sum < req.amount_sats + floor {
-            shape.selected = spend::select_utxos_covering_with_book(
-                &inputs,
-                req.amount_sats + floor,
-                book,
-            )?;
+            shape.selected =
+                spend::select_utxos_covering_with_book(&inputs, req.amount_sats + floor, book)?;
             shape.fee = floor;
             shape.n_inputs = shape.selected.len();
         }
@@ -1487,8 +1500,8 @@ pub fn build_signed_send_with_book(
             script_pubkey: dest_script,
         }],
         Some(change_script),
-        rate,   // size schedule
-        floor,  // the total the operator agreed to, honoured verbatim
+        rate,  // size schedule
+        floor, // the total the operator agreed to, honoured verbatim
         book,
         n_time,
         spend_height,

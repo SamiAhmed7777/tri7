@@ -259,7 +259,12 @@ fn main() {
 
     // ---- one-shot rotation (operator tooling; the unit runs --hold) ----
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
-        eprintln!("FAIL({}): create_dir_all {}: {}", EXIT_FAIL, state_dir.display(), e);
+        eprintln!(
+            "FAIL({}): create_dir_all {}: {}",
+            EXIT_FAIL,
+            state_dir.display(),
+            e
+        );
         std::process::exit(EXIT_FAIL);
     }
     let (secret, pub_hex) = identity_or_exit(&state_dir);
@@ -417,7 +422,9 @@ fn probe_conn(conn: &mut Option<ControlConn>, label: &str) -> bool {
 /// `DEL_ONION` on a held connection (best effort — dropping the connection
 /// kills an ephemeral service anyway).
 fn del_onion_on_conn(conn: &mut ControlConn, onion_address: &str) {
-    let id = onion_address.strip_suffix(".onion").unwrap_or(onion_address);
+    let id = onion_address
+        .strip_suffix(".onion")
+        .unwrap_or(onion_address);
     if let Err(e) = conn.command(&format!("DEL_ONION {}", id)) {
         log(&format!(
             "DEL_ONION {} failed ({}) — dropping the connection instead (an ephemeral service dies with it)",
@@ -572,13 +579,21 @@ fn rotate_in_process(
     let (new_addr, new_key, new_conn) = create_service(args, auth_src)?;
     let mut next = apply_rotation(st, new_addr, new_key, now, grace_days);
     next.identity_pub = pub_hex.to_string();
-    if let Err(e) =
-        announce_rotation(secret, pub_hex, &st.current, &next.current, now, next.grace_until)
-    {
+    if let Err(e) = announce_rotation(
+        secret,
+        pub_hex,
+        &st.current,
+        &next.current,
+        now,
+        next.grace_until,
+    ) {
         return Err(e); // new_conn dropped here: its service dies, nothing half-done
     }
     if let Err(e) = next.save(state_path) {
-        return Err(format!("save state: {} (the new service dies with its connection; retrying next tick)", e));
+        return Err(format!(
+            "save state: {} (the new service dies with its connection; retrying next tick)",
+            e
+        ));
     }
     log(&format!("state written: {}", state_path.display()));
     // commit the connections LAST — from here the rotation is done
@@ -600,7 +615,12 @@ fn hold_daemon(
     state_path: &std::path::Path,
 ) {
     if let Err(e) = std::fs::create_dir_all(state_dir) {
-        eprintln!("FAIL({}): create_dir_all {}: {}", EXIT_FAIL, state_dir.display(), e);
+        eprintln!(
+            "FAIL({}): create_dir_all {}: {}",
+            EXIT_FAIL,
+            state_dir.display(),
+            e
+        );
         std::process::exit(EXIT_FAIL);
     }
     let (secret, pub_hex) = identity_or_exit(state_dir);
@@ -635,7 +655,14 @@ fn hold_daemon(
                 current_key: key,
                 previous_key: None,
             };
-            if let Err(e) = announce_rotation(&secret, &pub_hex, &st.current, &st.current, now, st.grace_until) {
+            if let Err(e) = announce_rotation(
+                &secret,
+                &pub_hex,
+                &st.current,
+                &st.current,
+                now,
+                st.grace_until,
+            ) {
                 eprintln!("FAIL({}): bootstrap announcement: {}", EXIT_FAIL, e);
                 std::process::exit(EXIT_FAIL);
             }
@@ -653,8 +680,16 @@ fn hold_daemon(
             ));
             let now = now_secs();
             match rotate_in_process(
-                args, auth_src, &secret, &pub_hex, &old, &mut cur_conn, &mut prev_conn, now,
-                args.grace_days, state_path,
+                args,
+                auth_src,
+                &secret,
+                &pub_hex,
+                &old,
+                &mut cur_conn,
+                &mut prev_conn,
+                now,
+                args.grace_days,
+                state_path,
             ) {
                 Ok(next) => next,
                 Err(e) => {
@@ -726,7 +761,12 @@ fn hold_daemon(
         }
 
         // the tick plan decides; there is no exit in a TickPlan
-        let plan = plan_tick(&st, now_secs(), onion::ROTATION_PERIOD_DAYS, args.grace_days);
+        let plan = plan_tick(
+            &st,
+            now_secs(),
+            onion::ROTATION_PERIOD_DAYS,
+            args.grace_days,
+        );
 
         if let Some(prev_addr) = plan.retire_previous.clone() {
             log(&format!(
@@ -816,7 +856,8 @@ fn retire(args: &Args, auth_src: &AuthSource, state_path: &std::path::Path, now:
                 // control port" (clearing would erase the only record of a
                 // service that may still be live). Round 4: the old code cleared
                 // on ANY failure, which destroyed state after an auth error.
-                let already_gone = e.contains("552") || e.to_lowercase().contains("unknown service");
+                let already_gone =
+                    e.contains("552") || e.to_lowercase().contains("unknown service");
                 if already_gone {
                     log(&format!(
                         "DEL_ONION {} reports the service is already gone ({}): clearing state",

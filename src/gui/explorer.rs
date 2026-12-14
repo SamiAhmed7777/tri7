@@ -1054,7 +1054,10 @@ mod tests {
         )
         .unwrap();
         let rl = parse_rich_list_rpc(&v, 25).unwrap();
-        assert_eq!(rl.height, 2_207_108, "coverage comes from the daemon response");
+        assert_eq!(
+            rl.height, 2_207_108,
+            "coverage comes from the daemon response"
+        );
         assert_eq!(rl.entries.len(), 2);
         assert_eq!(rl.entries[0], ("TAA".to_string(), 999_999_999));
         assert_eq!(rl.total_chain_sats, 222_507_326_452);

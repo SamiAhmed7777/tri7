@@ -155,7 +155,11 @@ pub fn tr<'a>(lang: Language, key: &'a str) -> &'a str {
 /// result borrow is tied to the caller's key lifetime (table values are
 /// 'static and coerce down).
 fn lookup<'a>(table: Table, key: &'a str) -> &'a str {
-    table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or(key)
+    table
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| *v)
+        .unwrap_or(key)
 }
 
 pub const SPANISH_TABLE: Table = &[
@@ -948,7 +952,6 @@ pub const PHASE1_KEYS: &[&str] = &[
     "Unencrypted",
     "⇗ Tor / I2P",
 ];
-
 
 /// The phase-2 key set (UX pass 2) — first-run doors, empty-balance state
 /// and the send/receive wording, all sourced from `plain_words` constants so

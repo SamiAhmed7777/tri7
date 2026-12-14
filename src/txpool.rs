@@ -96,9 +96,7 @@ impl TxPool {
     }
 
     pub fn get(&self, hash: &Hash) -> Option<(Vec<u8>, &Tx)> {
-        self.entries
-            .get(hash)
-            .map(|e| (e.raw.clone(), &e.tx))
+        self.entries.get(hash).map(|e| (e.raw.clone(), &e.tx))
     }
 
     /// Age-out old entries.
@@ -586,9 +584,7 @@ mod tests {
             0,
         )
         .unwrap();
-        let e = pool
-            .accept(&tx2.serialize(), &view, 1_001)
-            .unwrap_err();
+        let e = pool.accept(&tx2.serialize(), &view, 1_001).unwrap_err();
         assert!(e.contains("conflict"), "{}", e);
         // bounded eviction: a fresh distinct utxo tx evicts the oldest
         // (build a second funding utxo with its own key)
@@ -608,12 +604,17 @@ mod tests {
             },
         );
         let view2 = OneUtxo { map: map2 };
-        let funding2 = (txid2, 0, PoolUtxo {
-            value: 2_000_000,
-            script_pubkey: script2,
-            height: 100,
-            tx_time: 1_700_000_000,
-        }, sk2.secret_bytes());
+        let funding2 = (
+            txid2,
+            0,
+            PoolUtxo {
+                value: 2_000_000,
+                script_pubkey: script2,
+                height: 100,
+                tx_time: 1_700_000_000,
+            },
+            sk2.secret_bytes(),
+        );
         let (raw2, _) = signed_send(&funding2, 1_000_000, 5000);
         pool.accept(&raw2, &view2, 1_002).unwrap();
         assert_eq!(pool.len(), 2);
@@ -632,12 +633,17 @@ mod tests {
             },
         );
         let view3 = OneUtxo { map: map3 };
-        let funding3 = (txid3, 0, PoolUtxo {
-            value: 2_000_000,
-            script_pubkey: script3,
-            height: 100,
-            tx_time: 1_700_000_000,
-        }, sk3.secret_bytes());
+        let funding3 = (
+            txid3,
+            0,
+            PoolUtxo {
+                value: 2_000_000,
+                script_pubkey: script3,
+                height: 100,
+                tx_time: 1_700_000_000,
+            },
+            sk3.secret_bytes(),
+        );
         let (raw3, _) = signed_send(&funding3, 1_000_000, 5000);
         pool.accept(&raw3, &view3, 1_003).unwrap();
         assert_eq!(pool.len(), 2, "cap enforced by oldest eviction");

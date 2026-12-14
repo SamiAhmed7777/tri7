@@ -20,21 +20,23 @@ fn post_json(url: &str, body: &str) -> Result<String, String> {
         .split_once(':')
         .ok_or("rpc url must be http://host:port")?;
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect((
-        host,
-        port.parse::<u16>().map_err(|e| e.to_string())?,
-    ))
-    .map_err(|e| format!("connect: {e}"))?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(60))).ok();
-    s.set_write_timeout(Some(std::time::Duration::from_secs(30))).ok();
+    let mut s =
+        std::net::TcpStream::connect((host, port.parse::<u16>().map_err(|e| e.to_string())?))
+            .map_err(|e| format!("connect: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
     let req = format!(
         "POST / HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
-    s.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
     let mut out = String::new();
-    s.read_to_string(&mut out).map_err(|e| format!("read: {e}"))?;
+    s.read_to_string(&mut out)
+        .map_err(|e| format!("read: {e}"))?;
     Ok(out)
 }
 
@@ -47,11 +49,20 @@ fn rpc_result(resp: &str) -> Option<serde_json::Value> {
 fn rpc_err(resp: &str) -> Option<String> {
     let body = resp.split("\r\n\r\n").nth(1).unwrap_or(resp);
     let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
-    v.get("error")
-        .and_then(|e| if e.is_null() { None } else { Some(e.to_string()) })
+    v.get("error").and_then(|e| {
+        if e.is_null() {
+            None
+        } else {
+            Some(e.to_string())
+        }
+    })
 }
 
-fn rpc_call(url: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+fn rpc_call(
+    url: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let body = serde_json::json!({"method": method, "params": params});
     let resp = post_json(url, &body.to_string())?;
     if let Some(e) = rpc_err(&resp) {
@@ -109,7 +120,8 @@ fn load_wallet_keys(path: &str) -> Result<WalletKeys, String> {
             .serialize()
             .to_vec();
         let payload = tri7_core::address::pubkey_payload(&pk);
-        out.by_address.insert(row.address.clone(), (secret, pk.clone()));
+        out.by_address
+            .insert(row.address.clone(), (secret, pk.clone()));
         out.by_payload.insert(payload, (secret, pk));
     }
     Ok(out)
@@ -311,11 +323,14 @@ fn wallet_cmd(cmd: WalletCmd) -> Result<(), String> {
             }
             let m = tri7_core::seed::generate_mnemonic_24()?;
             tri7_core::wallet::create_wallet_file(std::path::Path::new(&out))?;
-            let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&out))
-                .map_err(|e| e.to_string())?;
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&out))
+                    .map_err(|e| e.to_string())?;
             for i in 0..count as u32 {
                 let s = tri7_core::seed::derive_triangles(&m, "", 0, 0, i)?;
-                let k = wh.add_key(&s, &format!("seed/{i}")).map_err(|e| e.to_string())?;
+                let k = wh
+                    .add_key(&s, &format!("seed/{i}"))
+                    .map_err(|e| e.to_string())?;
                 println!("addr {i}: {}", k.address);
             }
             wh.close();
@@ -333,8 +348,9 @@ fn wallet_cmd(cmd: WalletCmd) -> Result<(), String> {
             if !tri7_core::seed::check_mnemonic(&m) {
                 return Err("invalid mnemonic".into());
             }
-            let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&wallet))
-                .map_err(|e| e.to_string())?;
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&wallet))
+                    .map_err(|e| e.to_string())?;
             let (mut added, mut held) = (0usize, 0usize);
             for i in 0..count as u32 {
                 let s = tri7_core::seed::derive_triangles(&m, "", 0, 0, i)?;
@@ -354,12 +370,15 @@ fn wallet_cmd(cmd: WalletCmd) -> Result<(), String> {
             Ok(())
         }
         WalletCmd::NewAddress { wallet, count } => {
-            let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&wallet))
-                .map_err(|e| e.to_string())?;
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(std::path::Path::new(&wallet))
+                    .map_err(|e| e.to_string())?;
             for i in 0..count {
                 let mut s = [0u8; 32];
                 getrandom::getrandom(&mut s).map_err(|e| e.to_string())?;
-                let k = wh.add_key(&s, &format!("cli/{i}")).map_err(|e| e.to_string())?;
+                let k = wh
+                    .add_key(&s, &format!("cli/{i}"))
+                    .map_err(|e| e.to_string())?;
                 println!("{}", k.address);
             }
             wh.close();
@@ -379,14 +398,16 @@ fn wallet_cmd(cmd: WalletCmd) -> Result<(), String> {
             let (rows, n) = tri7_core::keytool::dump_wallet(std::path::Path::new(&wallet))
                 .map_err(|e| e.to_string())?;
             let mut f = std::fs::File::create(&out).map_err(|e| format!("create {}: {e}", out))?;
-            tri7_core::keytool::write_dump(&mut f, &rows, None)
-                .map_err(|e| e.to_string())?;
+            tri7_core::keytool::write_dump(&mut f, &rows, None).map_err(|e| e.to_string())?;
             println!("dumped {n} key(s) to {out}");
             Ok(())
         }
         WalletCmd::ImportWallet { wallet, dump } => {
-            let rep = tri7_core::keytool::import_wallet(std::path::Path::new(&wallet), std::path::Path::new(&dump))
-                .map_err(|e| e.to_string())?;
+            let rep = tri7_core::keytool::import_wallet(
+                std::path::Path::new(&wallet),
+                std::path::Path::new(&dump),
+            )
+            .map_err(|e| e.to_string())?;
             println!(
                 "imported {} skipped {} failed {}",
                 rep.imported, rep.skipped, rep.failed
@@ -414,7 +435,10 @@ fn chain_cmd(rpc: &str, cmd: ChainCmd) -> Result<(), String> {
         }
         ChainCmd::Connections => rpc_call(rpc, "getconnectioncount", serde_json::json!([]))?,
     };
-    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())
+    );
     Ok(())
 }
 
@@ -424,7 +448,10 @@ fn staking_cmd(rpc: &str, cmd: StakingCmd) -> Result<(), String> {
         StakingCmd::On => rpc_call(rpc, "staking", serde_json::json!(["on"]))?,
         StakingCmd::Off => rpc_call(rpc, "staking", serde_json::json!(["off"]))?,
     };
-    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())
+    );
     Ok(())
 }
 
@@ -465,7 +492,11 @@ fn sweep_cmd(
     let mut inputs: Vec<tri7_core::spend::SpendInput> = Vec::new();
     let (mut sk_dest, mut sk_excl, mut sk_imm, mut sk_nokey) = (0, 0, 0, 0);
     for u in &unspent {
-        let addr = u.get("address").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let addr = u
+            .get("address")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let value = u.get("amount_sats").and_then(|x| x.as_i64()).unwrap_or(0);
         if value <= 0 || dest_set.contains(&addr) {
             continue;
@@ -474,16 +505,19 @@ fn sweep_cmd(
             sk_excl += 1;
             continue;
         }
-        let prev_kind = u.get("prev_kind").and_then(|x| x.as_str()).unwrap_or("regular").to_string();
+        let prev_kind = u
+            .get("prev_kind")
+            .and_then(|x| x.as_str())
+            .unwrap_or("regular")
+            .to_string();
         let height = u.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
         let tx_time = u.get("tx_time").and_then(|x| x.as_i64()).unwrap_or(0) as u32;
         if !tri7_core::sweep::sweep_spendable(&prev_kind, height, tip.saturating_add(1)) {
             sk_imm += 1;
             continue;
         }
-        let script_pubkey = hex_decode(
-            u.get("scriptPubKey").and_then(|x| x.as_str()).unwrap_or(""),
-        )?;
+        let script_pubkey =
+            hex_decode(u.get("scriptPubKey").and_then(|x| x.as_str()).unwrap_or(""))?;
         let Some(dest) = tri7_core::address::script_to_dest(&script_pubkey) else {
             sk_nokey += 1;
             continue;
@@ -495,11 +529,8 @@ fn sweep_cmd(
         let txid_display = u.get("txid").and_then(|x| x.as_str()).unwrap_or("");
         let mut txid = [0u8; 32];
         for j in 0..32 {
-            txid[j] = u8::from_str_radix(
-                txid_display.get(j * 2..j * 2 + 2).unwrap_or("zz"),
-                16,
-            )
-            .map_err(|_| "bad txid in listunspent")?;
+            txid[j] = u8::from_str_radix(txid_display.get(j * 2..j * 2 + 2).unwrap_or("zz"), 16)
+                .map_err(|_| "bad txid in listunspent")?;
         }
         txid.reverse();
         inputs.push(tri7_core::spend::SpendInput {
@@ -545,7 +576,9 @@ fn sweep_cmd(
     let plan = tri7_core::sweep::plan_sweep(&sources, &dests, 0, now_secs, tip.saturating_add(1))?;
     println!(
         "plan: fee {} sats, {} bytes, {} inputs",
-        plan.fee, plan.n_bytes, plan.selected.len()
+        plan.fee,
+        plan.n_bytes,
+        plan.selected.len()
     );
     for (addr, v) in &plan.outputs {
         println!("  {} <- {} TRI", addr, fmt_tri(*v));
@@ -567,18 +600,12 @@ fn sweep_cmd(
     Ok(())
 }
 
-fn send_cmd(
-    wallet: &str,
-    rpc: &str,
-    to: &str,
-    amount: f64,
-    dry: bool,
-) -> Result<(), String> {
+fn send_cmd(wallet: &str, rpc: &str, to: &str, amount: f64, dry: bool) -> Result<(), String> {
     if !(amount > 0.0) {
         return Err("amount must be positive".into());
     }
-    let payload = tri7_core::address::address_to_payload(to)
-        .map_err(|e| format!("invalid address: {e}"))?;
+    let payload =
+        tri7_core::address::address_to_payload(to).map_err(|e| format!("invalid address: {e}"))?;
     let keys = load_wallet_keys(wallet)?;
     let tip = rpc_call(rpc, "getblockcount", serde_json::json!([]))?
         .as_u64()
@@ -594,13 +621,16 @@ fn send_cmd(
     let amount_sats = (amount * 1_000_000.0).round() as i64;
     let mut inputs: Vec<tri7_core::spend::SpendInput> = Vec::new();
     for u in &unspent {
-        let addr = u.get("address").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let addr = u
+            .get("address")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let Some((secret, pubkey)) = keys.by_address.get(&addr) else {
             continue;
         };
-        let script_pubkey = hex_decode(
-            u.get("scriptPubKey").and_then(|x| x.as_str()).unwrap_or(""),
-        )?;
+        let script_pubkey =
+            hex_decode(u.get("scriptPubKey").and_then(|x| x.as_str()).unwrap_or(""))?;
         inputs.push(tri7_core::spend::SpendInput {
             txid: {
                 let t = u.get("txid").and_then(|x| x.as_str()).unwrap_or("");
@@ -646,7 +676,9 @@ fn send_cmd(
     )?;
     println!(
         "plan: fee {} sats, change {} sats, {} bytes",
-        plan.fee, plan.change, plan.tx.serialize().len()
+        plan.fee,
+        plan.change,
+        plan.tx.serialize().len()
     );
     if dry {
         println!("DRY RUN — not broadcast");
@@ -658,7 +690,10 @@ fn send_cmd(
     if let Some(e) = rpc_err(&resp) {
         return Err(format!("relay: {e}"));
     }
-    println!("RELAYED: txid {}", tri7_core::legacy::hash_to_display(&plan.tx.hash()));
+    println!(
+        "RELAYED: txid {}",
+        tri7_core::legacy::hash_to_display(&plan.tx.hash())
+    );
     Ok(())
 }
 
@@ -682,4 +717,3 @@ fn richlist_cmd(file: &str, top: usize) -> Result<(), String> {
     }
     Ok(())
 }
-

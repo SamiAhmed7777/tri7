@@ -99,8 +99,13 @@ pub fn load(path: &Path) -> Result<Vec<SentTxEntry>, String> {
         #[serde(default)]
         entries: Vec<SentTxEntry>,
     }
-    let f: File = serde_json::from_str(&text)
-        .map_err(|e| format!("parse {}: {} (move it aside and resend manually)", path.display(), e))?;
+    let f: File = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "parse {}: {} (move it aside and resend manually)",
+            path.display(),
+            e
+        )
+    })?;
     Ok(f.entries)
 }
 
@@ -118,8 +123,8 @@ pub fn save(path: &Path, entries: &[SentTxEntry]) -> Result<(), String> {
         .unwrap_or(0);
     let tmp = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), nanos));
     {
-        let mut f = std::fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
+        let mut f =
+            std::fs::File::create(&tmp).map_err(|e| format!("create {}: {}", tmp.display(), e))?;
         let body = serde_json::json!({ "version": 1, "entries": entries });
         f.write_all(serde_json::to_string_pretty(&body).unwrap().as_bytes())
             .map_err(|e| format!("write {}: {}", tmp.display(), e))?;
@@ -200,7 +205,10 @@ mod tests {
         let es = load(&p).unwrap();
         assert_eq!(es.len(), SENT_TXS_CAP);
         assert_eq!(es[0].txid, format!("tx0005"), "oldest 5 dropped");
-        assert_eq!(es.last().unwrap().txid, format!("tx{:04}", SENT_TXS_CAP + 4));
+        assert_eq!(
+            es.last().unwrap().txid,
+            format!("tx{:04}", SENT_TXS_CAP + 4)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -209,7 +217,10 @@ mod tests {
         let dir = tmp("corrupt");
         let p = dir.join("sent_txs.json");
         std::fs::write(&p, "{not json at all").unwrap();
-        assert!(load(&p).is_err(), "corrupt record must surface, not read empty");
+        assert!(
+            load(&p).is_err(),
+            "corrupt record must surface, not read empty"
+        );
         // empty file (crash between create and write) reads as empty
         std::fs::write(&p, "").unwrap();
         assert!(load(&p).unwrap().is_empty());

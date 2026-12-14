@@ -19,8 +19,7 @@
 //! pre-seam span, the seam and deep post-seam heights (see validate_pos).
 
 use crate::consensus::{
-    stake_kernel_hash, stake_weight_era, tx_is_coin_stake, COIN, MODIFIER_INTERVAL,
-    STAKE_MIN_AGE,
+    stake_kernel_hash, stake_weight_era, tx_is_coin_stake, COIN, MODIFIER_INTERVAL, STAKE_MIN_AGE,
 };
 use crate::legacy::{sha256d, Block, Hash, Tx};
 use crate::replay::ReplayIndex;
@@ -428,9 +427,8 @@ impl SourceKind {
 /// ORDER MATTERS: a coinbase is checked first, exactly as C++ does, so a
 /// null-input tx is never misreported as a coinstake.
 pub fn tx_source_kind(tx: &Tx) -> SourceKind {
-    let is_coinbase = tx.vin.len() == 1
-        && tx.vin[0].prev_hash == [0u8; 32]
-        && tx.vin[0].prev_n == u32::MAX;
+    let is_coinbase =
+        tx.vin.len() == 1 && tx.vin[0].prev_hash == [0u8; 32] && tx.vin[0].prev_n == u32::MAX;
     if is_coinbase {
         SourceKind::Coinbase
     } else if tx_is_coin_stake(tx) {

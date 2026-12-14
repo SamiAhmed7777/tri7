@@ -65,7 +65,10 @@ pub enum SweepStep {
     Done { txid: String },
     /// Zero-balance wallet: the phrase + derived keys were ADDED to
     /// wallet.dat, but there was no balance to sweep — no tx, no marker.
-    PhraseAdded { keys_inserted: usize, keys_already_present: usize },
+    PhraseAdded {
+        keys_inserted: usize,
+        keys_already_present: usize,
+    },
 }
 
 /// The exact-amounts review payload (everything the pre-flight screen and
@@ -177,7 +180,13 @@ impl SweepFlow {
             );
         }
         // and it must derive before any step is shown
-        let _ = crate::seed::derive_triangles(stored_mnemonic, stored_passphrase.unwrap_or(""), 0, 0, 0)?;
+        let _ = crate::seed::derive_triangles(
+            stored_mnemonic,
+            stored_passphrase.unwrap_or(""),
+            0,
+            0,
+            0,
+        )?;
         self.mnemonic = Some(SecretString(stored_mnemonic.to_string()));
         self.passphrase = stored_passphrase.unwrap_or("").to_string();
         self.locked_seed = true;
@@ -292,18 +301,19 @@ impl SweepFlow {
         if wallet.hd_mnemonic.is_none() {
             wallet.set_hd_seed(&mnemonic, &self.passphrase)?;
         }
-        let existing: std::collections::HashSet<String> =
-            crate::wallet::read_wallet(&wallet.path)?.keys.iter().map(|k| k.address.clone()).collect();
+        let existing: std::collections::HashSet<String> = crate::wallet::read_wallet(&wallet.path)?
+            .keys
+            .iter()
+            .map(|k| k.address.clone())
+            .collect();
         for (i, d) in dests.iter().enumerate() {
             if existing.contains(&d.address) {
                 keys_already_present += 1;
                 continue;
             }
-            let secret = crate::seed::derive_triangles(&mnemonic, &self.passphrase, 0, 0, i as u32)?;
-            wallet.add_key(
-                &secret,
-                &format!("seed migration m/44'/2222'/0'/0/{}", i),
-            )?;
+            let secret =
+                crate::seed::derive_triangles(&mnemonic, &self.passphrase, 0, 0, i as u32)?;
+            wallet.add_key(&secret, &format!("seed migration m/44'/2222'/0'/0/{}", i))?;
             keys_inserted += 1;
         }
         // the counter must jump past the inserted indices or the next
@@ -321,7 +331,10 @@ impl SweepFlow {
             self.dests = dests;
             self.addresses = self.dests.iter().map(|d| d.address.clone()).collect();
             self.error = None;
-            self.step = SweepStep::PhraseAdded { keys_inserted, keys_already_present };
+            self.step = SweepStep::PhraseAdded {
+                keys_inserted,
+                keys_already_present,
+            };
             return Ok(());
         }
 
@@ -485,7 +498,12 @@ mod tests {
         path
     }
 
-    fn p2pkh_input(wallet_path: &std::path::Path, key_idx: usize, value: i64, height: u32) -> SpendInput {
+    fn p2pkh_input(
+        wallet_path: &std::path::Path,
+        key_idx: usize,
+        value: i64,
+        height: u32,
+    ) -> SpendInput {
         let w = crate::wallet::read_wallet(wallet_path).unwrap();
         let k = &w.keys[key_idx];
         SpendInput {
@@ -619,7 +637,11 @@ mod tests {
         assert_eq!(w.default_key.as_deref(), Some(d0[0].pubkey.as_slice()));
         // all 10 derived addresses present
         for d in &d0 {
-            assert!(w.keys.iter().any(|k| k.address == d.address), "{}", d.address);
+            assert!(
+                w.keys.iter().any(|k| k.address == d.address),
+                "{}",
+                d.address
+            );
         }
         // and the derivation through the wallet's OWN path agrees
         let h2 = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
@@ -630,7 +652,10 @@ mod tests {
             &secp,
             &secp256k1::SecretKey::from_slice(&sk).unwrap(),
         );
-        assert_eq!(crate::wallet::pubkey_to_address(&pk.serialize()), d0[9].address);
+        assert_eq!(
+            crate::wallet::pubkey_to_address(&pk.serialize()),
+            d0[9].address
+        );
 
         h.close();
         let _ = std::fs::remove_dir_all(&dir);
@@ -686,7 +711,7 @@ mod tests {
         let err = f.prepare(&mut h, &inputs, 150, 1_500_000_000).unwrap_err();
         assert!(err.contains("seedmigrated"), "{}", err);
         assert_eq!(f.step, SweepStep::SeedVerified); // state unchanged
-        // and the wallet is untouched (no keys added, no seed set)
+                                                     // and the wallet is untouched (no keys added, no seed set)
         let w = crate::wallet::read_wallet(&path).unwrap();
         assert_eq!(w.keys.len(), 1);
         assert!(w.hd_mnemonic.is_none());
@@ -709,7 +734,10 @@ mod tests {
         f.prepare(&mut h, &[], 150, 1_500_000_000).unwrap();
         assert_eq!(
             f.step,
-            SweepStep::PhraseAdded { keys_inserted: 10, keys_already_present: 0 }
+            SweepStep::PhraseAdded {
+                keys_inserted: 10,
+                keys_already_present: 0
+            }
         );
         let w = crate::wallet::read_wallet(&path).unwrap();
         assert_eq!(w.keys.len(), 1 + 10);
@@ -742,8 +770,14 @@ mod tests {
         f2.begin_restore();
         f2.words_input = MN12.into();
         f2.submit_restore();
-        let err = f2.prepare(&mut h, &[dest_input], 150, 1_500_000_000).unwrap_err();
-        assert!(err.contains("already sits on the seed-derived addresses"), "{}", err);
+        let err = f2
+            .prepare(&mut h, &[dest_input], 150, 1_500_000_000)
+            .unwrap_err();
+        assert!(
+            err.contains("already sits on the seed-derived addresses"),
+            "{}",
+            err
+        );
         assert_eq!(f2.step, SweepStep::SeedVerified);
         assert!(f.plan.is_none());
         let w = crate::wallet::read_wallet(&path).unwrap();
@@ -775,7 +809,12 @@ mod tests {
         f.submit_restore();
         assert_eq!(f.passphrase, "pp");
         f.complete("0123abcd".into());
-        assert_eq!(f.step, SweepStep::Done { txid: "0123abcd".into() });
+        assert_eq!(
+            f.step,
+            SweepStep::Done {
+                txid: "0123abcd".into()
+            }
+        );
         assert!(f.mnemonic.is_none());
         assert!(f.words_input.is_empty());
         assert!(f.passphrase.is_empty());

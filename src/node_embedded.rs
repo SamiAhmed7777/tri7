@@ -76,8 +76,8 @@ use tri7_core::legacy::{hash_to_display, Block, Hash, Reader, Tx};
 use tri7_core::replay::{IndexEntry, ReplayIndex};
 use tri7_core::rpc;
 use tri7_core::rpc::{
-    load_balances_snap, load_utxos_snap, AddressEntry, BalanceView, BlockDataProvider, EntryView, Proxy, SnapshotWallet, UtxoRow, WalletProvider,
-    TipProvider, TipView,
+    load_balances_snap, load_utxos_snap, AddressEntry, BalanceView, BlockDataProvider, EntryView,
+    Proxy, SnapshotWallet, TipProvider, TipView, UtxoRow, WalletProvider,
 };
 
 // ---------------------------------------------------------------------------
@@ -179,9 +179,8 @@ pub fn set_bridge_pushed_tip(t: u64) {
 /// token the warmup never handed over).
 /// type of the in-process dispatch closure (public so gui::rpc_client and
 /// tests can register one).
-pub type LocalRpcFn = Box<
-    dyn Fn(&str, &[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync,
->;
+pub type LocalRpcFn =
+    Box<dyn Fn(&str, &[serde_json::Value]) -> Result<serde_json::Value, String> + Send + Sync>;
 static LOCAL_RPC: std::sync::RwLock<Option<LocalRpcFn>> = std::sync::RwLock::new(None);
 
 /// Register the in-process dispatch closure (the node startup calls this
@@ -301,7 +300,11 @@ pub fn set_embedded_log_path(path: &Path) {
 pub fn embedded_log(msg: &str) {
     println!("[{}] {}", now_iso(), msg);
     if let Some(path) = LOG_PATH.get() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             let _ = writeln!(f, "[{}] {}", now_iso(), msg);
         }
     }
@@ -433,12 +436,15 @@ fn keypool_maintainer_loop(
     loop {
         std::thread::sleep(Duration::from_secs(backoff));
         backoff = KEYPOOL_CHECK_SECS;
-        let publish = |n: usize, oldest: Option<i64>, extras: &Arc<std::sync::RwLock<tri7_core::rpc::WalletExtras>>| {
-            if let Ok(mut g) = extras.write() {
-                g.keypool_size = Some(n);
-                g.keypool_oldest = oldest;
-            }
-        };
+        let publish =
+            |n: usize,
+             oldest: Option<i64>,
+             extras: &Arc<std::sync::RwLock<tri7_core::rpc::WalletExtras>>| {
+                if let Ok(mut g) = extras.write() {
+                    g.keypool_size = Some(n);
+                    g.keypool_oldest = oldest;
+                }
+            };
         match tri7_core::wallet::keypool_stats(&wallet_path) {
             Ok((n, oldest)) => {
                 publish(n, oldest, &extras);
@@ -450,7 +456,8 @@ fn keypool_maintainer_loop(
                                     "keypool: maintainer topped the pool to {} (+{} derived, hdchain={})",
                                     rep.poolsize, rep.derived, rep.next_index
                                 ));
-                                if let Ok((n2, o2)) = tri7_core::wallet::keypool_stats(&wallet_path) {
+                                if let Ok((n2, o2)) = tri7_core::wallet::keypool_stats(&wallet_path)
+                                {
                                     publish(n2, o2, &extras);
                                 }
                             }
@@ -634,7 +641,11 @@ fn log(msg: &str) {
     // embedded run: TEE the same line to the supervisor's node.log
     if EMBEDDED.load(Ordering::SeqCst) {
         if let Some(path) = LOG_PATH.get() {
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
                 let _ = writeln!(f, "[{}] {}", now_iso(), msg);
             }
         }
@@ -1271,8 +1282,7 @@ fn choose_body_source_label(
     demoted_at: &HashMap<String, Instant>,
     min_tip_height: u64,
 ) -> Option<String> {
-    let eligible =
-        |l: &str| !avoid.iter().any(|a| a == l) && !demoted_at.contains_key(l);
+    let eligible = |l: &str| !avoid.iter().any(|a| a == l) && !demoted_at.contains_key(l);
     // (item 28) a session whose CLAIMED tip does not reach the requested
     // heights cannot serve this batch — the live zombie loop rotated getdata
     // across exactly such sessions. Claims are advisory (None = unknown);
@@ -1334,16 +1344,9 @@ fn resolve_body_send_target<'a>(
     let live: Vec<(bool, Option<u64>, String)> = peers
         .iter()
         .filter(|p| p.sess_ok())
-        .map(|p| {
-            (
-                p.outbound,
-                p.claimed_tip.map(|(h, _)| h),
-                p.label.clone(),
-            )
-        })
+        .map(|p| (p.outbound, p.claimed_tip.map(|(h, _)| h), p.label.clone()))
         .collect();
-    let label =
-        choose_body_source_label(recon_source, &live, avoid, demoted_at, min_tip_height)?;
+    let label = choose_body_source_label(recon_source, &live, avoid, demoted_at, min_tip_height)?;
     peers.iter_mut().find(|p| p.label == label && p.sess_ok())
 }
 
@@ -1451,10 +1454,7 @@ fn pending_entry_is_stale(
 /// GETDATA_TIMEOUT_SECS (going loud via the STALL line if it never does).
 /// Returns false for a hash we never requested (the caller keeps its
 /// existing "ignoring non-extending block" path for those).
-fn refresh_body_request_clock(
-    body_tries: &mut HashMap<Hash, BodyTries>,
-    hash: &Hash,
-) -> bool {
+fn refresh_body_request_clock(body_tries: &mut HashMap<Hash, BodyTries>, hash: &Hash) -> bool {
     match body_tries.get_mut(hash) {
         Some(t) => {
             // BODY-CLOCK-REFRESH-PIN: a peer re-serving one non-extending
@@ -2171,7 +2171,9 @@ fn recon_intake(
     // ended, so the accumulated work is judged complete below); anything
     // else (re)starts from its serve anchor
     let continuing = recon.fork_height.is_some()
-        && headers.first().is_none_or(|h| Some(h.prev_hash) == recon.last_hash);
+        && headers
+            .first()
+            .is_none_or(|h| Some(h.prev_hash) == recon.last_hash);
     if !continuing {
         let Some(first) = headers.first() else {
             return ReconOutcome::Ignored; // nothing held, nothing received
@@ -2277,9 +2279,9 @@ fn recon_intake(
         }
         recon.seen.insert(hash);
         recon.headers.push(hdr.clone());
-        recon.their_work = recon.their_work.saturating_add(tri7_core::forkchoice::work_of(
-            hdr.bits,
-        ));
+        recon.their_work = recon
+            .their_work
+            .saturating_add(tri7_core::forkchoice::work_of(hdr.bits));
         recon.their_blocks += 1;
         recon.last_hash = Some(hash);
         recon.expected_prev = Some(hash);
@@ -2341,9 +2343,8 @@ fn recon_intake(
         Some(d) => recon.branch_base.unwrap_or(0) + recon.their_blocks >= d,
         None => true,
     };
-    let empty_at_end = headers.is_empty()
-        && recon.last_page_full
-        && (!reached_claim && recon.empty_pages < 2);
+    let empty_at_end =
+        headers.is_empty() && recon.last_page_full && (!reached_claim && recon.empty_pages < 2);
     if empty_at_end {
         recon.empty_pages += 1;
         return ReconOutcome::Extended;
@@ -2354,11 +2355,7 @@ fn recon_intake(
     }
 
     let their_h = fork_h + recon.their_blocks;
-    let their_tip = recon
-        .headers
-        .last()
-        .map(|h| h.hash())
-        .unwrap_or([0u8; 32]);
+    let their_tip = recon.headers.last().map(|h| h.hash()).unwrap_or([0u8; 32]);
     // (item 21) the peer's announced branch tip — judged or not, this is
     // the claim its next empty replies are measured against
     recon.judged_claim = Some((their_h, their_tip));
@@ -2400,11 +2397,11 @@ fn recon_intake(
         }
         tri7_core::forkchoice::ForkChoice::Switch { reason } => {
             let target = fork_h; // branch_base - 1: the REAL divergence point
-            // (T7-03) DEFERRED ROLLBACK: this decision rests on header work
-            // alone. Rolling back now would let a peer discard our validated
-            // tip with an unproven claim (crafted bits used to win outright).
-            // Record the branch as pending, queue its bodies as usual, and let
-            // the first body that passes validate_block trigger the rollback.
+                                 // (T7-03) DEFERRED ROLLBACK: this decision rests on header work
+                                 // alone. Rolling back now would let a peer discard our validated
+                                 // tip with an unproven claim (crafted bits used to win outright).
+                                 // Record the branch as pending, queue its bodies as usual, and let
+                                 // the first body that passes validate_block trigger the rollback.
             log(&format!(
                 "FORK CHOICE (reconciliation): {} — branch selected on headers only (claimed work {}); rollback to h{} DEFERRED until its first body validates ({} block(s) queued)",
                 reason, judged_work, target, adopted
@@ -2569,7 +2566,10 @@ fn write_gap_marker(cfg: &Config, payload: Value) {
     let tmp = cfg
         .state_dir
         .join(format!("gap_recovery.json.tmp.{}", std::process::id()));
-    let body = format!("{}\n", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    let body = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&payload).unwrap_or_default()
+    );
     if std::fs::write(&tmp, body)
         .and_then(|_| std::fs::rename(&tmp, &path))
         .is_err()
@@ -2591,7 +2591,10 @@ fn gap_find_missing(
     for h in lower..=tip {
         let Some(e) = stg.entry_abs(h) else { continue };
         let hash = e.hash;
-        let on_disk = store.block_by_hash(&hash).map(|v| v.is_some()).unwrap_or(false);
+        let on_disk = store
+            .block_by_hash(&hash)
+            .map(|v| v.is_some())
+            .unwrap_or(false);
         if on_disk || recent.get(&hash).is_some() {
             continue;
         }
@@ -2603,8 +2606,7 @@ fn gap_find_missing(
 /// First height the tail walk (`gap_find_missing`) owns; everything below it
 /// is the archive audit's range.
 fn gap_tail_lower(stg: &ChainState, threaded_tip: Option<u64>) -> u64 {
-    let from_thread =
-        threaded_tip.map_or(stg.tip_height.saturating_sub(GAP_TAIL_MAX), |t| t + 1);
+    let from_thread = threaded_tip.map_or(stg.tip_height.saturating_sub(GAP_TAIL_MAX), |t| t + 1);
     from_thread.max(stg.tip_height.saturating_sub(GAP_TAIL_MAX))
 }
 
@@ -2765,12 +2767,7 @@ fn corroborated_depth(prev: Option<(&str, u64)>, this_label: &str, this_depth: u
 /// Probe our OWN window for an ancestor a peer can actually serve: ask for
 /// headers FROM each candidate hash, deepest last; the first non-empty answer
 /// is a common ancestor. Returns the depth (0 = none within `max`).
-fn find_anchor_depth(
-    sess: &mut Session,
-    st: &ChainState,
-    stats: &mut Stats,
-    max: u64,
-) -> u64 {
+fn find_anchor_depth(sess: &mut Session, st: &ChainState, stats: &mut Stats, max: u64) -> u64 {
     for depth in 1..=max {
         if depth > st.tip_height.saturating_sub(st.base) {
             break;
@@ -2912,7 +2909,12 @@ fn try_adopt_heavier_branch(
 /// hash we requested IS the Hash9 of the body (header_hash in the store),
 /// the body must chain to the window entry below it, and its merkle root
 /// must commit to the transactions it carries.
-fn gap_fill_valid(b: &Block, height: u64, want_hash: &Hash, stg: &ChainState) -> Result<(), String> {
+fn gap_fill_valid(
+    b: &Block,
+    height: u64,
+    want_hash: &Hash,
+    stg: &ChainState,
+) -> Result<(), String> {
     let hash = b.hash();
     if &hash != want_hash {
         return Err(format!(
@@ -2943,8 +2945,8 @@ fn gap_fill_valid(b: &Block, height: u64, want_hash: &Hash, stg: &ChainState) ->
 
 struct RecentBlocks {
     order: VecDeque<Hash>,
-    map: HashMap<Hash, (u64, Vec<u8>)>,   // hash -> (height, raw block payload)
-    by_height: Vec<(u64, Hash)>,          // append-ordered, height>0 only
+    map: HashMap<Hash, (u64, Vec<u8>)>, // hash -> (height, raw block payload)
+    by_height: Vec<(u64, Hash)>,        // append-ordered, height>0 only
 }
 
 impl RecentBlocks {
@@ -3296,8 +3298,7 @@ impl ChainState {
             records_schema: RECORDS_SCHEMA_VERSION,
             last_advance_utc: self.last_advance_utc.clone(),
             window_base: base,
-            entries: self
-                .entries[first..]
+            entries: self.entries[first..]
                 .iter()
                 .zip(self.checksums[first..].iter())
                 .map(|(e, cs)| EntryRec {
@@ -3394,7 +3395,11 @@ struct PeerTarget {
 }
 
 impl PeerTarget {
-    fn parse(spec: &str, socks_default: &(String, u16), i2p_socks: &(String, u16)) -> Result<PeerTarget, String> {
+    fn parse(
+        spec: &str,
+        socks_default: &(String, u16),
+        i2p_socks: &(String, u16),
+    ) -> Result<PeerTarget, String> {
         let (host, port) = spec
             .rsplit_once(':')
             .ok_or_else(|| format!("peer target \"{}\" must be HOST:PORT", spec))?;
@@ -3502,7 +3507,7 @@ struct Config {
     /// --full-validate: disable the from-zero assume-valid envelope (strict
     /// historical kernel enforcement; see CHECKPOINT_HORIZON)
     full_validate: bool,
-    }
+}
 
 fn usage() -> ! {
     eprintln!(
@@ -3816,8 +3821,7 @@ fn parse_args(argv: &[String]) -> Config {
             "--wallet" => cfg.wallet_path = Some(PathBuf::from(need(&mut i, &args))),
             "--listen-bind" => cfg.listen_bind = need(&mut i, &args),
             "--listen-port" => {
-                cfg.listen_port =
-                    Some(need(&mut i, &args).parse().unwrap_or_else(|_| usage()))
+                cfg.listen_port = Some(need(&mut i, &args).parse().unwrap_or_else(|_| usage()))
             }
             "--no-listen" => cfg.listen_port = None,
             "--static" => cfg.static_mode = true,
@@ -3899,19 +3903,15 @@ fn parse_args(argv: &[String]) -> Config {
         if let Ok(text) = std::fs::read_to_string(&cfg.conf_path) {
             for line in text.lines() {
                 if let Some(v) = line.trim().strip_prefix("reservebalance=") {
-                    conf_reserve = Some(
-                        tri7_core::rpc::legacy_parse_money(v.trim()).map_err(|_| ()),
-                    );
+                    conf_reserve =
+                        Some(tri7_core::rpc::legacy_parse_money(v.trim()).map_err(|_| ()));
                 }
             }
         }
         if let Some(parsed) = conf_reserve {
             match parsed {
                 Ok(sats) => cfg.reserve_sats = sats,
-                Err(()) => die(
-                    EXIT_USAGE,
-                    "Invalid amount for -reservebalance=<amount>",
-                ),
+                Err(()) => die(EXIT_USAGE, "Invalid amount for -reservebalance=<amount>"),
             }
         }
     }
@@ -3997,7 +3997,11 @@ fn addnode_targets_from_conf(
         if host.ends_with(".onion") || host.ends_with(".b32.i2p") || host.ends_with(".i2p") {
             match PeerTarget::parse(spec, socks, i2p_socks) {
                 Ok(t) => {
-                    let tr = if t.transport == Transport::I2p { "i2p" } else { "tor" };
+                    let tr = if t.transport == Transport::I2p {
+                        "i2p"
+                    } else {
+                        "tor"
+                    };
                     log(&format!("addnode={} accepted ({})", t.endpoint(), tr));
                     targets.push(t);
                 }
@@ -4063,7 +4067,10 @@ fn staking_arg(v: &serde_json::Value) -> Option<String> {
 /// the conf line persisted for the next boot.
 fn reservebalance_apply(conf_path: &Path, raw: &str) -> Result<serde_json::Value, (i64, String)> {
     let parsed = tri7_core::rpc::legacy_parse_money(raw).map_err(|_e| {
-        (-8, "Invalid amount for -reservebalance=<amount>".to_string())
+        (
+            -8,
+            "Invalid amount for -reservebalance=<amount>".to_string(),
+        )
     })?;
     // judge polish note: the conf line stores the NORMALIZED money string
     // ("2.5" → "2.500000") — same value, canonical shape, and the boot-time
@@ -4173,9 +4180,12 @@ fn contained_wallet_path(
     } else {
         state_dir.join(raw)
     };
-    let parent = candidate
-        .parent()
-        .ok_or_else(|| format!("destination {} has no parent directory", candidate.display()))?;
+    let parent = candidate.parent().ok_or_else(|| {
+        format!(
+            "destination {} has no parent directory",
+            candidate.display()
+        )
+    })?;
     let parent_c = std::fs::canonicalize(parent)
         .map_err(|e| format!("destination directory {}: {e}", parent.display()))?;
     if !parent_c.starts_with(&root) {
@@ -4357,8 +4367,8 @@ fn write_tipstate_atomic(path: &Path, st: &TipStateFile) -> Result<(), String> {
     let tmp = state_tmp_path(path);
     let text = serde_json::to_string_pretty(st).map_err(|e| e.to_string())?;
     {
-        let mut f = std::fs::File::create(&tmp)
-            .map_err(|e| format!("create {}: {}", tmp.display(), e))?;
+        let mut f =
+            std::fs::File::create(&tmp).map_err(|e| format!("create {}: {}", tmp.display(), e))?;
         use std::io::Write as _;
         f.write_all(text.as_bytes())
             .map_err(|e| format!("write {}: {}", tmp.display(), e))?;
@@ -4405,9 +4415,7 @@ fn write_tipstate_atomic(path: &Path, st: &TipStateFile) -> Result<(), String> {
             }
             Err(e) => {
                 last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(
-                    50 * (attempt + 1) as u64,
-                ));
+                std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1) as u64));
             }
         }
     }
@@ -4441,9 +4449,9 @@ struct Stats {
     kernel_skipped_no_oracle: u64,
     // ---- from-zero assume-valid envelope (deployed-client parity) ----
     kernel_skipped_assume_valid: u64, // below V6_RESTART_HEIGHT: no kernel at all (daemon stores proofhash=0 there)
-    kernel_computed_advisory: u64,    // seam era [2200900, 2203924): kernel computed for the index, target NOT enforced
-    kernel_target_tol_assumed: u64,   // above the horizon: target miss tolerated only because the consumed modifier predates the checkpoint
-    checkpoint_anchor_verified: u64,  // h2203924 hash matched the compiled-in checkpoint
+    kernel_computed_advisory: u64, // seam era [2200900, 2203924): kernel computed for the index, target NOT enforced
+    kernel_target_tol_assumed: u64, // above the horizon: target miss tolerated only because the consumed modifier predates the checkpoint
+    checkpoint_anchor_verified: u64, // h2203924 hash matched the compiled-in checkpoint
     nbits_checked: u64,
     sigs_checked: u64,
     checksums_verified: u64,
@@ -4452,12 +4460,12 @@ struct Stats {
     parse_failures: u64,
     handshakes: u64,
     // phase 6: primary-node serving/relay
-    blocks_relayed: u64,     // inv announcements sent on tip advance
-    reorgs: u64,             // competing branches adopted via fork choice
-    getdata_served: u64,     // block payloads served to peers
-    getheaders_served: u64,  // headers ranges served to peers
-    inbound_accepted: u64,   // inbound peers that completed the handshake
-    inbound_polls: u64,      // (item 21) tip polls successfully sent to INBOUND peers
+    blocks_relayed: u64,       // inv announcements sent on tip advance
+    reorgs: u64,               // competing branches adopted via fork choice
+    getdata_served: u64,       // block payloads served to peers
+    getheaders_served: u64,    // headers ranges served to peers
+    inbound_accepted: u64,     // inbound peers that completed the handshake
+    inbound_polls: u64,        // (item 21) tip polls successfully sent to INBOUND peers
     adoption_body_stalls: u64, // (item 23) age-out scans that requeued unanswered body requests
     // ---- phase 7 milestone 2: tx relay ----
     txs_received: u64,
@@ -4466,10 +4474,10 @@ struct Stats {
     tx_getdatas_sent: u64,
     getdata_tx_served: u64,
     // gap recovery (phase 7 urgent): tail bodies missing from the store
-    gap_ticks: u64,          // rotation ticks with a tail gap detected
-    gap_requests: u64,       // getdata(MSG_BLOCK) rounds sent for the gap
-    gap_filled: u64,         // bodies recovered from peers and appended
-    gap_rollback: bool,      // phantom-tip rollback fired (branch b)
+    gap_ticks: u64,     // rotation ticks with a tail gap detected
+    gap_requests: u64,  // getdata(MSG_BLOCK) rounds sent for the gap
+    gap_filled: u64,    // bodies recovered from peers and appended
+    gap_rollback: bool, // phantom-tip rollback fired (branch b)
     // ---- (item 41) live duplicate-tx / double-spend guard ----
     dup_tx_refused: u64, // live blocks refused: dup txid (in-block/canonical), dup prevout, or records-proven double-spend
     maturity_refused: u64, // (T7-08) live blocks refused: coinbase/coinstake prevout spent below nCoinbaseMaturity
@@ -4832,7 +4840,8 @@ fn handshake(
     };
     let q = quad.unwrap_or([127, 0, 0, 1]);
     let (a, b, c, d) = (q[0], q[1], q[2], q[3]);
-    let addr_you = tri7_core::p2p::WireAddr::ipv4(a, b, c, d, target.port, tri7_core::p2p::NODE_NETWORK);
+    let addr_you =
+        tri7_core::p2p::WireAddr::ipv4(a, b, c, d, target.port, tri7_core::p2p::NODE_NETWORK);
     let nonce = our_version_nonce();
     let vp = tri7_core::p2p::VersionPayload {
         version: tri7_core::p2p::PROTOCOL_VERSION,
@@ -4928,10 +4937,7 @@ fn our_version_nonce() -> u64 {
 /// it would hand peers an endpoint that refuses every dial. No identity or
 /// no listener → None (call sites keep their historical 127.0.0.1
 /// placeholder bytes, which every peer's advertised-store gate filters).
-fn overlay_addr_me(
-    state_dir: &Path,
-    listen_port: Option<u16>,
-) -> Option<tri7_core::p2p::WireAddr> {
+fn overlay_addr_me(state_dir: &Path, listen_port: Option<u16>) -> Option<tri7_core::p2p::WireAddr> {
     let port = listen_port?;
     let read_trimmed = |name: &str| -> Option<String> {
         let s = std::fs::read_to_string(state_dir.join(name)).ok()?;
@@ -4945,13 +4951,16 @@ fn overlay_addr_me(
     // i2p first (the wallet-native transport: the supervisor writes this
     // file; the port in the file is the i2pd tunnel TARGET port — the port
     // peers dial through the network, which is the one to advertise)
-    if let Some(dest) = read_trimmed("i2p_destination.txt").or_else(|| read_trimmed("i2p/hostname")) {
+    if let Some(dest) = read_trimmed("i2p_destination.txt").or_else(|| read_trimmed("i2p/hostname"))
+    {
         if let Some((host, p)) = dest.rsplit_once(':') {
             if let Ok(p) = p.parse::<u16>() {
                 if host.ends_with(".b32.i2p") {
-                    if let Ok(addr) =
-                        tri7_core::p2p::WireAddr::from_i2p_label(host, p, tri7_core::p2p::NODE_NETWORK)
-                    {
+                    if let Ok(addr) = tri7_core::p2p::WireAddr::from_i2p_label(
+                        host,
+                        p,
+                        tri7_core::p2p::NODE_NETWORK,
+                    ) {
                         return Some(addr);
                     }
                 }
@@ -4963,12 +4972,18 @@ fn overlay_addr_me(
         ));
     }
     // tor second: hostname file + our listen port
-    for name in ["onion_address.txt", "hidden_service/hostname", "tor/hostname"] {
+    for name in [
+        "onion_address.txt",
+        "hidden_service/hostname",
+        "tor/hostname",
+    ] {
         if let Some(host) = read_trimmed(name) {
             if host.len() == 62 && host.ends_with(".onion") {
-                if let Ok(addr) =
-                    tri7_core::p2p::WireAddr::from_onion_label(&host, port, tri7_core::p2p::NODE_NETWORK)
-                {
+                if let Ok(addr) = tri7_core::p2p::WireAddr::from_onion_label(
+                    &host,
+                    port,
+                    tri7_core::p2p::NODE_NETWORK,
+                ) {
                     return Some(addr);
                 }
             }
@@ -5038,7 +5053,11 @@ fn self_identities_at(state_dir: &std::path::Path) -> Vec<String> {
     // self_idents, merge_addr accepts the gossip of ourselves, and the
     // dialer re-dials its own onion forever (DNS2: 494+65 failed
     // self-dials, one self-echo ok on 11-13).
-    for name in ["onion_address.txt", "hidden_service/hostname", "tor/hostname"] {
+    for name in [
+        "onion_address.txt",
+        "hidden_service/hostname",
+        "tor/hostname",
+    ] {
         if let Ok(text) = std::fs::read_to_string(state_dir.join(name)) {
             let host = text.trim();
             if host.len() == 62 && host.ends_with(".onion") {
@@ -5149,7 +5168,8 @@ static SERVED_TALLY: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 static SERVED_FLUSH_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn served_tally() -> &'static std::sync::Mutex<std::collections::HashMap<(String, u16), (u64, u64)>> {
+fn served_tally() -> &'static std::sync::Mutex<std::collections::HashMap<(String, u16), (u64, u64)>>
+{
     SERVED_TALLY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -5639,9 +5659,8 @@ fn item41_dup_tx_guard(
 fn maturity_guard(st: &ChainState, block: &Block, h: u64) -> Result<(), String> {
     for (ti, tx) in block.vtx.iter().enumerate() {
         // A coinbase spends nothing; C++ skips it via `if (!IsCoinBase())`.
-        let is_coinbase = tx.vin.len() == 1
-            && tx.vin[0].prev_hash == [0u8; 32]
-            && tx.vin[0].prev_n == u32::MAX;
+        let is_coinbase =
+            tx.vin.len() == 1 && tx.vin[0].prev_hash == [0u8; 32] && tx.vin[0].prev_n == u32::MAX;
         if is_coinbase {
             continue;
         }
@@ -5980,8 +5999,7 @@ fn validate_block(
         stats.checkpoint_anchor_verified += 1;
         log(&format!(
             "from-zero: checkpoint anchor VERIFIED at h{} = {} — assume-valid history bound",
-            h,
-            CHECKPOINT_ANCHOR_DISPLAY
+            h, CHECKPOINT_ANCHOR_DISPLAY
         ));
     }
 
@@ -6370,7 +6388,11 @@ fn advance_with_block(
             serde_json::json!([tri7_core::p2p::internal_to_display(&hash)]),
         )
     };
-    match info.as_ref().ok().and_then(|i| i["modifierchecksum"].as_str()) {
+    match info
+        .as_ref()
+        .ok()
+        .and_then(|i| i["modifierchecksum"].as_str())
+    {
         Some(cs_hex) => {
             let daemon_cs = u32::from_str_radix(cs_hex, 16)
                 .map_err(|e| format!("h{}: bad modifierchecksum: {}", h, e))?;
@@ -6551,7 +6573,8 @@ fn fetch_genesis_block(sess: &mut Session, stats: &mut Stats) -> Result<Block, S
             if msg.command == "block" {
                 let mut r = Reader::new(&msg.payload);
                 let b = Block::read(&mut r).map_err(|e| format!("genesis parse: {}", e))?;
-                r.expect_done().map_err(|e| format!("genesis trailing: {}", e))?;
+                r.expect_done()
+                    .map_err(|e| format!("genesis trailing: {}", e))?;
                 if b.prev_hash != [0u8; 32] {
                     return Err("genesis prev_hash is not zero".into());
                 }
@@ -6844,13 +6867,15 @@ fn fetch_worker(
         // bodies then starved the entire body phase in lockstep (live:
         // sami-pc 2026-11-11, silent workers + 30 s gap-fill crawl). Distinct
         // rotation offsets spread the workers across distinct serving peers.
-        connect_and_handshake(&cfg_for_worker, stats, start_height, worker_id)
-            .map(|(p, _)| p.sess)
+        connect_and_handshake(&cfg_for_worker, stats, start_height, worker_id).map(|(p, _)| p.sess)
     };
     let mut sess = match connect(&mut stats) {
         Ok(s) => s,
         Err(e) => {
-            errors.lock().unwrap().push(format!("worker {}: connect: {}", worker_id, e));
+            errors
+                .lock()
+                .unwrap()
+                .push(format!("worker {}: connect: {}", worker_id, e));
             return;
         }
     };
@@ -6933,7 +6958,10 @@ fn fetch_worker(
                 sess.shutdown();
                 retries += 1;
                 if retries > MAX_BATCH_RETRIES || stop.load(Ordering::Relaxed) {
-                    errors.lock().unwrap().push(format!("worker {}: getdata: {}", worker_id, e));
+                    errors
+                        .lock()
+                        .unwrap()
+                        .push(format!("worker {}: getdata: {}", worker_id, e));
                     return;
                 }
                 log(&format!(
@@ -6944,7 +6972,10 @@ fn fetch_worker(
                 match connect(&mut stats) {
                     Ok(s) => sess = s,
                     Err(e) => {
-                        errors.lock().unwrap().push(format!("worker {}: reconnect: {}", worker_id, e));
+                        errors
+                            .lock()
+                            .unwrap()
+                            .push(format!("worker {}: reconnect: {}", worker_id, e));
                         return;
                     }
                 }
@@ -6976,8 +7007,11 @@ fn fetch_worker(
                                 }
                                 "ping" => {
                                     if let Ok(n) = tri7_core::p2p::parse_ping(&msg.payload) {
-                                        let _ =
-                                            sess.send("pong", &tri7_core::p2p::build_pong(n), &mut stats);
+                                        let _ = sess.send(
+                                            "pong",
+                                            &tri7_core::p2p::build_pong(n),
+                                            &mut stats,
+                                        );
                                     }
                                 }
                                 _ => {}
@@ -7000,9 +7034,7 @@ fn fetch_worker(
                 if orphan_att >= 2 {
                     errors.lock().unwrap().push(format!(
                         "worker {}: batch h{} unservable after {} orphan attempts",
-                        worker_id,
-                        hashes[start_idx].0,
-                        orphan_att
+                        worker_id, hashes[start_idx].0, orphan_att
                     ));
                     return;
                 }
@@ -7015,12 +7047,18 @@ fn fetch_worker(
                     hashes[start_idx].0,
                     awaiting.len()
                 ));
-                orphans.lock().unwrap().push_back((start_idx, end, orphan_att + 1));
+                orphans
+                    .lock()
+                    .unwrap()
+                    .push_back((start_idx, end, orphan_att + 1));
                 sess.shutdown();
                 match connect(&mut stats) {
                     Ok(s) => sess = s,
                     Err(e) => {
-                        errors.lock().unwrap().push(format!("worker {}: reconnect: {}", worker_id, e));
+                        errors
+                            .lock()
+                            .unwrap()
+                            .push(format!("worker {}: reconnect: {}", worker_id, e));
                         return;
                     }
                 }
@@ -7049,7 +7087,10 @@ fn fetch_worker(
             match connect(&mut stats) {
                 Ok(s) => sess = s,
                 Err(e) => {
-                    errors.lock().unwrap().push(format!("worker {}: reconnect: {}", worker_id, e));
+                    errors
+                        .lock()
+                        .unwrap()
+                        .push(format!("worker {}: reconnect: {}", worker_id, e));
                     return;
                 }
             }
@@ -7171,12 +7212,8 @@ fn sync_from_zero(
     // the ~300 MB header footprint (matters on 1 GB fresh-install boxes)
     let first_h = all_headers[0].0;
     let headers: Arc<Vec<(u64, Hash, Block)>> = Arc::new(all_headers);
-    let hashes: Arc<Vec<(u64, Hash)>> = Arc::new(
-        headers
-            .iter()
-            .map(|(h, hash, _)| (*h, *hash))
-            .collect(),
-    );
+    let hashes: Arc<Vec<(u64, Hash)>> =
+        Arc::new(headers.iter().map(|(h, hash, _)| (*h, *hash)).collect());
 
     // ---- phase B: parallel fetch + sequential validate ----
     let cursor = Arc::new(AtomicUsize::new(0));
@@ -7199,7 +7236,20 @@ fn sync_from_zero(
         let orphans2 = Arc::clone(&orphans);
         let tx2 = tx.clone();
         handles.push(std::thread::spawn(move || {
-            fetch_worker(target, cfg2, tip_at_start, workers.max(1), hashes2, cursor2, validated2, tx2, stop2, errors2, orphans2, w)
+            fetch_worker(
+                target,
+                cfg2,
+                tip_at_start,
+                workers.max(1),
+                hashes2,
+                cursor2,
+                validated2,
+                tx2,
+                stop2,
+                errors2,
+                orphans2,
+                w,
+            )
         }));
     }
     drop(tx); // main holds the only receiver; workers exit when done
@@ -7222,7 +7272,8 @@ fn sync_from_zero(
         if let Some(raw) = reassembly_pop(&mut pending, next_h) {
             let mut r = Reader::new(&raw);
             let b = Block::read(&mut r).map_err(|e| format!("block parse: {}", e))?;
-            r.expect_done().map_err(|e| format!("block trailing: {}", e))?;
+            r.expect_done()
+                .map_err(|e| format!("block trailing: {}", e))?;
             let hdr = headers2[(next_h - first_h) as usize].2.clone();
             if b.hash() != hdr.hash() {
                 return Err(format!(
@@ -7344,9 +7395,7 @@ fn sync_from_zero(
                         {
                             stats.gap_requests += 1;
                             let fill_deadline = Instant::now() + Duration::from_secs(15);
-                            while Instant::now() < fill_deadline
-                                && !pending.contains_key(&next_h)
-                            {
+                            while Instant::now() < fill_deadline && !pending.contains_key(&next_h) {
                                 let msgs = first_sess.pump()?;
                                 for msg in msgs {
                                     match msg.command.as_str() {
@@ -7362,7 +7411,8 @@ fn sync_from_zero(
                                             }
                                         }
                                         "ping" => {
-                                            if let Ok(n) = tri7_core::p2p::parse_ping(&msg.payload) {
+                                            if let Ok(n) = tri7_core::p2p::parse_ping(&msg.payload)
+                                            {
                                                 let _ = first_sess.send(
                                                     "pong",
                                                     &tri7_core::p2p::build_pong(n),
@@ -7541,9 +7591,8 @@ fn rebuild_record_from_block(rec: &mut BlockRec, block: &Block) {
     let mut immature_outs: Vec<(String, u32, SourceKind)> = Vec::new();
     let mut offset = (80 + compact_size_len(block.vtx.len() as u64)) as u32;
     for tx in &block.vtx {
-        let coinbase = tx.vin.len() == 1
-            && tx.vin[0].prev_hash == [0u8; 32]
-            && tx.vin[0].prev_n == u32::MAX;
+        let coinbase =
+            tx.vin.len() == 1 && tx.vin[0].prev_hash == [0u8; 32] && tx.vin[0].prev_n == u32::MAX;
         let kind = tri7_core::kernel::tx_source_kind(tx);
         if !coinbase {
             for vin in &tx.vin {
@@ -7642,10 +7691,8 @@ fn migration_body_reader(cfg: &Config, f: &TipStateFile) -> Box<dyn Fn(u64) -> O
         hashes,
     };
 
-    let store = tri7_core::blockindex::BlockStore::new(
-        Some(blocks.clone()),
-        Some(cfg.index_dir.clone()),
-    );
+    let store =
+        tri7_core::blockindex::BlockStore::new(Some(blocks.clone()), Some(cfg.index_dir.clone()));
     // BUILD ON THIS THREAD — never `spawn_build`. A detached builder can
     // outlive this function: on a readiness timeout the old code returned
     // `unavailable` while the worker kept scanning and could still
@@ -7722,11 +7769,7 @@ fn decode_body_for_window(raw: &[u8], want: &Hash, h: u64) -> Option<Block> {
     Some(block)
 }
 
-fn migrate_legacy_records(
-    f: &mut TipStateFile,
-    base: u64,
-    cfg: &Config,
-) -> Result<usize, String> {
+fn migrate_legacy_records(f: &mut TipStateFile, base: u64, cfg: &Config) -> Result<usize, String> {
     let reader = migration_body_reader(cfg, f);
     migrate_legacy_records_with(f, base, |h| reader(h))
 }
@@ -7816,8 +7859,8 @@ fn load_state_from(path: &Path, cfg: &Config) -> Result<ChainState, LoadError> {
                 if rec.checksum != 0 {
                     if expect != rec.checksum {
                         return Err(format!(
-                          "h{}: state checksum chain broken ({:08x} != {:08x})",
-                          rec.height, expect, rec.checksum
+                            "h{}: state checksum chain broken ({:08x} != {:08x})",
+                            rec.height, expect, rec.checksum
                         )
                         .into());
                     }
@@ -7854,8 +7897,7 @@ fn load_state_from(path: &Path, cfg: &Config) -> Result<ChainState, LoadError> {
     // and boot_backfill_kernel_window folds the missing [base..first_record)
     // bodies from the daemon to lift it to 0.
     let first_record_abs = f.blocks.first().map(|r| r.height).unwrap_or(tip_height + 1);
-    let utxo_floor_rel = ((first_record_abs.saturating_sub(base)) as usize)
-        .min(f.entries.len());
+    let utxo_floor_rel = ((first_record_abs.saturating_sub(base)) as usize).min(f.entries.len());
     Ok(ChainState {
         base,
         entries,
@@ -7905,11 +7947,7 @@ fn load_state_from(path: &Path, cfg: &Config) -> Result<ChainState, LoadError> {
 /// stop for minutes on Pi-class hardware. Heights already folded STAY in
 /// the insert-only kernel map; the idempotent retry re-runs the whole pass.
 /// Returns true when stopped for shutdown, false on normal completion.
-fn boot_backfill_kernel_window(
-    st: &mut ChainState,
-    rpc: &Rpc,
-    stop: &dyn Fn() -> bool,
-) -> bool {
+fn boot_backfill_kernel_window(st: &mut ChainState, rpc: &Rpc, stop: &dyn Fn() -> bool) -> bool {
     let first_record_abs = st
         .records
         .first()
@@ -7943,21 +7981,18 @@ fn boot_backfill_kernel_window(
                 return true;
             }
             let h = st.base + rel as u64;
-            let body = store.as_ref().and_then(|s| {
-                match s.raw_body_by_height(h) {
-                    Ok(Some(raw)) => {
-                        let mut reader = Reader::new(&raw);
-                        match Block::read(&mut reader) {
-                            Ok(block) if reader.expect_done().is_ok() => Some(block),
-                            _ => None,
-                        }
+            let body = store.as_ref().and_then(|s| match s.raw_body_by_height(h) {
+                Ok(Some(raw)) => {
+                    let mut reader = Reader::new(&raw);
+                    match Block::read(&mut reader) {
+                        Ok(block) if reader.expect_done().is_ok() => Some(block),
+                        _ => None,
                     }
-                    _ => None,
                 }
+                _ => None,
             });
-            let verified = body.filter(|b| {
-                st.entry_abs(h).map(|e| b.hash() == e.hash).unwrap_or(false)
-            });
+            let verified =
+                body.filter(|b| st.entry_abs(h).map(|e| b.hash() == e.hash).unwrap_or(false));
             match verified {
                 Some(block) => {
                     st.utxo.apply_block(&block, rel);
@@ -7996,11 +8031,7 @@ fn boot_backfill_kernel_window(
                     .entry_abs(st.base + *rel as u64)
                     .map(|e| tri7_core::p2p::internal_to_display(&e.hash))
                     .unwrap_or_default();
-                (
-                    *rel as u64,
-                    "getblock",
-                    serde_json::json!([hash, false]),
-                )
+                (*rel as u64, "getblock", serde_json::json!([hash, false]))
             })
             .collect();
         let items = match rpc.call_batch(calls) {
@@ -8109,18 +8140,12 @@ fn boot_backfill_kernel_window(
 /// BYTE-IDENTICAL to the pure in-session build (apply every window body in
 /// order) — `backfill_boot_order_equals_the_in_session_map` proves it,
 /// including outputs spent inside the records range.
-fn fold_backfill_batch(
-    st: &mut ChainState,
-    chunk: &[(usize, String)],
-) -> Result<usize, usize> {
+fn fold_backfill_batch(st: &mut ChainState, chunk: &[(usize, String)]) -> Result<usize, usize> {
     for (rel, hex) in chunk {
         let h = st.base + *rel as u64;
         let item = serde_json::json!({ "result": hex });
         if let Err(e) = fold_backfill_block(st, &item, h) {
-            log(&format!(
-                "kernel-window backfill: h{} refused ({})",
-                h, e
-            ));
+            log(&format!("kernel-window backfill: h{} refused ({})", h, e));
             return Err(*rel);
         }
     }
@@ -8252,9 +8277,8 @@ fn kernel_failure_coin_readout(st: &ChainState, b: &Block) -> String {
     let conf_secs = tx.time.saturating_sub(meta.tx_time);
     let weight =
         crate::consensus::stake_weight_era(meta.tx_time, tx.time, (st.tip_height + 1) as usize);
-    let coin_day_weight = (meta.value as i128 * weight as i128)
-        / crate::consensus::COIN as i128
-        / 86_400i128;
+    let coin_day_weight =
+        (meta.value as i128 * weight as i128) / crate::consensus::COIN as i128 / 86_400i128;
     // Is the coin actually committed by the block at its own height? NOTE:
     // `records` is the bounded WINDOW_BLOCKS serving tail, so "unknown" here
     // only means the coin's height sits outside the records horizon — the
@@ -8283,7 +8307,9 @@ fn kernel_failure_coin_readout(st: &ChainState, b: &Block) -> String {
         st.tip_height,
         st.base,
         rec_covers,
-        rec_has.map(|x| x.to_string()).unwrap_or_else(|| "unknown".into()),
+        rec_has
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| "unknown".into()),
     )
 }
 
@@ -8358,7 +8384,11 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
     // the window, i.e. entries[0].time < sel_start. Monotonic in i.
     let mut replay_floor = n;
     for i in 1..n {
-        let interval: u32 = if st.base + (i as u64) < 17692 { 1200 } else { 300 };
+        let interval: u32 = if st.base + (i as u64) < 17692 {
+            1200
+        } else {
+            300
+        };
         let sel = tri7_core::kernel::selection_interval_with(interval) as i64;
         let prev_time = st.entries[i - 1].time as i64;
         let sel_start = (prev_time / interval as i64) * interval as i64 - sel;
@@ -8387,19 +8417,20 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
         // invisible (a real generated entry marked false, or vice versa, was
         // skipped by the audit forever). Recompute the (modifier, generated)
         // PAIR for every sampled entry and flag a mismatch on either field.
-        let interval: u32 = if st.base + (i as u64) < 17692 { 1200 } else { 300 };
+        let interval: u32 = if st.base + (i as u64) < 17692 {
+            1200
+        } else {
+            300
+        };
         // The replay input (nearest generated modifier ≤ i-1) is stored
         // canonical below the divergence; above it the recomputed value
         // tracks the poison exactly like the stored chain, so the compare
         // stays clean there — first_bad is the divergence point itself.
-        let (computed, computed_generated) = match tri7_core::kernel::compute_next_stake_modifier_era(
-            &idx,
-            Some(i - 1),
-            interval,
-        ) {
-            Ok(pair) => pair,
-            Err(_) => continue, // not replayable here — skip, never a false mismatch
-        };
+        let (computed, computed_generated) =
+            match tri7_core::kernel::compute_next_stake_modifier_era(&idx, Some(i - 1), interval) {
+                Ok(pair) => pair,
+                Err(_) => continue, // not replayable here — skip, never a false mismatch
+            };
         compared += 1;
         if (computed != st.entries[i].stake_modifier
             || computed_generated != st.entries[i].generated_stake_modifier)
@@ -8410,7 +8441,9 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
     }
     // a stored flag that lies also lies about where healing must start: never
     // start the rewrite ABOVE the first divergence the audit found
-    let rewrite_start = first_bad.map(|b| b.min(rewrite_start)).unwrap_or(rewrite_start);
+    let rewrite_start = first_bad
+        .map(|b| b.min(rewrite_start))
+        .unwrap_or(rewrite_start);
     ModifierScan {
         compared,
         first_bad,
@@ -8429,10 +8462,7 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
 /// proofs are byte-identical fleet-wide; verified live in the DNS3
 /// surgery). Returns the number of entries whose (modifier, generated)
 /// pair changed.
-fn rebase_modifier_chain(
-    st: &mut ChainState,
-    rewrite_start: usize,
-) -> Result<usize, String> {
+fn rebase_modifier_chain(st: &mut ChainState, rewrite_start: usize) -> Result<usize, String> {
     let n = st.entries.len();
     if n == 0 || rewrite_start >= n {
         return Ok(0);
@@ -8444,7 +8474,11 @@ fn rebase_modifier_chain(
         None
     };
     for i in rewrite_start..n {
-        let interval: u32 = if st.base + (i as u64) < 17692 { 1200 } else { 300 };
+        let interval: u32 = if st.base + (i as u64) < 17692 {
+            1200
+        } else {
+            300
+        };
         // compute from the CURRENT entries — every input entry (< i) is
         // already re-seeded by the time this iteration runs, so the replay
         // propagates canonical values instead of reproducing the poison
@@ -8472,12 +8506,7 @@ fn rebase_modifier_chain(
         st.entries[i].stake_modifier = modifier;
         st.entries[i].generated_stake_modifier = generated;
         let flags = tri7_core::kernel::index_flags(pos, entropy, generated);
-        let cs = tri7_core::kernel::stake_modifier_checksum(
-            cs_prev,
-            flags,
-            &proof,
-            modifier,
-        );
+        let cs = tri7_core::kernel::stake_modifier_checksum(cs_prev, flags, &proof, modifier);
         st.checksums[i] = cs;
         cs_prev = Some(cs);
     }
@@ -8582,7 +8611,10 @@ fn detect_and_heal_modifier_chain(st: &mut ChainState, trigger: &str) -> bool {
     let changed = match rebase_modifier_chain(st, scan.rewrite_start) {
         Ok(c) => c,
         Err(e) => {
-            log(&format!("item25: heal replay failed: {} — window left unchanged, contained posture kept", e));
+            log(&format!(
+                "item25: heal replay failed: {} — window left unchanged, contained posture kept",
+                e
+            ));
             return false;
         }
     };
@@ -9377,9 +9409,13 @@ fn collect_headers(
                 // an empty serve and from-zero could never walk
                 // (live-caught 2026-11-10: fleet peers answered "nothing
                 // after this locator" to h0).
-                Some(hgt) if store.chain_slot_hash(hgt).is_none()
-                    && hgt < store.chain_slot_tip().unwrap_or(0)
-                    && store.canonical_hash_at_height(hgt) == Some(*h) => Some(hgt),
+                Some(hgt)
+                    if store.chain_slot_hash(hgt).is_none()
+                        && hgt < store.chain_slot_tip().unwrap_or(0)
+                        && store.canonical_hash_at_height(hgt) == Some(*h) =>
+                {
+                    Some(hgt)
+                }
                 _ => None, // raced / unthreaded / unknown body: not an anchor
             },
             None => match recent.get(h) {
@@ -9451,7 +9487,7 @@ fn collect_headers(
 /// consensus — approximations here would mint invalid kernels).
 #[derive(Clone, Debug, PartialEq)]
 struct LiveOut {
-    height: u64,    // containing block height (absolute)
+    height: u64, // containing block height (absolute)
     block_time: u32,
     tx_time: u32,
     tx_offset: u32,
@@ -9655,7 +9691,6 @@ impl tri7_core::txpool::UtxoView for WalletThenStoreUtxoView<'_> {
     }
 }
 
-
 /// A block is a PoW block when its first transaction is a coinbase (no real
 /// prevout and a zero-value first output).
 fn tx_is_coinbase(block: &Block) -> bool {
@@ -9797,7 +9832,12 @@ fn repair_diff(
 impl WalletLive {
     /// Scan the disk store from `base` to `tip` and build the exact live
     /// set. Requires the store index ready (heights_ok).
-    fn seed(store: &BlockStore, wallet: tri7_core::wallet::WalletKeys, base: u64, tip: u64) -> Result<WalletLive, String> {
+    fn seed(
+        store: &BlockStore,
+        wallet: tri7_core::wallet::WalletKeys,
+        base: u64,
+        tip: u64,
+    ) -> Result<WalletLive, String> {
         let mut wl = WalletLive {
             wallet,
             base,
@@ -9928,7 +9968,9 @@ impl WalletLive {
             // the stake tick) while the index warms, instead of counting a
             // warming index as one giant hole.
             match store.status() {
-                tri7_core::blockindex::StoreStatus::Ready { heights_ok: true, .. } => {}
+                tri7_core::blockindex::StoreStatus::Ready {
+                    heights_ok: true, ..
+                } => {}
                 _ => {
                     return Err(format!(
                         "wallet live seed: block index not ready for the window above h{from} — retrying"
@@ -9936,10 +9978,21 @@ impl WalletLive {
                 }
             }
             let lookup = |h: u64| -> Option<(Block, Hash)> {
-                store.block_by_height(h).ok().flatten().map(|hit| (hit.block, hit.hash))
+                store
+                    .block_by_height(h)
+                    .ok()
+                    .flatten()
+                    .map(|hit| (hit.block, hit.hash))
             };
             Self::seed_tail_by_index(
-                &mut wl, &lookup, from, tip, last_hash, &mut skipped, &mut first_skip, &mut last_skip,
+                &mut wl,
+                &lookup,
+                from,
+                tip,
+                last_hash,
+                &mut skipped,
+                &mut first_skip,
+                &mut last_skip,
             );
         }
         log(&format!(
@@ -9997,13 +10050,14 @@ impl WalletLive {
     ) {
         let mut anchor = anchor;
         let mut ran_gap = false;
-        let mut note_skip = |h: u64, skipped: &mut usize, first_skip: &mut Option<u64>, last_skip: &mut u64| {
-            *skipped += 1;
-            if first_skip.is_none() {
-                *first_skip = Some(h);
-            }
-            *last_skip = h;
-        };
+        let mut note_skip =
+            |h: u64, skipped: &mut usize, first_skip: &mut Option<u64>, last_skip: &mut u64| {
+                *skipped += 1;
+                if first_skip.is_none() {
+                    *first_skip = Some(h);
+                }
+                *last_skip = h;
+            };
         for h in from..=tip {
             match lookup(h) {
                 None => {
@@ -10076,14 +10130,16 @@ impl WalletLive {
         // (vin carries a real prevout), a PoW block's first tx is a coinbase
         // (vin.prev_n == u32::MAX). Wallet rows and their maturity rules both
         // depend on this distinction.
-        let cb = block.vtx.first().map(|tx| {
-            tx.vin.iter().any(|v| v.prev_n == u32::MAX) && tx.vout.first().map(|o| o.value == 0).unwrap_or(false)
-        }).unwrap_or(false);
+        let cb = block
+            .vtx
+            .first()
+            .map(|tx| {
+                tx.vin.iter().any(|v| v.prev_n == u32::MAX)
+                    && tx.vout.first().map(|o| o.value == 0).unwrap_or(false)
+            })
+            .unwrap_or(false);
         let is_coinstake = block.vtx.len() > 1
-            && block.vtx[1]
-                .vin
-                .iter()
-                .any(|v| v.prev_n != u32::MAX)
+            && block.vtx[1].vin.iter().any(|v| v.prev_n != u32::MAX)
             && block
                 .vtx
                 .first()
@@ -10109,7 +10165,11 @@ impl WalletLive {
                     let prior_spent = self.spent.insert(key, height);
                     let prior = self.live.remove(&key);
                     if let Some(r) = rec.as_mut() {
-                        r.spent.push(UndoSpend { key, prior, prior_spent });
+                        r.spent.push(UndoSpend {
+                            key,
+                            prior,
+                            prior_spent,
+                        });
                     }
                 }
             }
@@ -10309,7 +10369,11 @@ impl WalletLive {
     /// link is another branch's block at that height: it is never applied
     /// (it would spend coins of a chain we are not on). Returns (last height
     /// the view covers, blocks applied).
-    fn catch_up_after_seed(&mut self, lookup: &dyn Fn(u64) -> Option<Block>, seeded_tip: u64) -> (u64, usize) {
+    fn catch_up_after_seed(
+        &mut self,
+        lookup: &dyn Fn(u64) -> Option<Block>,
+        seeded_tip: u64,
+    ) -> (u64, usize) {
         let Some(anchor) = lookup(seeded_tip) else {
             // nothing to link onto: the view stays exactly as seeded
             return (seeded_tip, 0);
@@ -10369,7 +10433,11 @@ impl WalletLive {
     }
 
     fn key_by_pubkey(&self) -> HashMap<Vec<u8>, &tri7_core::wallet::WalletKey> {
-        self.wallet.keys.iter().map(|k| (k.pubkey.clone(), k)).collect()
+        self.wallet
+            .keys
+            .iter()
+            .map(|k| (k.pubkey.clone(), k))
+            .collect()
     }
 
     fn key_by_payload(&self) -> HashMap<[u8; 21], &tri7_core::wallet::WalletKey> {
@@ -10401,11 +10469,9 @@ impl WalletLive {
             };
             let key = match &spend_type {
                 tri7_core::spend::SpendType::PubKey(pk) => by_pubkey.get(pk).copied(),
-                tri7_core::spend::SpendType::PubkeyHash(h) => {
-                    by_payload
-                        .get(&tri7_core::address::ScriptDest::PubkeyHash(*h).payload())
-                        .copied()
-                }
+                tri7_core::spend::SpendType::PubkeyHash(h) => by_payload
+                    .get(&tri7_core::address::ScriptDest::PubkeyHash(*h).payload())
+                    .copied(),
                 _ => None,
             };
             let Some(k) = key else {
@@ -10619,10 +10685,7 @@ impl LiveWalletProvider {
     fn reload_snap_if_changed(&self) {
         let sig = (file_sig(&self.balances_path), file_sig(&self.utxos_path));
         {
-            let cur = self
-                .snap_sig
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+            let cur = self.snap_sig.lock().unwrap_or_else(|p| p.into_inner());
             if *cur == Some(sig) {
                 return;
             }
@@ -10638,10 +10701,7 @@ impl LiveWalletProvider {
         if !adoptable {
             // mixed generation (one write landed, the other not yet): reset
             // the signature so the NEXT call retries, keep serving the old pair
-            *self
-                .snap_sig
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = None;
+            *self.snap_sig.lock().unwrap_or_else(|p| p.into_inner()) = None;
             return;
         }
         let old = self
@@ -10656,14 +10716,8 @@ impl LiveWalletProvider {
             pubkeys: Arc::clone(&old.pubkeys),
             labels: Arc::clone(&old.labels),
         });
-        *self
-            .snap
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = fresh;
-        *self
-            .snap_sig
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(sig);
+        *self.snap.write().unwrap_or_else(|p| p.into_inner()) = fresh;
+        *self.snap_sig.lock().unwrap_or_else(|p| p.into_inner()) = Some(sig);
     }
 
     /// The current pair, reloaded if the files changed since the last call.
@@ -10690,8 +10744,6 @@ fn file_sig(p: &std::path::Path) -> (u64, u64) {
         Err(_) => (0, 0),
     }
 }
-
-
 
 /// The balances-rebuild scheduler.
 ///
@@ -10746,7 +10798,6 @@ impl RebuildSchedule {
         }
     }
 }
-
 
 /// THE STARTUP SEEDING RULE: an on-disk snapshot that covers LESS than the
 /// tip its replay chased is an OUTSTANDING short walk — the previous daemon
@@ -11013,10 +11064,7 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
             data.height
         );
         Ok(tri7_core::rpc::rich_list_json(
-            &data,
-            chain_tip,
-            &source,
-            top,
+            &data, chain_tip, &source, top,
         ))
     }
 
@@ -11031,9 +11079,7 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
         tri7_core::rpc::WalletProvider::set_paytxfee(self.snap_view().as_ref(), sats)
     }
 
-    fn live_wallet_total(
-        &self,
-    ) -> Option<tri7_core::rpc::LiveWalletTotal> {
+    fn live_wallet_total(&self) -> Option<tri7_core::rpc::LiveWalletTotal> {
         // (item 39) mid-rebuild the mutex is held by the replay — answer
         // None so tier 1.5 is skipped (wallet_total also checks the flag
         // before calling here; this guards any future caller).
@@ -11102,63 +11148,63 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
         // straight to the snapshot aggregate instead of blocking.
         if !live_view_rebuilding() {
             if let Ok(g) = self.wl.lock() {
-            // The live view is the wallet's UNSPENT set, and it only knows
-            // about coins that appeared in the range it replayed. It is
-            // seeded from the chain-state window base, so on a node that
-            // resumed from a state file it MISSES the coins the wallet
-            // received before that base - and a balance that silently
-            // omits the wallet's older coins is worse than a slightly
-            // stale one.
-            //
-            // The live view may therefore serve the balance ONLY when it
-            // replayed the wallet's WHOLE history (base == 0, the
-            // from-zero case). Otherwise the replay snapshot - which
-            // covers the chain from genesis - is the whole-wallet figure
-            // and is served instead.
-            if let Some(w) = g.as_ref().filter(|w| w.base == 0) {
-                let b = &self.snap_view().balances;
-                let (tip, tip_hash) = match self.st.try_lock() {
-                    Ok(s) => (
-                        s.tip_height,
-                        tri7_core::p2p::internal_to_display(&s.tip_hash),
-                    ),
-                    Err(_) => match self.snap_view().balance() {
-                        // follow loop holds the state mutex (validation
-                        // batch) — fall back to snapshot coverage info
-                        Some(bv) => (bv.coverage_height, bv.coverage_hash.clone()),
-                        None => (0, String::new()),
-                    },
-                };
-                // distinct owned addresses among live outputs
-                let kb = w.key_by_payload();
-                let mut owned = std::collections::HashSet::new();
-                for o in w.live.values() {
-                    if let Some(d) = tri7_core::address::script_to_dest(&o.script) {
-                        let pl = d.payload();
-                        if kb.contains_key(&pl) {
-                            owned.insert(pl);
+                // The live view is the wallet's UNSPENT set, and it only knows
+                // about coins that appeared in the range it replayed. It is
+                // seeded from the chain-state window base, so on a node that
+                // resumed from a state file it MISSES the coins the wallet
+                // received before that base - and a balance that silently
+                // omits the wallet's older coins is worse than a slightly
+                // stale one.
+                //
+                // The live view may therefore serve the balance ONLY when it
+                // replayed the wallet's WHOLE history (base == 0, the
+                // from-zero case). Otherwise the replay snapshot - which
+                // covers the chain from genesis - is the whole-wallet figure
+                // and is served instead.
+                if let Some(w) = g.as_ref().filter(|w| w.base == 0) {
+                    let b = &self.snap_view().balances;
+                    let (tip, tip_hash) = match self.st.try_lock() {
+                        Ok(s) => (
+                            s.tip_height,
+                            tri7_core::p2p::internal_to_display(&s.tip_hash),
+                        ),
+                        Err(_) => match self.snap_view().balance() {
+                            // follow loop holds the state mutex (validation
+                            // batch) — fall back to snapshot coverage info
+                            Some(bv) => (bv.coverage_height, bv.coverage_hash.clone()),
+                            None => (0, String::new()),
+                        },
+                    };
+                    // distinct owned addresses among live outputs
+                    let kb = w.key_by_payload();
+                    let mut owned = std::collections::HashSet::new();
+                    for o in w.live.values() {
+                        if let Some(d) = tri7_core::address::script_to_dest(&o.script) {
+                            let pl = d.payload();
+                            if kb.contains_key(&pl) {
+                                owned.insert(pl);
+                            }
                         }
                     }
+                    return Some(BalanceView {
+                        sats: w.balance(),
+                        supply_sats: b.total_supply_sats,
+                        coverage_height: tip,
+                        coverage_hash: tip_hash,
+                        addresses: owned.len(),
+                        utxos: w.live.len(),
+                        // the live view replayed base..=tip: it walked
+                        // tip - base + 1 heights, and its base is the height it
+                        // started from. It is whole-chain only when it started at
+                        // genesis (base == 0), which is what the balance-source
+                        // selection checks.
+                        blocks_replayed: Some(tip.saturating_sub(w.base) + 1),
+                        // the live view replayed base..=tip: it reached the tip
+                        // it was chasing, and (checked by the caller) it
+                        // started at genesis
+                        replay_target_height: Some(tip),
+                    });
                 }
-                return Some(BalanceView {
-                    sats: w.balance(),
-                    supply_sats: b.total_supply_sats,
-                    coverage_height: tip,
-                    coverage_hash: tip_hash,
-                    addresses: owned.len(),
-                    utxos: w.live.len(),
-                    // the live view replayed base..=tip: it walked
-                    // tip - base + 1 heights, and its base is the height it
-                    // started from. It is whole-chain only when it started at
-                    // genesis (base == 0), which is what the balance-source
-                    // selection checks.
-                    blocks_replayed: Some(tip.saturating_sub(w.base) + 1),
-                    // the live view replayed base..=tip: it reached the tip
-                    // it was chasing, and (checked by the caller) it
-                    // started at genesis
-                    replay_target_height: Some(tip),
-                });
-            }
             }
         }
         self.snap_view().balance()
@@ -11274,7 +11320,14 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
         // map here — seconds of CPU per money RPC on two of the fleet's
         // three nodes.
         let no_live = |snapshot_rows: Vec<UtxoRow>| {
-            merge_whole_wallet_utxos(snapshot_rows, Vec::new(), &NoSpends, coverage, 0, has_snapshot)
+            merge_whole_wallet_utxos(
+                snapshot_rows,
+                Vec::new(),
+                &NoSpends,
+                coverage,
+                0,
+                has_snapshot,
+            )
         };
         if live_view_rebuilding() {
             return no_live(snapshot_rows);
@@ -11380,8 +11433,7 @@ fn resolve_stake_evidence(
                 let in_entries = claimed_rel < stg.entries.len();
                 let above_floor = claimed_rel >= stg.utxo_floor_rel;
                 if in_entries && above_floor {
-                    let chain_block_time =
-                        stg.entries[(claimed - stg.base) as usize].time;
+                    let chain_block_time = stg.entries[(claimed - stg.base) as usize].time;
                     stale.push(StaleLiveView {
                         txid: tri7_core::p2p::internal_to_display(&c.txid),
                         n: c.n,
@@ -11392,8 +11444,8 @@ fn resolve_stake_evidence(
                         chain_tx_time: 0, // the chain holds NO output evidence
                         absent: true,
                         chain_height: Some(claimed), // the block AT the claimed height
-                        resolver_fault: false, // keyed per tick by note_stale_evidence
-                        coins: 0, // filled below
+                        resolver_fault: false,       // keyed per tick by note_stale_evidence
+                        coins: 0,                    // filled below
                         first_utc: now_iso(),
                         ticks: 0,
                     });
@@ -11451,8 +11503,8 @@ fn resolve_stake_evidence(
                 chain_tx_time: meta.tx_time,
                 absent: false,
                 chain_height: Some(chain_height_abs), // may DIFFER from the wallet's claim
-                resolver_fault: false, // keyed per tick by note_stale_evidence
-                coins: 0, // filled below
+                resolver_fault: false,                // keyed per tick by note_stale_evidence
+                coins: 0,                             // filled below
                 first_utc: now_iso(),
                 ticks: 0,
             });
@@ -11523,11 +11575,13 @@ struct DupProof {
 /// below the floor with no store / no servable body.
 fn canonical_hash_now(stg: &ChainState, store: Option<&BlockStore>, h: u64) -> Option<Hash> {
     match h.checked_sub(stg.base) {
-        Some(rel) if (rel as usize) < stg.entries.len() => {
-            Some(stg.entries[rel as usize].hash)
-        }
+        Some(rel) if (rel as usize) < stg.entries.len() => Some(stg.entries[rel as usize].hash),
         Some(_) => None, // above the tip: nothing is canonical there now
-        None => store?.block_by_height(h).ok().flatten().map(|hit| hit.block.hash()),
+        None => store?
+            .block_by_height(h)
+            .ok()
+            .flatten()
+            .map(|hit| hit.block.hash()),
     }
 }
 
@@ -11872,9 +11926,7 @@ fn merge_wallet_keys(
 /// serves from (a fresh read per call). `None` = unreadable (no wallet path,
 /// encrypted container, parse error): callers skip the refresh and stay on
 /// their current keys.
-fn refresh_keys_from_file(
-    path: Option<&std::path::Path>,
-) -> Option<tri7_core::wallet::WalletKeys> {
+fn refresh_keys_from_file(path: Option<&std::path::Path>) -> Option<tri7_core::wallet::WalletKeys> {
     tri7_core::wallet::read_wallet(path?).ok()
 }
 
@@ -12030,7 +12082,9 @@ fn enforce_unlock_timeout(wl: &SharedWalletLive) {
         w.locked = true;
         w.unlock_until = None;
         if n > 0 {
-            log(&format!("wallet: unlock window elapsed — {n} keys locked again, staking stops"));
+            log(&format!(
+                "wallet: unlock window elapsed — {n} keys locked again, staking stops"
+            ));
         }
     }
 }
@@ -12134,7 +12188,11 @@ fn stake_tick(
             candidates,
         );
     note_dup_recreations(&recreated);
-    note_stale_evidence(stg, &stale_coins, stake_st.autoheal_fault_episode.as_deref());
+    note_stale_evidence(
+        stg,
+        &stale_coins,
+        stake_st.autoheal_fault_episode.as_deref(),
+    );
     if !stale_coins.is_empty()
         && autoheal_stale_live_view(stg, wl, store, stake_st, cfg.wallet_path.as_deref())
     {
@@ -12252,8 +12310,14 @@ fn stake_tick(
     // (`tip_height + 1`), NOT the window-relative `tip_entry.height + 1`
     // (a constant 4600 on a full window).
     let height_abs = tip_height + 1;
-    let mut block =
-        tri7_core::stake::assemble_pos_block(&tip_entry, height_abs, median_time_past, &plan.tx, &extra, n_bits)?;
+    let mut block = tri7_core::stake::assemble_pos_block(
+        &tip_entry,
+        height_abs,
+        median_time_past,
+        &plan.tx,
+        &extra,
+        n_bits,
+    )?;
     tri7_core::stake::sign_block(&mut block, &plan.signer.secret)?;
     // full self-validation through the SAME gate peer blocks pass
     let prev_entry = tip_entry;
@@ -12479,7 +12543,9 @@ fn addrindex_apply(
     height: u64,
     by_height: Option<&dyn Fn(u64) -> Option<tri7_core::legacy::Block>>,
 ) {
-    let Some(cell) = LIVE_ADDRINDEX.get() else { return };
+    let Some(cell) = LIVE_ADDRINDEX.get() else {
+        return;
+    };
     let (caught_up, r) =
         tri7_core::addrindex::apply_live_block(&|| cell.lock().ok(), block, height, by_height);
     match r {
@@ -12630,7 +12696,11 @@ fn pubkey_from_secret(secret: &[u8; 32]) -> Vec<u8> {
 /// by opening the blockindex read-only and reading the containing tx. Used by
 /// signrawtransaction when the caller did not pass prevtxs. Returns None when
 /// the prevout is not in this node's store (nothing is guessed).
-fn lookup_prev_script(state_dir: &std::path::Path, prev_hash: &Hash, prev_n: u32) -> Option<Vec<u8>> {
+fn lookup_prev_script(
+    state_dir: &std::path::Path,
+    prev_hash: &Hash,
+    prev_n: u32,
+) -> Option<Vec<u8>> {
     let index_dir = state_dir.join("index");
     let blocks = state_dir.join("blk0001.dat");
     if !blocks.exists() || !index_dir.exists() {
@@ -12642,7 +12712,11 @@ fn lookup_prev_script(state_dir: &std::path::Path, prev_hash: &Hash, prev_n: u32
         return None; // no warm cache: refuse rather than scan/rewrite
     }
     match store.tx_by_id(prev_hash) {
-        Ok(Some(hit)) => hit.tx.vout.get(prev_n as usize).map(|o| o.script_pubkey.clone()),
+        Ok(Some(hit)) => hit
+            .tx
+            .vout
+            .get(prev_n as usize)
+            .map(|o| o.script_pubkey.clone()),
         _ => None,
     }
 }
@@ -12714,14 +12788,14 @@ impl OpsAdapter {
                     continue;
                 };
                 (pk, s)
-            } else if matches!(
-                dest,
-                tri7_core::address::ScriptDest::ScriptHash(_)
-            ) {
+            } else if matches!(dest, tri7_core::address::ScriptDest::ScriptHash(_)) {
                 if book.can_spend(&o.script).is_err() {
                     continue; // unrelated/unsignable P2SH — never adopted
                 }
-                let redeem = book.redeem_for(&o.script).expect("can_spend passed").clone();
+                let redeem = book
+                    .redeem_for(&o.script)
+                    .expect("can_spend passed")
+                    .clone();
                 let held = book.held_keys(&redeem);
                 let Some((s, pk)) = held.first().cloned() else {
                     continue;
@@ -12960,7 +13034,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
         Some(Arc::clone(&self.events))
     }
 
-    fn call(&self, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+    fn call(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, (i64, String)> {
         let p = |i: usize| params.get(i);
         let ps = |i: usize| p(i).and_then(|v| v.as_str()).map(|s| s.to_string());
         match method {
@@ -12981,15 +13059,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     live: &wl.live,
                     store: self.store.as_deref(),
                 };
-                let rep = pool
-                    .accept(&raw, &view, now)
-                    .map_err(|e| (-25, e))?;
+                let rep = pool.accept(&raw, &view, now).map_err(|e| (-25, e))?;
                 let peers_n = self.peers_table.lock().map(|t| t.len()).unwrap_or(0);
-                self.announce
-                    .lock()
-                    .unwrap()
-                    .push_back(tri7_core::p2p::display_to_internal(&rep.txid)
-                        .map_err(|e| (-8, e))?);
+                self.announce.lock().unwrap().push_back(
+                    tri7_core::p2p::display_to_internal(&rep.txid).map_err(|e| (-8, e))?,
+                );
                 log(&format!(
                     "BROADCAST: tx {} accepted for relay ({} inputs, fee {} sats) — inv to {} peer(s)",
                     rep.txid, rep.inputs, rep.fee_sats, peers_n
@@ -13217,7 +13291,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     let raw = match tri7_core::p2p::hex_decode(&e.hex) {
                         Ok(r) => r,
                         Err(err) => {
-                            log(&format!("resendtx: {} corrupt hex ({err}) — pruned", e.txid));
+                            log(&format!(
+                                "resendtx: {} corrupt hex ({err}) — pruned",
+                                e.txid
+                            ));
                             pruned += 1;
                             continue;
                         }
@@ -13306,8 +13383,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     .iter()
                     .find(|k| k.address == addr)
                     .ok_or_else(|| (-5, "address not found in wallet".to_string()))?;
-                let sig = tri7_core::gui::state::sign_message(&key.secret, &msg)
-                    .map_err(|e| (-1, e))?;
+                let sig =
+                    tri7_core::gui::state::sign_message(&key.secret, &msg).map_err(|e| (-1, e))?;
                 Ok(serde_json::json!(sig))
             }
             // The wallet's SPENDABLE set from the live address index.
@@ -13330,9 +13407,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 // were ever reached). Tier 1 is index-derived and
                 // rebuild-independent.
                 let addrs: Vec<String> = {
-                    let wl = self.wl.lock().map_err(|_| {
-                        (-1, "wallet live view mutex poisoned".to_string())
-                    })?;
+                    let wl = self
+                        .wl
+                        .lock()
+                        .map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
                     let Some(wl) = wl.as_ref() else {
                         return Err((-1, "wallet live UTXO view not ready yet".into()));
                     };
@@ -13378,9 +13456,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 // (addrindex::authority), so the daemon and the tests cannot
                 // disagree about it.
                 let (tip_h, tip_entry) = self.tip();
-                let chain_hash: Option<[u8; 32]> = tip_entry
-                    .as_ref()
-                    .map(|e| <[u8; 32]>::from(e.hash));
+                let chain_hash: Option<[u8; 32]> =
+                    tip_entry.as_ref().map(|e| <[u8; 32]>::from(e.hash));
                 // The CHAIN's hash at the index's applied height — the fact
                 // the lag-aware money-path verdict needs: an index whose
                 // recorded hash matches THIS is provably this chain even
@@ -13480,10 +13557,12 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // — these are the legacy RPC names over it.
             "dumpprivkey" => {
                 let addr = ps(0).ok_or_else(|| (-8, "expected address".to_string()))?;
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
                 match tri7_core::keytool::dump_privkey(&wp, &addr) {
                     Ok(wif) => {
                         log(&format!("dumpprivkey: {} exported", addr));
@@ -13498,19 +13577,23 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // this address?" (same lookup path dumpprivkey uses).
             "walletownsaddress" => {
                 let addr = ps(0).ok_or_else(|| (-8, "expected address".to_string()))?;
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
                 let owns = tri7_core::keytool::dump_privkey(&wp, &addr).is_ok();
                 Ok(serde_json::json!({ "address": addr, "owns": owns }))
             }
             "dumpwallet" => {
                 let dest = ps(0).ok_or_else(|| (-8, "expected filename".to_string()))?;
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
                 // (TRI7-RPC-03) containment: a dump holds the plaintext private
                 // keys — it may only land inside the wallet/state directory,
                 // and it never overwrites an existing file.
@@ -13532,10 +13615,12 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             }
             "importwallet" => {
                 let src = ps(0).ok_or_else(|| (-8, "expected filename".to_string()))?;
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
                 let rep = tri7_core::keytool::import_wallet(&wp, &PathBuf::from(&src))
                     .map_err(|e| (-1, format!("importwallet: {e}")))?;
                 log(&format!(
@@ -13547,12 +13632,14 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             "importprivkey" => {
                 let wif = ps(0).ok_or_else(|| (-8, "expected WIF private key".to_string()))?;
                 let label = ps(1).unwrap_or_default();
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
-                let (secret, compressed) = tri7_core::keytool::wif_decode(&wif)
-                    .map_err(|e| (-5, e))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
+                let (secret, compressed) =
+                    tri7_core::keytool::wif_decode(&wif).map_err(|e| (-5, e))?;
                 if !compressed {
                     // tri7 stores compressed key rows only; importing an
                     // uncompressed WIF would bind the secret to a different
@@ -13563,8 +13650,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                             .to_string(),
                     ));
                 }
-                let addr = tri7_core::keytool::secret_to_address(&secret, true)
-                    .map_err(|e| (-5, e))?;
+                let addr =
+                    tri7_core::keytool::secret_to_address(&secret, true).map_err(|e| (-5, e))?;
                 let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&wp)
                     .map_err(|e| (-1, format!("open wallet: {e}")))?;
                 let res = wh.add_key(&secret, &label);
@@ -13574,10 +13661,12 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 Ok(serde_json::Value::Null)
             }
             "checkwallet" => {
-                let wp = self
-                    .wallet_path
-                    .clone()
-                    .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
                 let rep = tri7_core::keytool::check_wallet(&wp)
                     .map_err(|e| (-1, format!("checkwallet: {e}")))?;
                 Ok(rep.to_json())
@@ -13602,10 +13691,16 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     None => 1,
                     Some(s) => {
                         let mut any = 1;
-                        if s.contains("ANYONECANPAY") { any = 0x80; }
-                        if s.starts_with("SINGLE") { any | 3 }
-                        else if s.starts_with("NONE") { any | 2 }
-                        else { any | 1 }
+                        if s.contains("ANYONECANPAY") {
+                            any = 0x80;
+                        }
+                        if s.starts_with("SINGLE") {
+                            any | 3
+                        } else if s.starts_with("NONE") {
+                            any | 2
+                        } else {
+                            any | 1
+                        }
                     }
                 };
 
@@ -13620,7 +13715,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                             // the wallet stores compressed rows only; an
                             // uncompressed key would sign for a different
                             // address than the one it was exported for
-                            return Err((-5, "uncompressed WIF is not supported — its address differs".to_string()));
+                            return Err((
+                                -5,
+                                "uncompressed WIF is not supported — its address differs"
+                                    .to_string(),
+                            ));
                         }
                         let pubkey = pubkey_from_secret(&secret);
                         extra.insert(pubkey, secret);
@@ -13635,7 +13734,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                             e.get("vout").and_then(|v| v.as_u64()),
                             e.get("scriptPubKey").and_then(|v| v.as_str()),
                         ) else {
-                            return Err((-8, "each prevtxs entry needs txid, vout and scriptPubKey".to_string()));
+                            return Err((
+                                -8,
+                                "each prevtxs entry needs txid, vout and scriptPubKey".to_string(),
+                            ));
                         };
                         let bytes = tri7_core::p2p::hex_decode(spk)
                             .map_err(|e| (-8, format!("prevtxs scriptPubKey: {e}")))?;
@@ -13702,7 +13804,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     }
                     let Some((pubkey, secret)) = chosen else {
                         complete = false;
-                        errors.push(format!("input {i}: no key for {}", tri7_core::address::payload_to_address(&owner)));
+                        errors.push(format!(
+                            "input {i}: no key for {}",
+                            tri7_core::address::payload_to_address(&owner)
+                        ));
                         continue;
                     };
                     if chosen_by_wallet && wl.as_ref().map(|w| w.locked).unwrap_or(false) {
@@ -13710,7 +13815,14 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         errors.push("wallet is locked — run walletpassphrase first".to_string());
                         continue;
                     }
-                    if let Err(e) = tri7_core::spend::sign_input(&mut tx, i, &prev_script, &secret, &pubkey, hash_type) {
+                    if let Err(e) = tri7_core::spend::sign_input(
+                        &mut tx,
+                        i,
+                        &prev_script,
+                        &secret,
+                        &pubkey,
+                        hash_type,
+                    ) {
                         complete = false;
                         errors.push(format!("input {i}: {e}"));
                         continue;
@@ -13726,7 +13838,9 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 drop(wl);
                 let raw = tx.serialize();
                 let hex_out: String = raw.iter().map(|b| format!("{:02x}", b)).collect();
-                log(&format!("signrawtransaction: {signed} input(s) signed, complete={complete}"));
+                log(&format!(
+                    "signrawtransaction: {signed} input(s) signed, complete={complete}"
+                ));
                 Ok(serde_json::json!({
                     "hex": hex_out,
                     "complete": complete,
@@ -13745,14 +13859,14 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 let inputs: Vec<(String, u32)> = ins
                     .iter()
                     .map(|e| {
-                        let txid = e.get("txid").and_then(|v| v.as_str()).ok_or((
-                            -8,
-                            "each input needs a txid".to_string(),
-                        ))?;
-                        let vout = e.get("vout").and_then(|v| v.as_u64()).ok_or((
-                            -8,
-                            "each input needs a vout".to_string(),
-                        ))?;
+                        let txid = e
+                            .get("txid")
+                            .and_then(|v| v.as_str())
+                            .ok_or((-8, "each input needs a txid".to_string()))?;
+                        let vout = e
+                            .get("vout")
+                            .and_then(|v| v.as_u64())
+                            .ok_or((-8, "each input needs a vout".to_string()))?;
                         Ok((txid.to_string(), vout as u32))
                     })
                     .collect::<Result<_, (i64, String)>>()?;
@@ -13767,7 +13881,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         let Some(hex_script) = amt.as_str() else {
                             return Err((
                                 -3,
-                                "createrawtransaction: \"data\" takes a script hex string".to_string(),
+                                "createrawtransaction: \"data\" takes a script hex string"
+                                    .to_string(),
                             ));
                         };
                         let script = tri7_core::p2p::hex_decode(hex_script)
@@ -13775,16 +13890,23 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         scripts.push((dest.clone(), script));
                         continue;
                     }
-                    let amount = amt
-                        .as_f64()
-                        .ok_or_else(|| (-8, format!("createrawtransaction: amount for {dest} is not a number")))?;
+                    let amount = amt.as_f64().ok_or_else(|| {
+                        (
+                            -8,
+                            format!("createrawtransaction: amount for {dest} is not a number"),
+                        )
+                    })?;
                     if amount < 0.0 {
-                        return Err((-3, format!("createrawtransaction: amount for {dest} out of range")));
+                        return Err((
+                            -3,
+                            format!("createrawtransaction: amount for {dest} out of range"),
+                        ));
                     }
                     outputs.push((dest.clone(), (amount * 1_000_000.0).round() as i64));
                 }
-                let tx = tri7_core::rawtx::create_raw(&inputs, &outputs, &scripts, now_secs() as u32)
-                    .map_err(|e| (-8, e))?;
+                let tx =
+                    tri7_core::rawtx::create_raw(&inputs, &outputs, &scripts, now_secs() as u32)
+                        .map_err(|e| (-8, e))?;
                 let raw = tx.serialize();
                 let hex_out: String = raw.iter().map(|b| format!("{:02x}", b)).collect();
                 Ok(serde_json::json!({
@@ -13800,14 +13922,20 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     .as_ref()
                     .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?;
                 let default = tri7_core::wallet::read_wallet(
-                    self.wallet_path
-                        .as_deref()
-                        .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?,
+                    self.wallet_path.as_deref().ok_or_else(|| {
+                        (
+                            -1,
+                            "no wallet loaded (start the node with --wallet)".to_string(),
+                        )
+                    })?,
                 )
                 .ok()
                 .and_then(|k| k.default_key);
                 if let Some(dk) = default {
-                    return Ok(serde_json::json!(dk.iter().map(|b| format!("{:02x}", b)).collect::<String>()));
+                    return Ok(serde_json::json!(dk
+                        .iter()
+                        .map(|b| format!("{:02x}", b))
+                        .collect::<String>()));
                 }
                 let mut best: Vec<&tri7_core::wallet::WalletKey> = w.wallet.keys.iter().collect();
                 best.sort_by_key(|k| {
@@ -13816,7 +13944,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                             .values()
                             .filter(|o| {
                                 tri7_core::address::script_to_dest(&o.script)
-                                    .map(|d| tri7_core::address::payload_to_address(&d.payload()) == k.address)
+                                    .map(|d| {
+                                        tri7_core::address::payload_to_address(&d.payload())
+                                            == k.address
+                                    })
                                     .unwrap_or(false)
                             })
                             .map(|o| o.value)
@@ -13824,7 +13955,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     )
                 });
                 match best.first() {
-                    Some(k) => Ok(serde_json::json!(k.pubkey.iter().map(|b| format!("{:02x}", b)).collect::<String>())),
+                    Some(k) => Ok(serde_json::json!(k
+                        .pubkey
+                        .iter()
+                        .map(|b| format!("{:02x}", b))
+                        .collect::<String>())),
                     None => Err((-1, "wallet has no keys".to_string())),
                 }
             }
@@ -13844,8 +13979,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         format!("settxfee: {amount} is outside the allowed range 0..0.25 TRI"),
                     ));
                 }
-                let sats = ((amount * 1_000_000.0).round() as i64)
-                    .max(tri7_core::spend::MIN_FEE_SATS);
+                let sats =
+                    ((amount * 1_000_000.0).round() as i64).max(tri7_core::spend::MIN_FEE_SATS);
                 {
                     let mut g = self
                         .extras
@@ -13859,9 +13994,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     "set_utc": now_secs(),
                 });
                 let path = state_dir.join("paytxfee.json");
-                std::fs::write(&path, body.to_string()).map_err(|e| {
-                    (-1, format!("settxfee: persist to {}: {e}", path.display()))
-                })?;
+                std::fs::write(&path, body.to_string())
+                    .map_err(|e| (-1, format!("settxfee: persist to {}: {e}", path.display())))?;
                 log(&format!(
                     "settxfee: paytxfee set to {sats} sats ({:.6} TRI) — persisted to {}",
                     sats as f64 / 1_000_000.0,
@@ -13876,7 +14010,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             "decryptwallet" => {
                 let pass = ps(0).ok_or_else(|| (-8, "expected passphrase".to_string()))?;
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 if !tri7_core::wallet_encrypt::is_encrypted(&path) {
                     return Err((-1, "wallet is not encrypted".to_string()));
@@ -13899,7 +14036,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 let old = ps(0).ok_or_else(|| (-8, "expected old passphrase".to_string()))?;
                 let new = ps(1).ok_or_else(|| (-8, "expected new passphrase".to_string()))?;
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 if !tri7_core::wallet_encrypt::is_encrypted(&path) {
                     return Err((-1, "wallet is not encrypted".to_string()));
@@ -13949,16 +14089,21 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 let staking = enabled && weight > 0;
                 let expected_time: i64 = if staking && net > 0 {
                     (tri7_core::consensus::TARGET_SPACING as u64)
-                        .saturating_mul(net.saturating_div(weight.max(1))) as i64
+                        .saturating_mul(net.saturating_div(weight.max(1)))
+                        as i64
                 } else {
                     -1
                 };
                 let mut reasons: Vec<serde_json::Value> = Vec::new();
                 if !enabled {
-                    reasons.push(serde_json::json!("staking disabled (stake=0; enable via the staking RPC or conf)"));
+                    reasons.push(serde_json::json!(
+                        "staking disabled (stake=0; enable via the staking RPC or conf)"
+                    ));
                 }
                 if weight == 0 {
-                    reasons.push(serde_json::json!("no mature in-window coins available (min age 3600s)"));
+                    reasons.push(serde_json::json!(
+                        "no mature in-window coins available (min age 3600s)"
+                    ));
                 }
                 if let Some(s) = &impaired {
                     // (item 42) one remedy selector for every surface: the
@@ -14158,7 +14303,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             "getnewaddress" => {
                 let label = ps(0).unwrap_or_default();
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&path)
                     .map_err(|e| (-1, format!("open wallet: {e}")))?;
@@ -14191,7 +14339,9 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         // a pool READ failure must not block address
                         // issuance — fall back to the live derivation and
                         // say so loudly
-                        log(&format!("getnewaddress: keypool pop failed ({e}) — deriving live"));
+                        log(&format!(
+                            "getnewaddress: keypool pop failed ({e}) — deriving live"
+                        ));
                         if hd {
                             wh.generate_hd_key(&label)
                                 .map(|k| k.address)
@@ -14235,7 +14385,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // derivation.
             "keypoolrefill" => {
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 let target = parse_keypool_size(p(0))?;
                 let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&path)
@@ -14272,7 +14425,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     return Err((-8, "passphrase must not be empty".to_string()));
                 }
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 if tri7_core::wallet_encrypt::is_encrypted(&path) {
                     return Err((-4, "wallet is already encrypted".to_string()));
@@ -14315,15 +14471,17 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     .unwrap_or(60)
                     .max(1);
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 if !tri7_core::wallet_encrypt::is_encrypted(&path) {
                     return Err((-1, "wallet is not encrypted".to_string()));
                 }
                 let keys = tri7_core::wallet_encrypt::decrypt_wallet(&path, &pass)
                     .map_err(|e| (-1, format!("walletpassphrase: {e}")))?;
-                let map: std::collections::HashMap<Vec<u8>, [u8; 32]> =
-                    keys.into_iter().collect();
+                let map: std::collections::HashMap<Vec<u8>, [u8; 32]> = keys.into_iter().collect();
                 let mut unlocked = 0usize;
                 if let Some(w) = self.wl.lock().unwrap().as_mut() {
                     for k in w.wallet.keys.iter_mut() {
@@ -14339,16 +14497,23 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     g.unlocked_until = Some(secs);
                 }
                 if unlocked == 0 {
-                    return Err((-1, "walletpassphrase: no key in the wallet was unlocked".to_string()));
+                    return Err((
+                        -1,
+                        "walletpassphrase: no key in the wallet was unlocked".to_string(),
+                    ));
                 }
                 if self.smsg.is_none() {
                     // smsg identities are read once at startup from the plaintext
                     // wallet; a wallet that started locked has no engine. Say so
                     // instead of leaving messaging silently dead after an unlock.
-                    log("smsg: still off — messaging identities load on the next restart \
-                         (the wallet was locked at startup)");
+                    log(
+                        "smsg: still off — messaging identities load on the next restart \
+                         (the wallet was locked at startup)",
+                    );
                 }
-                log(&format!("walletpassphrase: {unlocked} keys unlocked for {secs}s"));
+                log(&format!(
+                    "walletpassphrase: {unlocked} keys unlocked for {secs}s"
+                ));
                 Ok(serde_json::json!({
                     "unlocked": unlocked,
                     "seconds": secs,
@@ -14360,7 +14525,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 // passphrase to unlock it with, so zeroing the keys would just
                 // stop staking until a restart. Refuse, like the legacy daemon.
                 let path = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 if !tri7_core::wallet_encrypt::is_encrypted(&path) {
                     return Err((-1, "wallet is not encrypted".to_string()));
@@ -14386,10 +14554,12 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // that already exists; keeping that rule means a mistyped path
             // cannot silently overwrite an older backup.
             "backupwallet" => {
-                let dest = ps(0)
-                    .ok_or_else(|| (-8, "expected destination path".to_string()))?;
+                let dest = ps(0).ok_or_else(|| (-8, "expected destination path".to_string()))?;
                 let src = self.wallet_path.clone().ok_or_else(|| {
-                    (-1, "no wallet loaded (start the node with --wallet)".to_string())
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
                 })?;
                 // (TRI7-RPC-03) a backup may only land inside the wallet/state
                 // directory (no `..`/absolute escapes) and never overwrites.
@@ -14427,7 +14597,10 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // window: mean difficulty over the last N entries and the mean
             // spacing between their timestamps.
             "getnetworkhashps" => {
-                let n = ps(0).and_then(|v| v.parse::<usize>().ok()).unwrap_or(120).clamp(2, 1000);
+                let n = ps(0)
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(120)
+                    .clamp(2, 1000);
                 let g = self.st.lock().unwrap();
                 let len = g.entries.len();
                 if len < 3 {
@@ -14536,7 +14709,8 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 // sentence plus counts; the failures array is present ONLY
                 // when something failed
                 let result = format!("Broadcast sent to {} recipients, {} failed.", sent, failed);
-                let mut out = serde_json::json!({ "result": result, "sent": sent, "failed": failed });
+                let mut out =
+                    serde_json::json!({ "result": result, "sent": sent, "failed": failed });
                 if failed > 0 {
                     out["failures"] = serde_json::Value::Array(
                         failures
@@ -14944,8 +15118,14 @@ fn smsg_options_cmd(params: &serde_json::Value) -> Result<SmsgOptionsCmd, (i64, 
         None => Ok(SmsgOptionsCmd::List),
         Some("list") => Ok(SmsgOptionsCmd::List),
         Some("set") => Ok(SmsgOptionsCmd::Set {
-            optname: params.get(1).and_then(|v| v.as_str()).map(|s| s.to_string()),
-            value: params.get(2).and_then(|v| v.as_str()).map(|s| s.to_string()),
+            optname: params
+                .get(1)
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            value: params
+                .get(2)
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
         }),
         Some(_) => Ok(SmsgOptionsCmd::UnknownMode),
     }
@@ -14991,7 +15171,9 @@ fn collect_abandoned_bodies(
         return out;
     }
     for h in from_h..=to_h {
-        let Some(entry) = st.entry_abs(h) else { continue };
+        let Some(entry) = st.entry_abs(h) else {
+            continue;
+        };
         let hash = entry.hash;
         let parsed = recent
             .get(&hash)
@@ -15375,8 +15557,7 @@ fn handle_message(
                     if peer.start_height > st.tip_height as i32 {
                         reasons.push("start-height");
                     }
-                    if recon.empty_tip_poll_streak >= EMPTY_REPLY_EVIDENCE_STREAK
-                    {
+                    if recon.empty_tip_poll_streak >= EMPTY_REPLY_EVIDENCE_STREAK {
                         reasons.push("streak");
                     }
                     if claim_verdict == Some(true) {
@@ -15473,8 +15654,7 @@ fn handle_message(
                         at.elapsed() < Duration::from_secs(GETDATA_TIMEOUT_SECS)
                     });
                     if !known && pending_tx_getdata.len() < 64 {
-                        pending_tx_getdata
-                            .insert(hash, (Instant::now(), peer.label.clone()));
+                        pending_tx_getdata.insert(hash, (Instant::now(), peer.label.clone()));
                         tx_want.push((tri7_core::p2p::MSG_TX, hash));
                     }
                     continue;
@@ -15527,10 +15707,9 @@ fn handle_message(
             match accepted {
                 Ok(rep) => {
                     stats.txs_accepted += 1;
-                    announce
-                        .lock()
-                        .unwrap()
-                        .push_back(tri7_core::p2p::display_to_internal(&rep.txid).unwrap_or([0u8; 32]));
+                    announce.lock().unwrap().push_back(
+                        tri7_core::p2p::display_to_internal(&rep.txid).unwrap_or([0u8; 32]),
+                    );
                     pending_tx_getdata.remove(&tx.hash());
                     tri7_core::events::publish_tx(&rep.txid, now_secs());
                     log(&format!(
@@ -15607,13 +15786,16 @@ fn handle_message(
                                             )
                                         };
                                         log(&line);
-                                        write_gap_marker(cfg, serde_json::json!({
-                                            "branch": if interior { "interior_hole_filled_from_peer" } else { "recovered_from_peer" },
-                                            "height": gh,
-                                            "hash": tri7_core::p2p::internal_to_display(&hash),
-                                            "from_peer": peer.label,
-                                            "at_utc": now_iso(),
-                                        }));
+                                        write_gap_marker(
+                                            cfg,
+                                            serde_json::json!({
+                                                "branch": if interior { "interior_hole_filled_from_peer" } else { "recovered_from_peer" },
+                                                "height": gh,
+                                                "hash": tri7_core::p2p::internal_to_display(&hash),
+                                                "from_peer": peer.label,
+                                                "at_utc": now_iso(),
+                                            }),
+                                        );
                                         Ok(())
                                     }
                                     Err(e) => {
@@ -15657,13 +15839,7 @@ fn handle_message(
                 let pre_adopt_tip = st.tip_height;
                 let abandoned_bodies = pending_adoption_for(&hash, Instant::now())
                     .map(|p| {
-                        collect_abandoned_bodies(
-                            st,
-                            recent,
-                            store,
-                            p.fork_h + 1,
-                            pre_adopt_tip,
-                        )
+                        collect_abandoned_bodies(st, recent, store, p.fork_h + 1, pre_adopt_tip)
                     })
                     .unwrap_or_default();
                 let mut stop_after_adopt = false;
@@ -15708,21 +15884,15 @@ fn handle_message(
                     // roll anything back. (The work comparison alone is a
                     // header claim — real-looking hard bits on an invalid body
                     // used to buy a rollback.)
-                    let ancestor_h = st
-                        .index_of_hash(&b.prev_hash)
-                        .map(|i| st.base + i as u64);
+                    let ancestor_h = st.index_of_hash(&b.prev_hash).map(|i| st.base + i as u64);
                     // (item 40) snapshot the branch a successful adoption
                     // would abandon BEFORE the probe runs — after a rollback
                     // the chain entries are gone.
                     let pre_rollback_tip = st.tip_height;
                     let abandoned_fork_bodies = match ancestor_h {
-                        Some(ah) if ah < st.tip_height => collect_abandoned_bodies(
-                            st,
-                            recent,
-                            store,
-                            ah + 1,
-                            pre_rollback_tip,
-                        ),
+                        Some(ah) if ah < st.tip_height => {
+                            collect_abandoned_bodies(st, recent, store, ah + 1, pre_rollback_tip)
+                        }
                         _ => Vec::new(),
                     };
                     let mut body_ok = true;
@@ -16064,11 +16234,11 @@ fn handle_message(
                 }
                 outstanding.remove(&hash);
                 body_tries.remove(&hash); // (item 23) rotation memory done
-                // DURABILITY: append the accepted block to the store so the
-                // tip body survives restarts (the memory-only recent cache
-                // already lost one tip body and froze fleet minting until gap
-                // recovery existed). Best-effort — the recent cache still
-                // serves the block if the append fails.
+                                          // DURABILITY: append the accepted block to the store so the
+                                          // tip body survives restarts (the memory-only recent cache
+                                          // already lost one tip body and froze fleet minting until gap
+                                          // recovery existed). Best-effort — the recent cache still
+                                          // serves the block if the append fails.
                 if let Err(e) = store.append_block(&msg.payload, Some(height_abs)) {
                     log(&format!(
                         "durability: accepted h{} not appended to the store: {}",
@@ -16081,7 +16251,10 @@ fn handle_message(
                 // lags. Log it and keep following (this used to exit the node
                 // with FAIL(3) and left the wallet 5+ blocks behind).
                 if let Err(e) = write_state_atomic(cfg, &file) {
-                    log(&format!("state write deferred (tip advance continues): {}", e));
+                    log(&format!(
+                        "state write deferred (tip advance continues): {}",
+                        e
+                    ));
                 }
                 log(&format!(
                     "TIP ADVANCE → h{} {} (kernel {}) via {}",
@@ -16106,12 +16279,9 @@ fn handle_message(
                 // can re-inject the next). The candidate must be cached AND
                 // its prev_hash must match the new tip (r4: same-height
                 // candidates are checked deterministically).
-                if let Some(succ) = find_cached_successor(
-                    outstanding,
-                    recent,
-                    st.tip_height,
-                    &st.tip_hash,
-                ) {
+                if let Some(succ) =
+                    find_cached_successor(outstanding, recent, st.tip_height, &st.tip_hash)
+                {
                     if let Some((0, raw)) = recent.get(&succ) {
                         log(&format!(
                             "re-injecting cached successor for h{} (arrived before its predecessor)",
@@ -16248,9 +16418,9 @@ fn handle_message(
         }
         // read-only inbound noise: announce preferences and compact-block
         // negotiation carry no data we act on
-        "getblocks" | "mempool" | "getwalletaddr" | "getsnap" | "getsnapchunk"
-        | "walletaddr" | "seeder" | "getseederlist" | "seederlist" | "cmpctblock"
-        | "sendcmpct" | "sendheaders" => Ok(()),
+        "getblocks" | "mempool" | "getwalletaddr" | "getsnap" | "getsnapchunk" | "walletaddr"
+        | "seeder" | "getseederlist" | "seederlist" | "cmpctblock" | "sendcmpct"
+        | "sendheaders" => Ok(()),
         c if c.starts_with("smsg") => {
             // smsg wire engine: ping/pong/inv/show/have/want/msg/match/ignore
             match smsg {
@@ -16433,7 +16603,11 @@ fn tip_height_nonblocking(tip: &SharedState, mirror: &TipMirror) -> u64 {
     }
 }
 
-fn recent_block_hit(hash: Hash, height: u64, raw: &[u8]) -> Option<tri7_core::blockindex::BlockHit> {
+fn recent_block_hit(
+    hash: Hash,
+    height: u64,
+    raw: &[u8],
+) -> Option<tri7_core::blockindex::BlockHit> {
     let mut r = Reader::new(raw);
     let block = Block::read(&mut r).ok()?;
     r.expect_done().ok()?;
@@ -16518,9 +16692,7 @@ impl BlockDataProvider for StoreAdapter {
             .ok()
             .and_then(|mut r| r.at_height(h).cloned())
             .and_then(|(_, raw)| {
-                let hash = Block::read(&mut Reader::new(&raw))
-                    .map(|b| b.hash())
-                    .ok()?;
+                let hash = Block::read(&mut Reader::new(&raw)).map(|b| b.hash()).ok()?;
                 recent_block_hit(hash, h, &raw)
             });
         Ok(recent_hit.map(|h| format_block_from_store(self, h)))
@@ -16573,16 +16745,18 @@ impl BlockDataProvider for StoreAdapter {
             _ => {}
         }
         // recent cache (blocks above the file tip): payload IS the wire body
-        let from_recent = self.recent.try_lock().ok().and_then(|mut r| {
-            match (hash_display, height) {
-                (Some(hs), _) => {
-                    let hash = tri7_core::p2p::display_to_internal(hs).ok()?;
-                    r.get(&hash).cloned()
-                }
-                (_, Some(h)) => r.at_height(h).cloned(),
-                _ => None,
-            }
-        });
+        let from_recent =
+            self.recent
+                .try_lock()
+                .ok()
+                .and_then(|mut r| match (hash_display, height) {
+                    (Some(hs), _) => {
+                        let hash = tri7_core::p2p::display_to_internal(hs).ok()?;
+                        r.get(&hash).cloned()
+                    }
+                    (_, Some(h)) => r.at_height(h).cloned(),
+                    _ => None,
+                });
         Ok(from_recent.map(|(_, raw)| rpc::hex_encode(&raw)))
     }
 }
@@ -16676,11 +16850,7 @@ fn status_gate(
             ));
         }
     }
-    let exit = if stale || degraded {
-        EXIT_VALIDATE
-    } else {
-        0
-    };
+    let exit = if stale || degraded { EXIT_VALIDATE } else { 0 };
     (exit, degraded, reasons)
 }
 
@@ -16695,92 +16865,95 @@ fn status_gate(
 fn status_payload(cfg: &Config) -> Result<serde_json::Value, String> {
     let path = state_path(cfg);
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let f: TipStateFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        let mtime = std::fs::metadata(&path)
-            .map_err(|e| e.to_string())?
-            .modified()
-            .map_err(|e| e.to_string())?;
-        let mtime_secs = mtime
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs() as i64;
-        let age = now_secs() as i64 - mtime_secs;
-        // future-dated mtime (clock skew, restored backup) is not healthy —
-        // treat any negative age as stale too
-        let stale = age < 0 || age > cfg.max_write_age as i64;
-        let last_advance = if f.last_advance_utc.is_empty() {
-            None
-        } else {
-            Some(f.last_advance_utc.clone())
-        };
-        let advance_age_secs = last_advance.as_ref().map(|iso| {
-            now_secs() as i64 - iso_secs_from_now(iso).unwrap_or(i64::MAX / 2)
-        });
-        let peer_age_secs = f.last_peer_utc.as_ref().map(|iso| {
-            now_secs() as i64 - iso_secs_from_now(iso).unwrap_or(i64::MAX / 2)
-        });
-        let (exit, degraded, mut reasons) = status_gate(
-            cfg.static_mode,
-            stale,
-            peer_age_secs,
-            advance_age_secs,
-            cfg.peer_quiet_secs,
-            cfg.advance_quiet_secs,
-        );
-        // Staking-impairment bit (kernel-evidence 2026-11-11): the wallet
-        // live view holds coin(s) the chain contradicts, so the node stakes
-        // nothing while believing it stakes. Surfaced WITHOUT touching the
-        // sync-health exit verdict — the named field + reason are the
-        // actionable part.
-        let staking_impaired = f.staking_impaired.clone();
-        if let Some(s) = &staking_impaired {
-            // (item 42) same remedy selector as the STALE line and
-            // getstakinginfo; both heights for a facts-mismatch.
-            let why = if s.absent {
-                format!(
+    let f: TipStateFile = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mtime = std::fs::metadata(&path)
+        .map_err(|e| e.to_string())?
+        .modified()
+        .map_err(|e| e.to_string())?;
+    let mtime_secs = mtime
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
+    let age = now_secs() as i64 - mtime_secs;
+    // future-dated mtime (clock skew, restored backup) is not healthy —
+    // treat any negative age as stale too
+    let stale = age < 0 || age > cfg.max_write_age as i64;
+    let last_advance = if f.last_advance_utc.is_empty() {
+        None
+    } else {
+        Some(f.last_advance_utc.clone())
+    };
+    let advance_age_secs = last_advance
+        .as_ref()
+        .map(|iso| now_secs() as i64 - iso_secs_from_now(iso).unwrap_or(i64::MAX / 2));
+    let peer_age_secs = f
+        .last_peer_utc
+        .as_ref()
+        .map(|iso| now_secs() as i64 - iso_secs_from_now(iso).unwrap_or(i64::MAX / 2));
+    let (exit, degraded, mut reasons) = status_gate(
+        cfg.static_mode,
+        stale,
+        peer_age_secs,
+        advance_age_secs,
+        cfg.peer_quiet_secs,
+        cfg.advance_quiet_secs,
+    );
+    // Staking-impairment bit (kernel-evidence 2026-11-11): the wallet
+    // live view holds coin(s) the chain contradicts, so the node stakes
+    // nothing while believing it stakes. Surfaced WITHOUT touching the
+    // sync-health exit verdict — the named field + reason are the
+    // actionable part.
+    let staking_impaired = f.staking_impaired.clone();
+    if let Some(s) = &staking_impaired {
+        // (item 42) same remedy selector as the STALE line and
+        // getstakinginfo; both heights for a facts-mismatch.
+        let why = if s.absent {
+            format!(
                     "stale wallet live view: {} coin(s) ABSENT from the canonical UTXO map although their claimed heights are inside the threaded window (e.g. {}:{} claims block h{}) — abandoned-fork output(s); staking impaired; run repairwallet",
                     s.coins, s.txid, s.n, s.wallet_height
                 )
-            } else if s.resolver_fault {
-                format!(
+        } else if s.resolver_fault {
+            format!(
                     "stale wallet live view: {} coin(s) the chain contradicts (e.g. {}:{} claims block h{} time {} vs chain h{} time {}) — staking impaired; do NOT run repairwallet: the in-process rebuild returned ZERO owned-output mismatches (RESOLVER FAULT, item 37)",
                     s.coins, s.txid, s.n, s.wallet_height, s.wallet_block_time, s.chain_height.unwrap_or(s.wallet_height), s.chain_block_time
                 )
-            } else {
-                format!(
+        } else {
+            format!(
                     "stale wallet live view: {} coin(s) the chain contradicts (e.g. {}:{} claims block h{} time {} vs chain h{} time {}) — staking impaired; run repairwallet",
                     s.coins, s.txid, s.n, s.wallet_height, s.wallet_block_time, s.chain_height.unwrap_or(s.wallet_height), s.chain_block_time
                 )
-            };
-            reasons.push(why);
-        }
-        let at_daemon_tip = f.daemon_tip.map_or(false, |dt| dt >= 0 && f.height == dt as u64);
-        let v = serde_json::json!({
-            "height": f.height,
-            "blockhash": f.blockhash,
-            "updated_utc": f.updated_utc,
-            "last_advance_utc": last_advance,
-            "state_mtime_utc": iso_from_secs(mtime_secs),
-            "seconds_since_state_write": age,
-            "max_write_age": cfg.max_write_age,
-            "stale": stale,
-            "staking_impaired": staking_impaired,
-            "window_base": f.window_base,
-            "window_entries": f.entries.len(),
-            "daemon_tip": f.daemon_tip,
-            "at_daemon_tip": at_daemon_tip,
-            "peers": f.peers,
-            "last_peer_utc": f.last_peer_utc,
-            "listen_port": f.listen_port,
-            "static_mode": cfg.static_mode,
-            "peer_quiet_secs": cfg.peer_quiet_secs,
-            "advance_quiet_secs": cfg.advance_quiet_secs,
-            "seconds_since_peer": peer_age_secs,
-            "seconds_since_advance": advance_age_secs,
-            "degraded": degraded,
-            "degraded_reasons": reasons,
-            "exit_code": exit,
-        });
+        };
+        reasons.push(why);
+    }
+    let at_daemon_tip = f
+        .daemon_tip
+        .map_or(false, |dt| dt >= 0 && f.height == dt as u64);
+    let v = serde_json::json!({
+        "height": f.height,
+        "blockhash": f.blockhash,
+        "updated_utc": f.updated_utc,
+        "last_advance_utc": last_advance,
+        "state_mtime_utc": iso_from_secs(mtime_secs),
+        "seconds_since_state_write": age,
+        "max_write_age": cfg.max_write_age,
+        "stale": stale,
+        "staking_impaired": staking_impaired,
+        "window_base": f.window_base,
+        "window_entries": f.entries.len(),
+        "daemon_tip": f.daemon_tip,
+        "at_daemon_tip": at_daemon_tip,
+        "peers": f.peers,
+        "last_peer_utc": f.last_peer_utc,
+        "listen_port": f.listen_port,
+        "static_mode": cfg.static_mode,
+        "peer_quiet_secs": cfg.peer_quiet_secs,
+        "advance_quiet_secs": cfg.advance_quiet_secs,
+        "seconds_since_peer": peer_age_secs,
+        "seconds_since_advance": advance_age_secs,
+        "degraded": degraded,
+        "degraded_reasons": reasons,
+        "exit_code": exit,
+    });
     Ok(v)
 }
 
@@ -16788,8 +16961,10 @@ fn status_exit(cfg: &Config) -> ! {
     let path = state_path(cfg);
     match status_payload(cfg) {
         Ok(v) => {
-            let exit =
-                v.get("exit_code").and_then(|e| e.as_i64()).unwrap_or(EXIT_VALIDATE as i64) as i32;
+            let exit = v
+                .get("exit_code")
+                .and_then(|e| e.as_i64())
+                .unwrap_or(EXIT_VALIDATE as i64) as i32;
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
             node_exit(exit);
         }
@@ -16836,10 +17011,8 @@ fn bootstrap_wallet_file(path: &Path) {
         WALLET_APP_ID, WALLET_USER_VERSION
     ))
     .unwrap_or_else(|e| die(EXIT_USAGE, &format!("create wallet pragma: {}", e)));
-    conn.execute_batch(
-        "CREATE TABLE main (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL);",
-    )
-    .unwrap_or_else(|e| die(EXIT_USAGE, &format!("create wallet table: {}", e)));
+    conn.execute_batch("CREATE TABLE main (key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL);")
+        .unwrap_or_else(|e| die(EXIT_USAGE, &format!("create wallet table: {}", e)));
     // version row (compact-size key "version" → CLIENT_VERSION le bytes)
     let mut k = Vec::new();
     k.push(7);
@@ -16857,11 +17030,8 @@ fn bootstrap_wallet_file(path: &Path) {
     bv.extend_from_slice(&CLIENT_VERSION.to_le_bytes());
     bv.push(1);
     bv.extend_from_slice(&[0u8; 32]);
-    conn.execute(
-        "INSERT INTO main (key, value) VALUES (?1, ?2)",
-        [bk, bv],
-    )
-    .unwrap_or_else(|e| die(EXIT_USAGE, &format!("create wallet bestblock row: {}", e)));
+    conn.execute("INSERT INTO main (key, value) VALUES (?1, ?2)", [bk, bv])
+        .unwrap_or_else(|e| die(EXIT_USAGE, &format!("create wallet bestblock row: {}", e)));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -16946,9 +17116,7 @@ pub fn store_has_bodies(blocks_file: &Path) -> bool {
     }
     // frame 2: must EXIST as a complete, valid frame — the proof a real body
     // landed. A header-only or partially-written second frame reads as bare.
-    if f.seek(std::io::SeekFrom::Start(second_off)).is_err()
-        || f.read_exact(&mut hdr).is_err()
-    {
+    if f.seek(std::io::SeekFrom::Start(second_off)).is_err() || f.read_exact(&mut hdr).is_err() {
         return false;
     }
     complete_frame_len(&hdr, second_off, file_len).is_some()
@@ -17060,8 +17228,8 @@ pub fn main_args(argv: &[String]) -> i32 {
     // machines they exist for — the boot skipped try_connect, peers stayed
     // empty, and seeding died instantly with 'all outbound targets
     // unreachable' before a single tunnel could build.
-    let from_zero = cfg.sync_from_zero
-        || (!have_state && (cfg.explicit_peers || !cfg.peers.is_empty()));
+    let from_zero =
+        cfg.sync_from_zero || (!have_state && (cfg.explicit_peers || !cfg.peers.is_empty()));
     let mut stats = Stats::default();
     let mut outbound_start = 0usize;
     let mut peers: Vec<Peer> = Vec::new();
@@ -17157,9 +17325,7 @@ pub fn main_args(argv: &[String]) -> i32 {
         // (item-24-r2 partial semantics) and the boot EXITS CLEANLY (0) —
         // systemd's stop no longer waits out the 90 s to a SIGKILL.
         // Tipstate is unchanged on disk; the next boot resumes.
-        if boot_backfill_kernel_window(&mut loaded, &rpc, &|| {
-            tri7_core::shutdown::requested()
-        }) {
+        if boot_backfill_kernel_window(&mut loaded, &rpc, &|| tri7_core::shutdown::requested()) {
             finish(
                 &cfg,
                 &loaded,
@@ -17284,7 +17450,10 @@ pub fn main_args(argv: &[String]) -> i32 {
                 std::fs::File::create(bf)
                     .map_err(|e| format!("create blocks file {}: {}", bf.display(), e))
                     .unwrap_or_else(|e| die(EXIT_SEED, &e));
-                log(&format!("from-zero: created empty blocks store {}", bf.display()));
+                log(&format!(
+                    "from-zero: created empty blocks store {}",
+                    bf.display()
+                ));
             }
             let oracle = BuildOracle {
                 base: st.base,
@@ -17409,14 +17578,18 @@ pub fn main_args(argv: &[String]) -> i32 {
                                                     ANCHOR_REWIND_BLOCKS,
                                                 );
                                                 if let Some(depth) = corroborated_depth(
-                                                    anchor_probe.as_ref().map(|(l, d)| (l.as_str(), *d)),
+                                                    anchor_probe
+                                                        .as_ref()
+                                                        .map(|(l, d)| (l.as_str(), *d)),
                                                     &peer.label,
                                                     depth,
                                                 ) {
                                                     // prevalidate so rollback_tip cannot
                                                     // stop halfway: it only refuses at or
                                                     // below the window base
-                                                    if depth <= st.tip_height.saturating_sub(st.base) {
+                                                    if depth
+                                                        <= st.tip_height.saturating_sub(st.base)
+                                                    {
                                                         let was = st.tip_height;
                                                         let moved = rewind_anchor(&mut st, depth);
                                                         if moved == depth {
@@ -17824,7 +17997,10 @@ pub fn main_args(argv: &[String]) -> i32 {
                             })
                         }
                         Err(e2) => {
-                            log(&format!("wallet {} encrypted but keys unreadable: {e2}", wp.display()));
+                            log(&format!(
+                                "wallet {} encrypted but keys unreadable: {e2}",
+                                wp.display()
+                            ));
                             None
                         }
                     }
@@ -17844,7 +18020,10 @@ pub fn main_args(argv: &[String]) -> i32 {
         }
     };
     // smsg identities are secret-key based: only a plaintext wallet can start one
-    let smsg_engine: Option<Arc<tri7_core::smsg_net::SmsgEngine>> = match (&wallet_keys, wallet_locked_at_start) {
+    let smsg_engine: Option<Arc<tri7_core::smsg_net::SmsgEngine>> = match (
+        &wallet_keys,
+        wallet_locked_at_start,
+    ) {
         (Some(keys), false) => {
             let owned: Vec<tri7_core::smsg::SmsgKey> = keys
                 .keys
@@ -18139,8 +18318,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                     if let Some(h) = keys.best_block {
                         // bestblock carries no height in the legacy row; the
                         // ops engine fills the height from the live tip
-                        e.bestblock_hash =
-                            Some(tri7_core::p2p::internal_to_display(&h));
+                        e.bestblock_hash = Some(tri7_core::p2p::internal_to_display(&h));
                     }
                 }
                 Err(err) => log(&format!("wallet bookkeeping: {err}")),
@@ -18164,7 +18342,8 @@ pub fn main_args(argv: &[String]) -> i32 {
                     "keypool: census {} entr{} (oldest epoch {})",
                     n,
                     if n == 1 { "y" } else { "ies" },
-                    oldest.map(|t| t.to_string())
+                    oldest
+                        .map(|t| t.to_string())
                         .unwrap_or_else(|| "n/a".to_string())
                 ));
             }
@@ -18206,9 +18385,7 @@ pub fn main_args(argv: &[String]) -> i32 {
             wl_shared
                 .lock()
                 .ok()
-                .and_then(|g| {
-                    g.as_ref().map(|w| w.wallet.names.iter().cloned().collect())
-                })
+                .and_then(|g| g.as_ref().map(|w| w.wallet.names.iter().cloned().collect()))
                 .unwrap_or_default(),
         ));
     // Operator fee setting persisted by settxfee (nTransactionFee). Restored
@@ -18222,7 +18399,9 @@ pub fn main_args(argv: &[String]) -> i32 {
         {
             Some(sats) => {
                 g.paytxfee_sats = Some(sats);
-                log(&format!("fee: paytxfee restored from paytxfee.json ({sats} sats)"));
+                log(&format!(
+                    "fee: paytxfee restored from paytxfee.json ({sats} sats)"
+                ));
             }
             None => {
                 g.paytxfee_sats = Some(tri7_core::spend::MIN_FEE_SATS);
@@ -18319,11 +18498,7 @@ pub fn main_args(argv: &[String]) -> i32 {
             announce: Arc::clone(&announce_shared),
             peers_table: Arc::clone(&peers_table),
             peer_ctl: Arc::clone(&peer_ctl_shared),
-            seeds: cfg
-                .peers
-                .iter()
-                .map(|t| (t.endpoint(), t.port))
-                .collect(),
+            seeds: cfg.peers.iter().map(|t| (t.endpoint(), t.port)).collect(),
             socks: cfg.socks.clone(),
             i2p_socks: cfg.i2p_socks.clone(),
             smsg: smsg_engine.clone(),
@@ -18355,8 +18530,8 @@ pub fn main_args(argv: &[String]) -> i32 {
                 })
                 .to_string();
                 let (_status, out) = rpc::handle_body(&deps, &body);
-                let v: serde_json::Value = serde_json::from_str(&out)
-                    .map_err(|e| format!("local rpc json: {e}"))?;
+                let v: serde_json::Value =
+                    serde_json::from_str(&out).map_err(|e| format!("local rpc json: {e}"))?;
                 if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
                     return Err(format!("rpc error: {e}"));
                 }
@@ -18423,9 +18598,11 @@ pub fn main_args(argv: &[String]) -> i32 {
             let addr = format!("{}:{}", cfg.listen_bind, port);
             match TcpListener::bind(&addr) {
                 Ok(l) => {
-                    l.set_nonblocking(true)
-                        .expect("listener nonblocking");
-                    log(&format!("p2p: inbound listener on {} (getdata/getheaders/push-block)", addr));
+                    l.set_nonblocking(true).expect("listener nonblocking");
+                    log(&format!(
+                        "p2p: inbound listener on {} (getdata/getheaders/push-block)",
+                        addr
+                    ));
                     Some(l)
                 }
                 Err(e) => {
@@ -18556,7 +18733,10 @@ pub fn main_args(argv: &[String]) -> i32 {
                 if let Ok(mut g) = wallet_extras.write() {
                     let (h, hash) = {
                         let stg = st_shared.lock().unwrap();
-                        (stg.tip_height, tri7_core::p2p::internal_to_display(&stg.tip_hash))
+                        (
+                            stg.tip_height,
+                            tri7_core::p2p::internal_to_display(&stg.tip_hash),
+                        )
                     };
                     g.bestblock_height = Some(h);
                     g.bestblock_hash = Some(hash);
@@ -18577,8 +18757,7 @@ pub fn main_args(argv: &[String]) -> i32 {
             // endpoints lack a live session" and hand that set to the fan-out,
             // which dials every missing one concurrently. The freshness test
             // is unchanged, so the stale-entry freeze above stays fixed.
-            let live_now =
-                live_outbound_endpoints(&peers, Instant::now(), OUTBOUND_FRESH_WINDOW);
+            let live_now = live_outbound_endpoints(&peers, Instant::now(), OUTBOUND_FRESH_WINDOW);
             let missing = mesh_targets_missing(&cfg, &live_now);
             if !missing.is_empty() {
                 // queued to the connector thread, never dialled inline
@@ -18663,8 +18842,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                 let (busy, cursor) = {
                     let g = gap_shared.lock().unwrap();
                     (
-                        g.missing.is_some()
-                            && !(g.interior && g.ticks_failed > GAP_INTERIOR_TICKS),
+                        g.missing.is_some() && !(g.interior && g.ticks_failed > GAP_INTERIOR_TICKS),
                         g.audit_at,
                     )
                 };
@@ -18842,21 +19020,27 @@ pub fn main_args(argv: &[String]) -> i32 {
                                          network tip is now h{} {}; the phantom tip is \
                                          INVALIDATED and staking will mint a fresh block \
                                          at that height",
-                                        tip_now, phantom, since_secs, new_tip,
+                                        tip_now,
+                                        phantom,
+                                        since_secs,
+                                        new_tip,
                                         tri7_core::p2p::internal_to_display(&new_hash)
                                     ));
-                                    write_gap_marker(&cfg, serde_json::json!({
-                                        "branch": "rollback",
-                                        "invalidated_height": tip_now,
-                                        "invalidated_hash": phantom,
-                                        "effective_tip_height": new_tip,
-                                        "effective_tip_hash":
-                                            tri7_core::p2p::internal_to_display(&new_hash),
-                                        "unresolved_ticks": GAP_ROLLBACK_TICKS,
-                                        "unresolved_secs": since_secs,
-                                        "peers_tried": stats.gap_requests,
-                                        "at_utc": now_iso(),
-                                    }));
+                                    write_gap_marker(
+                                        &cfg,
+                                        serde_json::json!({
+                                            "branch": "rollback",
+                                            "invalidated_height": tip_now,
+                                            "invalidated_hash": phantom,
+                                            "effective_tip_height": new_tip,
+                                            "effective_tip_hash":
+                                                tri7_core::p2p::internal_to_display(&new_hash),
+                                            "unresolved_ticks": GAP_ROLLBACK_TICKS,
+                                            "unresolved_secs": since_secs,
+                                            "peers_tried": stats.gap_requests,
+                                            "at_utc": now_iso(),
+                                        }),
+                                    );
                                     tip_mirror.set(
                                         new_tip,
                                         &tri7_core::p2p::internal_to_display(&new_hash),
@@ -19135,8 +19319,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                     match pending_from_headers.pop_front() {
                         Some((hash, height)) => {
                             let in_chain = stg.entry_by_hash(&hash).is_some();
-                            let suspend_height_arm =
-                                pending_adoption_covers(&hash, Instant::now());
+                            let suspend_height_arm = pending_adoption_covers(&hash, Instant::now());
                             if pending_entry_is_stale(
                                 height,
                                 tip_dispatch,
@@ -19180,8 +19363,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                 // groups ahead of earlier ones
                 let mut unsent: Vec<(Hash, u64)> = Vec::new();
                 for (avoid, group) in &groups {
-                    let inv: Vec<(u32, Hash)> =
-                        group.iter().map(|(t, h, _)| (*t, *h)).collect();
+                    let inv: Vec<(u32, Hash)> = group.iter().map(|(t, h, _)| (*t, *h)).collect();
                     let body = tri7_core::p2p::build_getdata(&inv);
                     let body_peer = resolve_body_send_target(
                         recon_acc.branch_source.as_deref(),
@@ -19200,15 +19382,13 @@ pub fn main_args(argv: &[String]) -> i32 {
                                     let now = Instant::now();
                                     for (_, hash, height) in group {
                                         outstanding.insert(*hash, *height);
-                                        let t = body_tries
-                                            .entry(*hash)
-                                            .or_insert(BodyTries {
-                                                sent_at: now,
-                                                attempts: 0,
-                                                tried: Vec::new(),
-                                                refreshes: 0,
-                                                kernel_fails: 0,
-                                            });
+                                        let t = body_tries.entry(*hash).or_insert(BodyTries {
+                                            sent_at: now,
+                                            attempts: 0,
+                                            tried: Vec::new(),
+                                            refreshes: 0,
+                                            kernel_fails: 0,
+                                        });
                                         t.sent_at = now;
                                         t.attempts += 1;
                                         if !t.tried.contains(&target) {
@@ -19229,9 +19409,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                                     ));
                                     p.dead = true;
                                     p.sess.shutdown();
-                                    unsent.extend(
-                                        group.iter().map(|(_, h, ht)| (*h, *ht)),
-                                    );
+                                    unsent.extend(group.iter().map(|(_, h, ht)| (*h, *ht)));
                                 }
                             }
                         }
@@ -19270,11 +19448,8 @@ pub fn main_args(argv: &[String]) -> i32 {
                             "adoption body ESCALATION: no connected peer could serve the adopted branch — dialling a fresh transport seed",
                         );
                         let tip_now = st_shared.lock().unwrap().tip_height;
-                        let live_now = live_outbound_endpoints(
-                            &peers,
-                            Instant::now(),
-                            OUTBOUND_FRESH_WINDOW,
-                        );
+                        let live_now =
+                            live_outbound_endpoints(&peers, Instant::now(), OUTBOUND_FRESH_WINDOW);
                         dialer.request(tip_now, outbound_start, live_now);
                     }
                 } else {
@@ -19367,8 +19542,7 @@ pub fn main_args(argv: &[String]) -> i32 {
         let mut validation_failed: Option<String> = None;
         for pi in 0..peers.len() {
             // messages buffered during the inbound handshake replay first
-            let mut msgs: Vec<tri7_core::p2p::RawMessage> =
-                peers[pi].buffered.drain(..).collect();
+            let mut msgs: Vec<tri7_core::p2p::RawMessage> = peers[pi].buffered.drain(..).collect();
             match peers[pi].sess.pump() {
                 Ok(m) => msgs.extend(m),
                 Err(e) => {
@@ -19538,10 +19712,7 @@ pub fn main_args(argv: &[String]) -> i32 {
             (stg.tip_height, stg.tip_hash)
         };
         // keep the RPC mirror in sync (lock-free reads during validation)
-        tip_mirror.set(
-            tip_now,
-            &tri7_core::p2p::internal_to_display(&tip_hash_now),
-        );
+        tip_mirror.set(tip_now, &tri7_core::p2p::internal_to_display(&tip_hash_now));
         if tip_now > tip_before {
             let announced = relayed_tip.map_or(false, |h| h == tip_hash_now);
             if !announced {
@@ -19566,7 +19737,8 @@ pub fn main_args(argv: &[String]) -> i32 {
         {
             let mut q = announce_shared.lock().unwrap();
             if !q.is_empty() && !peers.is_empty() {
-                let batch: Vec<(u32, Hash)> = q.drain(..).map(|h| (tri7_core::p2p::MSG_TX, h)).collect();
+                let batch: Vec<(u32, Hash)> =
+                    q.drain(..).map(|h| (tri7_core::p2p::MSG_TX, h)).collect();
                 let body = tri7_core::p2p::build_inv(&batch);
                 let mut sent = 0usize;
                 for p in peers.iter_mut() {
@@ -19611,9 +19783,7 @@ pub fn main_args(argv: &[String]) -> i32 {
                         let mut dropped = 0usize;
                         for p in peers.iter_mut() {
                             if endpoint_matches(&p.label, &endpoint)
-                                || p.label
-                                    .trim_start_matches("out:")
-                                    .trim_start_matches("in:")
+                                || p.label.trim_start_matches("out:").trim_start_matches("in:")
                                     == endpoint
                             {
                                 p.dead = true;
@@ -19630,7 +19800,9 @@ pub fn main_args(argv: &[String]) -> i32 {
                         } else {
                             // the session died between the RPC check and here —
                             // the drop is already done, say so
-                            log(&format!("disconnectnode: {endpoint} — no live session to drop"));
+                            log(&format!(
+                                "disconnectnode: {endpoint} — no live session to drop"
+                            ));
                         }
                     }
                 }
@@ -19645,7 +19817,10 @@ pub fn main_args(argv: &[String]) -> i32 {
                 for p in peers.iter_mut() {
                     if let Some(out) = engine.send_data_tick(&p.label, now) {
                         if p.sess.send(out.command, &out.payload, &mut stats).is_ok() {
-                            stats.note_sent(&format!("smsg_out_{}", out.command.to_ascii_lowercase()));
+                            stats.note_sent(&format!(
+                                "smsg_out_{}",
+                                out.command.to_ascii_lowercase()
+                            ));
                         }
                     }
                 }
@@ -19676,7 +19851,11 @@ pub fn main_args(argv: &[String]) -> i32 {
             for p in peers.iter() {
                 table.push(PeerRec {
                     label: p.label.clone(),
-                    endpoint: p.label.trim_start_matches("out:").trim_start_matches("in:").to_string(),
+                    endpoint: p
+                        .label
+                        .trim_start_matches("out:")
+                        .trim_start_matches("in:")
+                        .to_string(),
                     transport: p.transport.as_str(),
                     inbound: !p.outbound,
                     version: p.version,
@@ -19721,8 +19900,7 @@ pub fn main_args(argv: &[String]) -> i32 {
             }
             // holding the mint during an adoption: wl_ready stays false so
             // stake_tick never runs while the node is between tips
-            let wl_ready = wl_shared.lock().unwrap().is_some()
-                && recon_acc.branch_source.is_none();
+            let wl_ready = wl_shared.lock().unwrap().is_some() && recon_acc.branch_source.is_none();
             if wl_ready {
                 // (item 54 E) all five guards in the file-wide lock order —
                 // st → recent → pool → stake_st → wallet-live — and ALL
@@ -20146,7 +20324,10 @@ fn evict_duplicate_peers(peers: &mut Vec<Peer>) -> Vec<String> {
                 .map(|&k| peers[k].label.clone())
                 .unwrap_or_else(|| "?".into());
             if p.dead {
-                lines.push(format!("dead session removed: {} (identity {})", p.label, id));
+                lines.push(format!(
+                    "dead session removed: {} (identity {})",
+                    p.label, id
+                ));
             } else {
                 lines.push(format!(
                     "duplicate session evicted: {} (identity {}) — one session per endpoint, kept {}",
@@ -20267,10 +20448,12 @@ const ADDNODE_HELP: &str = "addnode <node> <add|remove|onetry>\n\
 const DISCONNECTNODE_HELP: &str =
     "disconnectnode <node>\nImmediately disconnects from the specified node.";
 /// Byte-exact legacy runtime_error strings (rpcnet.cpp).
-const ADDNODE_NETWORK_ERR: &str = "Only .onion or .b32.i2p addresses are supported on this network.";
+const ADDNODE_NETWORK_ERR: &str =
+    "Only .onion or .b32.i2p addresses are supported on this network.";
 const ADDNODE_DUP_ERR: &str = "Node already added.";
 const ADDNODE_NOT_IN_LIST_ERR: &str = "Node not found in addnode list.";
-const ADDNODE_CONNECT_ERR: &str = "Failed to connect to node (may already be connected or unreachable).";
+const ADDNODE_CONNECT_ERR: &str =
+    "Failed to connect to node (may already be connected or unreachable).";
 const DISCONNECTNODE_NOT_FOUND_ERR: &str = "Node not found.";
 
 /// gettxout usage (Core-style; the v5 client had no such verb).
@@ -20303,11 +20486,17 @@ fn addnode_parse_endpoint(node: &str) -> Result<(String, u16), (i64, String)> {
 }
 
 /// `addnode <node> <add|remove|onetry>` (v5 rpcnet.cpp:135).
-fn addnode_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+fn addnode_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
     // v5: params.size() != 2 or a command outside {add, remove, onetry} → help
     let node = params.get(0).and_then(|v| v.as_str()).unwrap_or("");
     let cmd = params.get(1).and_then(|v| v.as_str()).unwrap_or("");
-    if node.is_empty() || params.get(2).is_some() || (cmd != "add" && cmd != "remove" && cmd != "onetry") {
+    if node.is_empty()
+        || params.get(2).is_some()
+        || (cmd != "add" && cmd != "remove" && cmd != "onetry")
+    {
         return Err((-8, ADDNODE_HELP.to_string()));
     }
     let (host, port) = addnode_parse_endpoint(node)?;
@@ -20518,7 +20707,10 @@ fn endpoint_matches(label: &str, endpoint: &str) -> bool {
 /// loop picks the drop up within one cycle. The not-found check reads the
 /// live table (synced every 2 s — a session established seconds ago may not
 /// be visible yet; disclosed deviation).
-fn disconnectnode_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+fn disconnectnode_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
     if params.get(1).is_some() {
         return Err((-8, DISCONNECTNODE_HELP.to_string()));
     }
@@ -20543,7 +20735,9 @@ fn disconnectnode_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Resu
         .push_back(PeerCtl::DropPeer {
             endpoint: node.to_string(),
         });
-    log(&format!("disconnectnode: {node} — drop queued for the follow loop"));
+    log(&format!(
+        "disconnectnode: {node} — drop queued for the follow loop"
+    ));
     Ok(serde_json::Value::Null)
 }
 
@@ -20744,7 +20938,10 @@ fn addrindex_outpoint(
     let Some(ix) = g.as_mut() else {
         return Ok(None);
     };
-    let auth = ix.authority_at(tip_height, tri7_core::p2p::display_to_internal(tip_hash).ok());
+    let auth = ix.authority_at(
+        tip_height,
+        tri7_core::p2p::display_to_internal(tip_hash).ok(),
+    );
     if !auth.authoritative {
         return Ok(None);
     }
@@ -20752,7 +20949,10 @@ fn addrindex_outpoint(
 }
 
 /// `gettxout <txid> <n> [include_mempool]` — Core shape, tri7 sources.
-fn gettxout_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+fn gettxout_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
     let txid_s = params
         .get(0)
         .and_then(|v| v.as_str())
@@ -20803,7 +21003,10 @@ fn gettxout_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<ser
                 o.value,
                 &o.script_pubkey,
                 Some(tx.version),
-                tx.vin.first().map(|v| v.prev_n == u32::MAX).unwrap_or(false),
+                tx.vin
+                    .first()
+                    .map(|v| v.prev_n == u32::MAX)
+                    .unwrap_or(false),
                 &tip_hash,
                 "mempool",
             ));
@@ -20835,7 +21038,9 @@ fn gettxout_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<ser
 
     // (3) the authoritative address index — spentness below the window
     match addrindex_outpoint(&txid, n_u32, tip_height, &tip_hash) {
-        Err(e) => log(&format!("gettxout: addrindex read failed (falling through): {e}")),
+        Err(e) => log(&format!(
+            "gettxout: addrindex read failed (falling through): {e}"
+        )),
         Ok(Some(row)) => {
             if row.spent_height.is_some() {
                 return Ok(serde_json::Value::Null);
@@ -20894,7 +21099,11 @@ fn gettxout_verb(adapter: &OpsAdapter, params: &serde_json::Value) -> Result<ser
                         o.value,
                         &o.script_pubkey,
                         Some(hit.tx.version),
-                        hit.tx.vin.first().map(|v| v.prev_n == u32::MAX).unwrap_or(false),
+                        hit.tx
+                            .vin
+                            .first()
+                            .map(|v| v.prev_n == u32::MAX)
+                            .unwrap_or(false),
                         &tip_hash,
                         "store",
                     ));
@@ -20933,7 +21142,10 @@ fn getrawchangeaddress_verb(
         return Err((-8, GETRAWCHANGEADDRESS_HELP.to_string()));
     }
     let path = adapter.wallet_path.clone().ok_or_else(|| {
-        (-1, "no wallet loaded (start the node with --wallet)".to_string())
+        (
+            -1,
+            "no wallet loaded (start the node with --wallet)".to_string(),
+        )
     })?;
     let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&path)
         .map_err(|e| (-1, format!("open wallet: {e}")))?;
@@ -20960,7 +21172,9 @@ fn getrawchangeaddress_verb(
         Err(e) => {
             // a pool READ failure must not block address issuance (same
             // fallback as getnewaddress, logged loudly)
-            log(&format!("getrawchangeaddress: keypool pop failed ({e}) — deriving live"));
+            log(&format!(
+                "getrawchangeaddress: keypool pop failed ({e}) — deriving live"
+            ));
             if hd {
                 wh.generate_hd_key("change")
                     .map(|k| k.address)
@@ -21061,15 +21275,17 @@ impl InboundHs {
                     let port = cfg.listen_port.unwrap_or(0);
                     let state_dir = cfg.state_dir.clone();
                     inflight.fetch_add(1, Ordering::Relaxed);
-                    let spawned = std::thread::Builder::new()
-                        .name("inbound-hs".into())
-                        .spawn(move || {
-                            let mut st = Stats::default();
-                            let res =
-                                accept_handshake(stream, sa, &mut st, our_height, port, &state_dir);
-                            let _ = tx.send((sa, res));
-                            inflight.fetch_sub(1, Ordering::Relaxed);
-                        });
+                    let spawned =
+                        std::thread::Builder::new()
+                            .name("inbound-hs".into())
+                            .spawn(move || {
+                                let mut st = Stats::default();
+                                let res = accept_handshake(
+                                    stream, sa, &mut st, our_height, port, &state_dir,
+                                );
+                                let _ = tx.send((sa, res));
+                                inflight.fetch_sub(1, Ordering::Relaxed);
+                            });
                     if let Err(e) = spawned {
                         self.inflight.fetch_sub(1, Ordering::Relaxed);
                         log(&format!("inbound: cannot spawn handshake worker: {}", e));
@@ -21259,14 +21475,7 @@ fn accept_handshake(
     // .b32 destination, a tor listener its .onion. Otherwise the historical
     // loopback placeholder (informational on the wire).
     let addr_me = overlay_addr_me(state_dir, Some(listen_port)).unwrap_or_else(|| {
-        tri7_core::p2p::WireAddr::ipv4(
-            127,
-            0,
-            0,
-            1,
-            listen_port,
-            tri7_core::p2p::NODE_NETWORK,
-        )
+        tri7_core::p2p::WireAddr::ipv4(127, 0, 0, 1, listen_port, tri7_core::p2p::NODE_NETWORK)
     });
     let (ya, yb, yc, yd, yport) = match peer_addr.ip() {
         std::net::IpAddr::V4(v4) => {
@@ -21275,14 +21484,8 @@ fn accept_handshake(
         }
         _ => (127, 0, 0, 1, peer_addr.port()), // v6: informational placeholder
     };
-    let addr_you = tri7_core::p2p::WireAddr::ipv4(
-        ya,
-        yb,
-        yc,
-        yd,
-        yport,
-        tri7_core::p2p::NODE_NETWORK,
-    );
+    let addr_you =
+        tri7_core::p2p::WireAddr::ipv4(ya, yb, yc, yd, yport, tri7_core::p2p::NODE_NETWORK);
     let nonce = our_version_nonce();
     let vp = tri7_core::p2p::VersionPayload {
         version: tri7_core::p2p::PROTOCOL_VERSION,
@@ -21373,11 +21576,7 @@ fn build_dial_targets(cfg: &Config) -> Vec<PeerTarget> {
     // ourselves. set_self purges the STORE at boot; this covers the window
     // between load and purge and any residual mismatch.
     let self_idents = self_identities(cfg);
-    let seeds: Vec<(String, u16)> = cfg
-        .peers
-        .iter()
-        .map(|t| (t.host.clone(), t.port))
-        .collect();
+    let seeds: Vec<(String, u16)> = cfg.peers.iter().map(|t| (t.host.clone(), t.port)).collect();
     let store = tri7_core::peers::PeerStore::load(&peers_path(cfg));
     for (host, port) in store.dial_order(now, &seeds) {
         if !dialable_store_host(&host) {
@@ -21457,7 +21656,12 @@ fn dial_one(
                     peer.start_height,
                     peer.services
                 ));
-                record_peer_ok(cfg, &target.endpoint(), peer.services, peer.advertised.clone());
+                record_peer_ok(
+                    cfg,
+                    &target.endpoint(),
+                    peer.services,
+                    peer.advertised.clone(),
+                );
                 Ok(Peer {
                     label: format!("out:{}", target.endpoint()),
                     outbound: true,
@@ -21553,12 +21757,7 @@ fn mesh_dial_order(targets: &[PeerTarget], start: usize, skip: &[String]) -> Vec
     order
 }
 
-fn connect_mesh(
-    cfg: &Config,
-    height: u64,
-    start: usize,
-    skip: &[String],
-) -> Vec<(Peer, usize)> {
+fn connect_mesh(cfg: &Config, height: u64, start: usize, skip: &[String]) -> Vec<(Peer, usize)> {
     let our_addr = our_addr_me(cfg);
     let targets = build_dial_targets(cfg);
     let n = targets.len();
@@ -21591,8 +21790,7 @@ fn connect_mesh(
                 .name("mesh-dial".into())
                 .spawn(move || {
                     let mut stats = Stats::default();
-                    if let Ok(peer) = dial_one(&cfg_w, &mut stats, height, &target, &our_addr_w)
-                    {
+                    if let Ok(peer) = dial_one(&cfg_w, &mut stats, height, &target, &our_addr_w) {
                         let _ = tx_w.send((peer, idx));
                     }
                 });
@@ -21863,7 +22061,10 @@ mod tests {
             }));
             // mid-run: the port AND the in-process bridge both answer
             assert!(local_rpc_ready());
-            assert_eq!(local_rpc("getblockcount", &[]).unwrap(), serde_json::json!(2_219_608));
+            assert_eq!(
+                local_rpc("getblockcount", &[]).unwrap(),
+                serde_json::json!(2_219_608)
+            );
             let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
             let body = r#"{"jsonrpc":"1.0","id":"t","method":"getblockcount","params":[]}"#;
             use std::io::{Read, Write};
@@ -21878,7 +22079,10 @@ mod tests {
             let mut acc = Vec::new();
             s.read_to_end(&mut acc).unwrap();
             let answer = String::from_utf8_lossy(&acc).into_owned();
-            assert!(answer.contains("\"result\":5"), "the run's server answers: {answer}");
+            assert!(
+                answer.contains("\"result\":5"),
+                "the run's server answers: {answer}"
+            );
             let _held_to_the_end = surface;
             panic!("finish(): an embedded run ends by unwinding");
         }));
@@ -21886,7 +22090,10 @@ mod tests {
 
         // post-run: neither the bridge nor the port answers, and the port is
         // free for the successor
-        assert!(!local_rpc_ready(), "the in-process bridge dies with its run");
+        assert!(
+            !local_rpc_ready(),
+            "the in-process bridge dies with its run"
+        );
         assert!(local_rpc("getblockcount", &[]).is_err());
         assert!(
             matches!(
@@ -22135,18 +22342,39 @@ mod tests {
             !by_map.iter().any(|r| r.txid == disp_aa),
             "(item 55) the map lookup removes the coin spent after the coverage"
         );
-        assert_eq!(by_map.len(), 2, "the other snapshot coin and the fresh coin stay");
+        assert_eq!(
+            by_map.len(),
+            2,
+            "the other snapshot coin and the fresh coin stay"
+        );
         // and a string the node never formatted is not a txid the map can
         // hold: the row is kept, as the old string-set membership kept it
-        let bare = merge_whole_wallet_utxos(vec![row("aa", 0, 100, 100)], Vec::new(), &map, 200, 100, true);
-        assert_eq!(bare.len(), 1, "(item 55) an unformatted txid is never matched");
+        let bare = merge_whole_wallet_utxos(
+            vec![row("aa", 0, 100, 100)],
+            Vec::new(),
+            &map,
+            200,
+            100,
+            true,
+        );
+        assert_eq!(
+            bare.len(),
+            1,
+            "(item 55) an unformatted txid is never matched"
+        );
         let total: i64 = merged.iter().map(|r| r.value_sats).sum();
         assert!(
             !merged.iter().any(|r| r.txid == "aa"),
             "a coin spent after the coverage must not be listed"
         );
-        assert!(merged.iter().any(|r| r.txid == "bb"), "the other coin stays");
-        assert!(merged.iter().any(|r| r.txid == "dd"), "the fresh coin is there");
+        assert!(
+            merged.iter().any(|r| r.txid == "bb"),
+            "the other coin stays"
+        );
+        assert!(
+            merged.iter().any(|r| r.txid == "dd"),
+            "the fresh coin is there"
+        );
         assert_eq!(total, 533, "200 + 333 - the spent 100");
     }
 
@@ -22170,15 +22398,29 @@ mod tests {
         let snapshot = vec![row("aa", 100, 100)];
         let spends = vec![("aa".to_string(), 0u32, 150u64)];
         let merged = merge_whole_wallet_utxos(snapshot, Vec::new(), &spends, 200, 100, true);
-        assert_eq!(merged.len(), 1, "the snapshot is the authority below coverage");
+        assert_eq!(
+            merged.len(),
+            1,
+            "the snapshot is the authority below coverage"
+        );
         // (item 55) the same through the REAL spend map, with the row's
         // txid in the node's own display form
         let disp_aa = tri7_core::p2p::internal_to_display(&[0xaa; 32]);
         let mut map: HashMap<(Hash, u32), u64> = HashMap::new();
         map.insert(([0xaa; 32], 0), 150);
-        let by_map =
-            merge_whole_wallet_utxos(vec![row(&disp_aa, 100, 100)], Vec::new(), &map, 200, 100, true);
-        assert_eq!(by_map.len(), 1, "(item 55) the map says the same: nothing removed");
+        let by_map = merge_whole_wallet_utxos(
+            vec![row(&disp_aa, 100, 100)],
+            Vec::new(),
+            &map,
+            200,
+            100,
+            true,
+        );
+        assert_eq!(
+            by_map.len(),
+            1,
+            "(item 55) the map says the same: nothing removed"
+        );
     }
 
     /// THE REBUILD SCHEDULER.
@@ -22237,8 +22479,8 @@ mod tests {
     fn a_short_walk_is_retried_even_when_normally_not_stale() {
         let mut sched = RebuildSchedule::new();
         sched.record(false); // stopped short
-        // snapshot hN, tip hN+14: NOT stale (14 < 5760) - but the short
-        // walk is still due once its backoff elapses
+                             // snapshot hN, tip hN+14: NOT stale (14 < 5760) - but the short
+                             // walk is still due once its backoff elapses
         assert!(sched.due(false, 30));
     }
 
@@ -22375,7 +22617,11 @@ mod tests {
             202,
             true,
         );
-        assert_eq!(merged.len(), 1, "a hole above the coverage rejects the merge");
+        assert_eq!(
+            merged.len(),
+            1,
+            "a hole above the coverage rejects the merge"
+        );
         assert!(!merged.iter().any(|r| r.txid == "zz"));
     }
 
@@ -22463,13 +22709,7 @@ mod tests {
         let spends: Vec<(String, u32, u64)> = w
             .spent
             .iter()
-            .map(|((txid, n), height)| {
-                (
-                    tri7_core::p2p::internal_to_display(txid),
-                    *n,
-                    *height,
-                )
-            })
+            .map(|((txid, n), height)| (tri7_core::p2p::internal_to_display(txid), *n, *height))
             .collect();
         (rows, spends)
     }
@@ -22522,8 +22762,19 @@ mod tests {
         let upper = "A".repeat(64);
         let odd = format!("{}g", "0".repeat(63));
         let spaced = format!(" {}", "0".repeat(63));
-        for bad in ["", "00", s63.as_str(), s65.as_str(), upper.as_str(), odd.as_str(), spaced.as_str()] {
-            assert!(display_txid_to_internal(bad).is_none(), "must reject {bad:?}");
+        for bad in [
+            "",
+            "00",
+            s63.as_str(),
+            s65.as_str(),
+            upper.as_str(),
+            odd.as_str(),
+            spaced.as_str(),
+        ] {
+            assert!(
+                display_txid_to_internal(bad).is_none(),
+                "must reject {bad:?}"
+            );
         }
     }
 
@@ -22566,30 +22817,76 @@ mod tests {
         let mut coverages: Vec<u64> = (0..=300).collect();
         coverages.extend([998, 999, 1000]);
         for coverage in coverages {
-            let by_map = merge_whole_wallet_utxos(snapshot.clone(), live.clone(), &map, coverage, 100, true);
-            let by_triples =
-                merge_whole_wallet_utxos(snapshot.clone(), live.clone(), &triples, coverage, 100, true);
-            let former = former_merge(snapshot.clone(), live.clone(), triples.clone(), coverage, 100, true);
+            let by_map =
+                merge_whole_wallet_utxos(snapshot.clone(), live.clone(), &map, coverage, 100, true);
+            let by_triples = merge_whole_wallet_utxos(
+                snapshot.clone(),
+                live.clone(),
+                &triples,
+                coverage,
+                100,
+                true,
+            );
+            let former = former_merge(
+                snapshot.clone(),
+                live.clone(),
+                triples.clone(),
+                coverage,
+                100,
+                true,
+            );
             fn shape(v: &[UtxoRow]) -> Vec<(&str, u32, i64, u64)> {
-                v.iter().map(|r| (r.txid.as_str(), r.n, r.value_sats, r.height)).collect()
+                v.iter()
+                    .map(|r| (r.txid.as_str(), r.n, r.value_sats, r.height))
+                    .collect()
             }
-            assert_eq!(shape(&by_map), shape(&former), "coverage {coverage}: map vs former");
-            assert_eq!(shape(&by_triples), shape(&former), "coverage {coverage}: triples vs former");
+            assert_eq!(
+                shape(&by_map),
+                shape(&former),
+                "coverage {coverage}: map vs former"
+            );
+            assert_eq!(
+                shape(&by_triples),
+                shape(&former),
+                "coverage {coverage}: triples vs former"
+            );
         }
         // and the shape at the coverage this world was built for: h200
         let by_map = merge_whole_wallet_utxos(snapshot, live, &map, 200, 100, true);
         let kept: Vec<&str> = by_map.iter().map(|r| r.txid.as_str()).collect();
-        assert_eq!(kept.len(), 5, "6 coins - a1 (spent h260) - d4 (h999) + 1 fresh");
+        assert_eq!(
+            kept.len(),
+            5,
+            "6 coins - a1 (spent h260) - d4 (h999) + 1 fresh"
+        );
         assert!(kept.contains(&disp(0xb2).as_str()) && kept.contains(&disp(0xc3).as_str()));
         assert!(kept.contains(&disp(0xe5).as_str()) && kept.contains(&"zz-not-a-txid"));
         assert!(kept.contains(&disp(0xf6).as_str()));
         assert!(!kept.contains(&disp(0xa1).as_str()) && !kept.contains(&disp(0xd4).as_str()));
         let total: i64 = by_map.iter().map(|r| r.value_sats).sum();
-        assert_eq!(total, 2 + 3 + 5 + 6 + 50, "16 = the coins that are really there");
+        assert_eq!(
+            total,
+            2 + 3 + 5 + 6 + 50,
+            "16 = the coins that are really there"
+        );
         // NoSpends: no spend information keeps EVERY snapshot row
-        let none = merge_whole_wallet_utxos(vec![item55_row(&disp(0xa1), 0, 100, 1)], Vec::new(), &NoSpends, 200, 100, true);
+        let none = merge_whole_wallet_utxos(
+            vec![item55_row(&disp(0xa1), 0, 100, 1)],
+            Vec::new(),
+            &NoSpends,
+            200,
+            100,
+            true,
+        );
         assert_eq!(none.len(), 1);
-        let none_fresh = merge_whole_wallet_utxos(vec![], vec![item55_row(&disp(0xf6), 0, 250, 50)], &NoSpends, 200, 0, false);
+        let none_fresh = merge_whole_wallet_utxos(
+            vec![],
+            vec![item55_row(&disp(0xf6), 0, 250, 50)],
+            &NoSpends,
+            200,
+            0,
+            false,
+        );
         assert_eq!(none_fresh.len(), 1);
     }
 
@@ -22600,36 +22897,48 @@ mod tests {
     fn wallet_live_rows_equal_the_former_loop() {
         let secp = secp256k1::Secp256k1::signing_only();
         let mine = secp256k1::SecretKey::from_slice(&[3u8; 32]).unwrap();
-        let mine_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine).serialize().to_vec();
+        let mine_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine)
+            .serialize()
+            .to_vec();
         let mine2 = secp256k1::SecretKey::from_slice(&[5u8; 32]).unwrap();
-        let mine2_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine2).serialize().to_vec();
+        let mine2_pub = secp256k1::PublicKey::from_secret_key(&secp, &mine2)
+            .serialize()
+            .to_vec();
         let theirs = secp256k1::SecretKey::from_slice(&[9u8; 32]).unwrap();
-        let theirs_pub = secp256k1::PublicKey::from_secret_key(&secp, &theirs).serialize().to_vec();
+        let theirs_pub = secp256k1::PublicKey::from_secret_key(&secp, &theirs)
+            .serialize()
+            .to_vec();
         let outs = vec![
             (([1u8; 32], 0), out(500, p2pkh_script(&mine_pub))),
             (([2u8; 32], 1), out(1_000, p2pkh_script(&theirs_pub))),
-            (([3u8; 32], 0), LiveOut {
-                height: 10,
-                block_time: 1_700_000_000,
-                tx_time: 0,
-                tx_offset: 0,
-                value: 7_000,
-                script: p2pkh_script(&mine2_pub),
-                created_epoch: 1_700_000_000,
-                coinstake: true,
-                coinbase: false,
-            }),
-            (([4u8; 32], 0), LiveOut {
-                height: 11,
-                block_time: 1_700_000_100,
-                tx_time: 0,
-                tx_offset: 0,
-                value: 8_000,
-                script: p2pkh_script(&mine_pub),
-                created_epoch: 1_700_000_100,
-                coinstake: false,
-                coinbase: true,
-            }),
+            (
+                ([3u8; 32], 0),
+                LiveOut {
+                    height: 10,
+                    block_time: 1_700_000_000,
+                    tx_time: 0,
+                    tx_offset: 0,
+                    value: 7_000,
+                    script: p2pkh_script(&mine2_pub),
+                    created_epoch: 1_700_000_000,
+                    coinstake: true,
+                    coinbase: false,
+                },
+            ),
+            (
+                ([4u8; 32], 0),
+                LiveOut {
+                    height: 11,
+                    block_time: 1_700_000_100,
+                    tx_time: 0,
+                    tx_offset: 0,
+                    value: 8_000,
+                    script: p2pkh_script(&mine_pub),
+                    created_epoch: 1_700_000_100,
+                    coinstake: false,
+                    coinbase: true,
+                },
+            ),
             (([5u8; 32], 2), out(9_000, p2pkh_script(&theirs_pub))),
         ];
         let mut wl = wallet_live_with(&[mine_pub.clone(), mine2_pub], outs);
@@ -22638,18 +22947,40 @@ mod tests {
 
         let rows = wallet_live_rows(&wl);
         let (former_rows, former_spends) = former_wallet_rows_and_spends(&wl);
-        assert_eq!(rows.len(), 3, "the wallet's three coins; the two foreign outputs are not rows");
+        assert_eq!(
+            rows.len(),
+            3,
+            "the wallet's three coins; the two foreign outputs are not rows"
+        );
         let shape = |v: &[UtxoRow]| {
             v.iter()
-                .map(|r| (r.txid.clone(), r.n, r.address.clone(), r.script_hex.clone(), r.value_sats, r.height, r.tx_time, r.prev_kind.clone()))
+                .map(|r| {
+                    (
+                        r.txid.clone(),
+                        r.n,
+                        r.address.clone(),
+                        r.script_hex.clone(),
+                        r.value_sats,
+                        r.height,
+                        r.tx_time,
+                        r.prev_kind.clone(),
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(shape(&rows), shape(&former_rows));
         // the spend triples this function no longer builds, for the record
         assert_eq!(former_spends.len(), 2);
-        let labels: Vec<(&str, &str)> = rows.iter().map(|r| (r.txid.as_str(), r.prev_kind.as_str())).collect();
-        assert!(labels.iter().any(|(t, k)| *t == tri7_core::p2p::internal_to_display(&[3u8; 32]) && *k == "coinstake"));
-        assert!(labels.iter().any(|(t, k)| *t == tri7_core::p2p::internal_to_display(&[4u8; 32]) && *k == "coinbase"));
+        let labels: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.txid.as_str(), r.prev_kind.as_str()))
+            .collect();
+        assert!(labels.iter().any(
+            |(t, k)| *t == tri7_core::p2p::internal_to_display(&[3u8; 32]) && *k == "coinstake"
+        ));
+        assert!(labels.iter().any(
+            |(t, k)| *t == tri7_core::p2p::internal_to_display(&[4u8; 32]) && *k == "coinbase"
+        ));
     }
 
     /// THE STARTUP SEEDING: a snapshot on disk that covers less than the
@@ -22688,7 +23019,12 @@ mod tests {
         // scheduler stays untouched here
         let mut sched3 = RebuildSchedule::new();
         let mut seeded3 = false;
-        assert!(!seed_short_snapshot(&mut sched3, None, 2_208_050, &mut seeded3));
+        assert!(!seed_short_snapshot(
+            &mut sched3,
+            None,
+            2_208_050,
+            &mut seeded3
+        ));
         assert_eq!(sched3.streak, 0);
     }
 
@@ -22835,7 +23171,6 @@ mod tests {
             );
         }
     }
-
 
     fn out(value: i64, script: Vec<u8>) -> LiveOut {
         LiveOut {
@@ -23088,10 +23423,7 @@ mod tests {
         rb.insert(h2, 2204069, &fake_block_bytes(2));
         assert!(rb.get(&h1).is_some());
         assert_eq!(rb.get(&h1).unwrap().0, 2204068);
-        assert_eq!(
-            rb.at_height(2204069).map(|(_, raw)| raw[0]),
-            Some(2)
-        );
+        assert_eq!(rb.at_height(2204069).map(|(_, raw)| raw[0]), Some(2));
         assert_eq!(rb.at_height(1), None);
         assert_eq!(rb.store_tip_height(), Some(2204069));
     }
@@ -23173,7 +23505,10 @@ mod tests {
         // values are load-bearing; changing them changes service behavior
         assert_eq!(EXIT_VALIDATE, 3);
         assert_eq!(status_gate(false, false, Some(0), Some(0), 600, 1800).0, 0);
-        assert_eq!(status_gate(false, false, Some(700), Some(1900), 600, 1800).0, 3);
+        assert_eq!(
+            status_gate(false, false, Some(700), Some(1900), 600, 1800).0,
+            3
+        );
     }
 
     // ---- gap recovery ----
@@ -23275,7 +23610,10 @@ mod tests {
         let (resolved, stale, unresolvable, _) =
             resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![mk(mint_time)]);
         assert_eq!((resolved.len(), stale.len(), unresolvable), (1, 0, 0));
-        assert_eq!(resolved[0].block_height, 8, "height must be window-relative");
+        assert_eq!(
+            resolved[0].block_height, 8,
+            "height must be window-relative"
+        );
         assert_eq!(resolved[0].block_time, mint_time);
 
         // 2. END-TO-END AGREEMENT: the resolved candidate solves, and the
@@ -23299,9 +23637,8 @@ mod tests {
         let mut block =
             assemble_pos_block(&prev, 111, prev.time, &plan.tx, &[], bits).expect("assemble");
         sign_block(&mut block, &secret).expect("sign");
-        let kernel =
-            check_proof_of_stake(&stg.rel_index(), &block, &stg.utxo, bits, 10)
-                .expect("validator kernel");
+        let kernel = check_proof_of_stake(&stg.rel_index(), &block, &stg.utxo, bits, 10)
+            .expect("validator kernel");
         assert!(
             kernel.meets_target,
             "a candidate the solver accepted must pass the validator"
@@ -23320,7 +23657,10 @@ mod tests {
         assert_eq!(s.wallet_height, 108);
         assert_eq!(s.wallet_block_time, mint_time + 14_519);
         assert_eq!(s.chain_block_time, mint_time);
-        assert_eq!(s.wallet_tx_time, s.chain_tx_time, "tx_time agrees on the live defect");
+        assert_eq!(
+            s.wallet_tx_time, s.chain_tx_time,
+            "tx_time agrees on the live defect"
+        );
         assert_eq!(s.coins, 1);
 
         // 4. UNRESOLVABLE (below the window base): a coin whose claimed
@@ -23329,7 +23669,8 @@ mod tests {
         let mut foreign = mk(mint_time);
         foreign.txid = [0x5Au8; 32];
         foreign.block_height = 50; // below base 100 — genuinely out-of-window
-        let (resolved_f, stale_f, unres_f, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![foreign]);
+        let (resolved_f, stale_f, unres_f, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![foreign]);
         assert_eq!((resolved_f.len(), stale_f.len(), unres_f), (0, 0, 1));
 
         // 5. ABSENT WITHIN THE WINDOW (the restart class — round-1 judge
@@ -23341,8 +23682,9 @@ mod tests {
         // loud again.
         let mut ghost = mk(mint_time);
         ghost.txid = [0x5Bu8; 32]; // not in stg.utxo
-        // claimed h108 is inside the window (base 100..=tip 110)
-        let (resolved_g, stale_g, unres_g, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost]);
+                                   // claimed h108 is inside the window (base 100..=tip 110)
+        let (resolved_g, stale_g, unres_g, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost]);
         assert_eq!((resolved_g.len(), unres_g), (0, 0));
         assert_eq!(stale_g.len(), 1);
         let g = &stale_g[0];
@@ -23404,13 +23746,17 @@ mod tests {
         };
 
         // 1. RESOLVES: wallet facts agree with the chain at rel 200.
-        let (resolved, stale, unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand]);
+        let (resolved, stale, unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand]);
         assert_eq!(
             (resolved.len(), stale.len(), unres),
             (1, 0, 0),
             "a deep-window canonical coin must resolve once the map covers the window"
         );
-        assert_eq!(resolved[0].block_height, 199, "kernel facts are window-relative");
+        assert_eq!(
+            resolved[0].block_height, 199,
+            "kernel facts are window-relative"
+        );
         assert_eq!(resolved[0].block_time, mint_time);
 
         // 2. STAKES: the resolved candidate solves and the assembled block
@@ -23437,9 +23783,8 @@ mod tests {
         let mut block =
             assemble_pos_block(&prev, 4701, prev.time, &plan.tx, &[], bits).expect("assemble");
         sign_block(&mut block, &secret).expect("sign");
-        let kernel =
-            check_proof_of_stake(&stg.rel_index(), &block, &stg.utxo, bits, 4700)
-                .expect("validator kernel");
+        let kernel = check_proof_of_stake(&stg.rel_index(), &block, &stg.utxo, bits, 4700)
+            .expect("validator kernel");
         assert!(
             kernel.meets_target,
             "the deep-window solve must pass the validator"
@@ -23478,13 +23823,15 @@ mod tests {
         // BELOW the floor (rel 200 < 4400): the horizon-victim class —
         // honest unresolvable, no stale flag, no repairwallet implication.
         let deep = mk([0x31u8; 32], 300);
-        let (resolved_d, stale_d, unres_d, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![deep]);
+        let (resolved_d, stale_d, unres_d, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![deep]);
         assert_eq!((resolved_d.len(), stale_d.len(), unres_d), (0, 0, 1));
 
         // ABOVE the floor (abs 4510 = rel 4410, threaded, absent from the
         // map): still the ACTIONABLE absent class — a true phantom.
         let ghost = mk([0x32u8; 32], 4510);
-        let (resolved_g, stale_g, unres_g, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost]);
+        let (resolved_g, stale_g, unres_g, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost]);
         assert_eq!((resolved_g.len(), unres_g), (0, 0));
         assert_eq!(stale_g.len(), 1);
         assert!(stale_g[0].absent);
@@ -23529,7 +23876,10 @@ mod tests {
             stg.utxo.map.contains_key(&([0x42u8; 32], 0)),
             "rel-2898 output must survive trim (old margin dropped it)"
         );
-        assert_eq!(stg.utxo_floor_rel, 0, "nothing inside the window is trimmed");
+        assert_eq!(
+            stg.utxo_floor_rel, 0,
+            "nothing inside the window is trimmed"
+        );
     }
 
     /// ITEM 24 fold primitive: a daemon-served body folds into the kernel
@@ -23615,14 +23965,20 @@ mod tests {
             (5, hex_of(&blocks[0])),
         ];
         let first_uncovered = fold_backfill_batch(&mut stg, &chunk).unwrap_err();
-        assert_eq!(first_uncovered, 5, "the failure reports AT the first bad height");
+        assert_eq!(
+            first_uncovered, 5,
+            "the failure reports AT the first bad height"
+        );
         // the caller's pin (boot_backfill's exact expression): ANY failure
         // makes coverage NON-CONTIGUOUS, which a single floor number cannot
         // express — so the floor pins above the WHOLE window (entries.len())
         // and every absent coin classifies unresolvable until a full retry.
         stg.utxo_floor_rel = stg.entries.len();
         let key34 = (blocks[4].vtx[0].hash(), 0u32);
-        assert!(stg.utxo.map.contains_key(&key34), "good prefix stays folded");
+        assert!(
+            stg.utxo.map.contains_key(&key34),
+            "good prefix stays folded"
+        );
         // a coin claimed at rel 5 (the first uncovered height) is honestly
         // unresolvable — below-floor — not the actionable stale class
         let (secret, pubkey) = tri7_core::spend::synthetic_key("item24-batch-floor");
@@ -23639,7 +23995,8 @@ mod tests {
             secret,
             pubkey: pubkey.to_vec(),
         };
-        let (resolved, stale, unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand.clone()]);
+        let (resolved, stale, unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand.clone()]);
         assert_eq!((resolved.len(), stale.len(), unres), (0, 0, 1));
         // and so is ANY absent coin anywhere (the honest cost of a partial
         // pass: absence is ambiguous with a coverage hole), while the FOLDED
@@ -23647,7 +24004,8 @@ mod tests {
         let mut ghost10 = cand.clone();
         ghost10.txid = [0x64u8; 32];
         ghost10.block_height = 10;
-        let (resolved10, stale10, unres10, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost10]);
+        let (resolved10, stale10, unres10, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![ghost10]);
         assert_eq!((resolved10.len(), stale10.len(), unres10), (0, 0, 1));
         let mut real4 = cand.clone();
         real4.txid = blocks[4].vtx[0].hash();
@@ -23657,7 +24015,8 @@ mod tests {
         real4.tx_time = blocks[4].vtx[0].time;
         real4.tx_offset = 81; // apply_block: 80-byte header + 1-byte vtx count
         real4.value = 1;
-        let (resolved4, stale4, unres4, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![real4]);
+        let (resolved4, stale4, unres4, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![real4]);
         assert_eq!(
             (resolved4.len(), stale4.len(), unres4),
             (1, 0, 0),
@@ -23788,12 +24147,8 @@ mod tests {
             .enumerate()
             .map(|(i, b)| path_b.record_of(b, 15 + i as u64))
             .collect();
-        path_b
-            .utxo
-            .rebuild_from_records(&path_b.records, 0);
-        let chunk: Vec<(usize, String)> = (0..15)
-            .map(|i| (i, hex_of(&blocks[i])))
-            .collect();
+        path_b.utxo.rebuild_from_records(&path_b.records, 0);
+        let chunk: Vec<(usize, String)> = (0..15).map(|i| (i, hex_of(&blocks[i]))).collect();
         let folded = fold_backfill_batch(&mut path_b, &chunk).expect("backfill folds");
         assert_eq!(folded, 15);
 
@@ -23964,7 +24319,7 @@ mod tests {
             n: 0,
             value: 250_592_524,
             script_pubkey: script.clone(),
-            block_height: 108, // INSIDE the threaded window 100..=110
+            block_height: 108,              // INSIDE the threaded window 100..=110
             block_time: mint_time + 14_519, // the abandoned block's time
             tx_time: mint_time,
             tx_offset: 181,
@@ -23974,7 +24329,8 @@ mod tests {
         };
 
         // 1. detection: within-window absent = ACTIONABLE stale live view
-        let (resolved, stale, unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![phantom]);
+        let (resolved, stale, unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![phantom]);
         assert_eq!((resolved.len(), unres), (0, 0), "never a silent skip");
         assert_eq!(stale.len(), 1);
         assert!(stale[0].absent);
@@ -24001,28 +24357,34 @@ mod tests {
         let legacy_back: TipStateFile =
             serde_json::from_str(&serde_json::to_string(&legacy).unwrap()).unwrap();
         assert_eq!(
-            legacy_back.staking_impaired.expect("legacy impaired").absent,
+            legacy_back
+                .staking_impaired
+                .expect("legacy impaired")
+                .absent,
             false,
             "old impaired records default to the facts-mismatch class"
         );
 
         // 3. getstakinginfo: kind + staking_disabled_reasons reflect it
         let st_shared: SharedState = Arc::new(std::sync::Mutex::new(stg));
-        let wl_shared: SharedWalletLive = Arc::new(std::sync::Mutex::new(Some(
-            wallet_live_with(
-                &[pubkey.clone()],
-                vec![
-                    (
-                        ([0x21u8; 32], 1),
-                        window_out(108, mint_time, 50 * tri7_core::consensus::COIN, script.clone()),
+        let wl_shared: SharedWalletLive = Arc::new(std::sync::Mutex::new(Some(wallet_live_with(
+            &[pubkey.clone()],
+            vec![
+                (
+                    ([0x21u8; 32], 1),
+                    window_out(
+                        108,
+                        mint_time,
+                        50 * tri7_core::consensus::COIN,
+                        script.clone(),
                     ),
-                    (
-                        ([0x5Bu8; 32], 0),
-                        window_out(108, mint_time + 14_519, 250_592_524, script.clone()),
-                    ),
-                ],
-            ),
-        )));
+                ),
+                (
+                    ([0x5Bu8; 32], 0),
+                    window_out(108, mint_time + 14_519, 250_592_524, script.clone()),
+                ),
+            ],
+        ))));
         let ops = OpsAdapter {
             events: Arc::new(tri7_core::events::EventHub::new()),
             peer_ctl: Arc::new(std::sync::Mutex::new(Default::default())),
@@ -24032,7 +24394,9 @@ mod tests {
             st: Arc::clone(&st_shared),
             mirror: TipMirror::new(110, "absent-phantom-tip"),
             wl: Arc::clone(&wl_shared),
-            pool: Arc::new(std::sync::Mutex::new(tri7_core::txpool::TxPool::new(4, 3600))),
+            pool: Arc::new(std::sync::Mutex::new(tri7_core::txpool::TxPool::new(
+                4, 3600,
+            ))),
             stake_st: Arc::new(std::sync::Mutex::new(gate_stake_state())),
             announce: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             peers_table: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -24044,21 +24408,18 @@ mod tests {
             pubkeys: Arc::new(std::sync::RwLock::new(HashMap::new())),
             store: None,
         };
-        let v = tri7_core::rpc::NodeOps::call(
-            &ops,
-            "getstakinginfo",
-            &serde_json::json!([]),
-        )
-        .expect("getstakinginfo");
+        let v = tri7_core::rpc::NodeOps::call(&ops, "getstakinginfo", &serde_json::json!([]))
+            .expect("getstakinginfo");
         let slv = v.get("stale_live_view").expect("stale_live_view present");
         assert_eq!(slv["kind"], "absent-from-canonical-map");
         assert_eq!(slv["remedy"], "repairwallet");
         assert_eq!(slv["coins"], 1);
         let reasons = v["staking_disabled_reasons"].as_array().unwrap();
         assert!(
-            reasons
-                .iter()
-                .any(|r| r.as_str().unwrap_or("").contains("ABSENT from the canonical UTXO map")),
+            reasons.iter().any(|r| r
+                .as_str()
+                .unwrap_or("")
+                .contains("ABSENT from the canonical UTXO map")),
             "disabled reasons must name the absent class, got: {reasons:?}"
         );
         // (item 42a) the SAME episode latched as a RESOLVER FAULT: the RPC
@@ -24071,12 +24432,8 @@ mod tests {
             i.chain_height = Some(107);
             i.resolver_fault = true;
         }
-        let v = tri7_core::rpc::NodeOps::call(
-            &ops,
-            "getstakinginfo",
-            &serde_json::json!([]),
-        )
-        .expect("getstakinginfo (resolver fault)");
+        let v = tri7_core::rpc::NodeOps::call(&ops, "getstakinginfo", &serde_json::json!([]))
+            .expect("getstakinginfo (resolver fault)");
         let slv = &v["stale_live_view"];
         assert_eq!(slv["kind"], "facts-mismatch");
         assert_eq!(slv["resolver_fault"], true);
@@ -24086,10 +24443,15 @@ mod tests {
             slv["remedy"]
         );
         assert_ne!(slv["remedy"], "repairwallet");
-        assert_eq!((slv["wallet_height"].as_u64(), slv["chain_height"].as_u64()), (Some(108), Some(107)));
+        assert_eq!(
+            (slv["wallet_height"].as_u64(), slv["chain_height"].as_u64()),
+            (Some(108), Some(107))
+        );
         let reasons = v["staking_disabled_reasons"].as_array().unwrap();
         assert!(
-            reasons.iter().any(|r| r.as_str().unwrap_or("").contains("do NOT run repairwallet")),
+            reasons
+                .iter()
+                .any(|r| r.as_str().unwrap_or("").contains("do NOT run repairwallet")),
             "disabled reasons must carry the fault arm, got: {reasons:?}"
         );
         assert!(
@@ -24117,7 +24479,10 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|r| r.as_str().unwrap_or("").contains("ABSENT from the canonical UTXO map")),
+                .any(|r| r
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("ABSENT from the canonical UTXO map")),
             "--status must name the absent class, got: {:?}",
             status["degraded_reasons"]
         );
@@ -24179,12 +24544,23 @@ mod tests {
         wl1.locked = true;
         let mut stake_st1 = gate_stake_state();
         let minted = stake_tick(
-            &cfg, &mut stg1, &rpc, &mut stats, &mut wl1, &mut pool, &mut stake_st1, &store,
-            &mut peers[..], &mut recent,
+            &cfg,
+            &mut stg1,
+            &rpc,
+            &mut stats,
+            &mut wl1,
+            &mut pool,
+            &mut stake_st1,
+            &store,
+            &mut peers[..],
+            &mut recent,
         )
         .expect("tick");
         assert!(!minted, "a locked wallet must not mint");
-        let impaired = stg1.staking_impaired.as_ref().expect("detected while LOCKED");
+        let impaired = stg1
+            .staking_impaired
+            .as_ref()
+            .expect("detected while LOCKED");
         assert!(impaired.absent, "the phantom is the absent class");
         assert_eq!(impaired.wallet_height, 108);
 
@@ -24202,12 +24578,23 @@ mod tests {
         wl2.base = 100;
         let mut stake_st2 = gate_stake_state();
         stake_tick(
-            &cfg, &mut stg2, &rpc, &mut stats, &mut wl2, &mut pool, &mut stake_st2, &store,
-            &mut peers[..], &mut recent,
+            &cfg,
+            &mut stg2,
+            &rpc,
+            &mut stats,
+            &mut wl2,
+            &mut pool,
+            &mut stake_st2,
+            &store,
+            &mut peers[..],
+            &mut recent,
         )
         .expect("tick");
         assert!(
-            stg2.staking_impaired.as_ref().expect("detected below reserve").absent,
+            stg2.staking_impaired
+                .as_ref()
+                .expect("detected below reserve")
+                .absent,
             "the gate must not skip evidence resolution"
         );
 
@@ -24235,15 +24622,28 @@ mod tests {
             &[pubkey.clone()],
             vec![(
                 ([0x21u8; 32], 1),
-                window_out(108, mint_time3, 50 * tri7_core::consensus::COIN, script.clone()),
+                window_out(
+                    108,
+                    mint_time3,
+                    50 * tri7_core::consensus::COIN,
+                    script.clone(),
+                ),
             )],
         );
         wl3.base = 100;
         wl3.locked = true;
         let mut stake_st3 = gate_stake_state();
         let minted3 = stake_tick(
-            &cfg, &mut stg3, &rpc, &mut stats, &mut wl3, &mut pool, &mut stake_st3, &store,
-            &mut peers[..], &mut recent,
+            &cfg,
+            &mut stg3,
+            &rpc,
+            &mut stats,
+            &mut wl3,
+            &mut pool,
+            &mut stake_st3,
+            &store,
+            &mut peers[..],
+            &mut recent,
         )
         .expect("tick");
         assert!(!minted3);
@@ -24360,10 +24760,16 @@ mod tests {
             Some((2, blocks[2].hash())),
             "the lowest height whose body is nowhere local"
         );
-        assert_eq!(pass.repaired, 1, "a valid cached body is written, not requested");
+        assert_eq!(
+            pass.repaired, 1,
+            "a valid cached body is written, not requested"
+        );
         assert_eq!(pass.checked, 7);
         assert!(pass.wrapped, "the pass ran down to the window base");
-        assert!(cursor.is_none(), "…and the next sweep starts at the top again");
+        assert!(
+            cursor.is_none(),
+            "…and the next sweep starts at the top again"
+        );
         let hit = store
             .block_by_hash(&blocks[5].hash())
             .unwrap()
@@ -24396,17 +24802,33 @@ mod tests {
         let mut cursor = None;
         // four passes of at most three, newest first: h9..h7 | h6..h4 | h3..h1 | h0
         let pass = gap_audit_interior(&stg, &store, &recent, 10, &mut cursor, 3);
-        assert_eq!((pass.checked, pass.hole, cursor, pass.wrapped), (3, None, Some(7), false));
+        assert_eq!(
+            (pass.checked, pass.hole, cursor, pass.wrapped),
+            (3, None, Some(7), false)
+        );
         let pass = gap_audit_interior(&stg, &store, &recent, 10, &mut cursor, 3);
         assert_eq!(
-            (pass.checked, pass.hole.map(|(h, _)| h), cursor, pass.wrapped),
+            (
+                pass.checked,
+                pass.hole.map(|(h, _)| h),
+                cursor,
+                pass.wrapped
+            ),
             (3, Some(4), Some(4), false)
         );
         let pass = gap_audit_interior(&stg, &store, &recent, 10, &mut cursor, 3);
-        assert_eq!((pass.checked, pass.hole, cursor, pass.wrapped), (3, None, Some(1), false));
+        assert_eq!(
+            (pass.checked, pass.hole, cursor, pass.wrapped),
+            (3, None, Some(1), false)
+        );
         let pass = gap_audit_interior(&stg, &store, &recent, 10, &mut cursor, 3);
         assert_eq!(
-            (pass.checked, pass.hole.map(|(h, _)| h), cursor, pass.wrapped),
+            (
+                pass.checked,
+                pass.hole.map(|(h, _)| h),
+                cursor,
+                pass.wrapped
+            ),
             (1, Some(0), None, true)
         );
         // the sweep wrote nothing and reported every height: only the two
@@ -24417,7 +24839,10 @@ mod tests {
         }
         // the next sweep starts over at the top
         let pass = gap_audit_interior(&stg, &store, &recent, 10, &mut cursor, 3);
-        assert_eq!((pass.checked, pass.hole, cursor, pass.wrapped), (3, None, Some(7), false));
+        assert_eq!(
+            (pass.checked, pass.hole, cursor, pass.wrapped),
+            (3, None, Some(7), false)
+        );
     }
 
     /// The recent cache is UNVALIDATED. A body cached under a missing
@@ -24432,7 +24857,11 @@ mod tests {
         let mut recent = RecentBlocks::new();
         recent.insert(blocks[5].hash(), 5, &bin_frame(&stale)[8..]);
 
-        assert_eq!(gap_find_missing(&stg, &store, &recent, None), None, "the tail walk is masked by the cache");
+        assert_eq!(
+            gap_find_missing(&stg, &store, &recent, None),
+            None,
+            "the tail walk is masked by the cache"
+        );
         assert_eq!(gap_repair_cached_tail(&stg, &store, &recent, None), 0);
         let mut cursor = None;
         // the audit's range is everything below h6: h5 is its first height
@@ -24440,7 +24869,10 @@ mod tests {
         assert_eq!(pass.hole.map(|(h, _)| h), Some(5), "reported as a hole");
         assert_eq!(pass.repaired, 0);
         assert!(store.block_by_hash(&blocks[5].hash()).unwrap().is_none());
-        assert!(store.block_by_hash(&stale.hash()).unwrap().is_none(), "the stale body itself is never written");
+        assert!(
+            store.block_by_hash(&stale.hash()).unwrap().is_none(),
+            "the stale body itself is never written"
+        );
     }
 
     // ---- LIVE-STORE TEST SERIALIZATION (lock + reset) ----
@@ -24548,11 +24980,9 @@ mod tests {
     fn reconnect_sequence_rewinds_only_on_a_second_distinct_peer() {
         // a free function: no captured state, so the counter stays readable
         fn step(probe: &mut Option<(String, u64)>, label: &str, depth: u64) -> Option<u64> {
-            if let Some(d) = corroborated_depth(
-                probe.as_ref().map(|(l, d)| (l.as_str(), *d)),
-                label,
-                depth,
-            ) {
+            if let Some(d) =
+                corroborated_depth(probe.as_ref().map(|(l, d)| (l.as_str(), *d)), label, depth)
+            {
                 *probe = None;
                 Some(d)
             } else {
@@ -24595,12 +25025,23 @@ mod tests {
         assert_eq!(rewind_anchor(&mut stg, 3), 3);
         assert_eq!(stg.tip_height, tip_before - 3);
         let expect = stg.entry_abs(stg.tip_height).expect("window entry").hash;
-        assert_eq!(stg.tip_hash, expect, "the rewound tip hash must be the ancestor's");
+        assert_eq!(
+            stg.tip_hash, expect,
+            "the rewound tip hash must be the ancestor's"
+        );
 
         let mut shallow = synthetic_chain(100, 104);
-        assert_eq!(rewind_anchor(&mut shallow, ANCHOR_REWIND_BLOCKS), 4, "stops at the base");
+        assert_eq!(
+            rewind_anchor(&mut shallow, ANCHOR_REWIND_BLOCKS),
+            4,
+            "stops at the base"
+        );
         assert_eq!(shallow.tip_height, 100);
-        assert_eq!(rewind_anchor(&mut shallow, 5), 0, "at the base nothing moves");
+        assert_eq!(
+            rewind_anchor(&mut shallow, 5),
+            0,
+            "at the base nothing moves"
+        );
     }
 
     #[test]
@@ -24614,16 +25055,19 @@ mod tests {
             outs: vec![],
             immature_outs: vec![],
         });
-        stg.pending_headers.insert([0x99u8; 32], Block {
-            version: 1,
-            prev_hash: [0u8; 32],
-            merkle_root: [0u8; 32],
-            time: 0,
-            bits: 0,
-            nonce: 0,
-            vtx: vec![],
-            block_sig: vec![],
-        });
+        stg.pending_headers.insert(
+            [0x99u8; 32],
+            Block {
+                version: 1,
+                prev_hash: [0u8; 32],
+                merkle_root: [0u8; 32],
+                time: 0,
+                bits: 0,
+                nonce: 0,
+                vtx: vec![],
+                block_sig: vec![],
+            },
+        );
         let phantom_hash = stg.tip_hash;
         let (new_tip, new_hash) = rollback_tip(&mut stg).expect("rollback");
         assert_eq!(new_tip, 104);
@@ -24680,10 +25124,7 @@ mod tests {
         // spend, so the rollback must leave it resolvable (nothing to re-add)
         stg.records.push(BlockRec {
             height: 105,
-            spends: vec![(
-                tri7_core::p2p::internal_to_display(&survivor.0),
-                survivor.1,
-            )],
+            spends: vec![(tri7_core::p2p::internal_to_display(&survivor.0), survivor.1)],
             outs: vec![(
                 tri7_core::p2p::internal_to_display(&abandoned.0),
                 abandoned.1,
@@ -24778,7 +25219,8 @@ mod tests {
         let bits = 0x207f_ffff;
         let probe = mint_time + 7_200;
         let solve = |st: &ChainState| {
-            let (cand, stale, unres, _) = resolve_stake_evidence(st, &mut DupEvidence::none(), vec![mk()]);
+            let (cand, stale, unres, _) =
+                resolve_stake_evidence(st, &mut DupEvidence::none(), vec![mk()]);
             assert_eq!(
                 (cand.len(), stale.len(), unres),
                 (1, 0, 0),
@@ -24798,7 +25240,8 @@ mod tests {
             let plan = plan.expect("a mature coin must solve on an easy target");
             let prev = st.entries.last().unwrap().clone();
             let mut block =
-                assemble_pos_block(&prev, st.tip_height + 1, prev.time, &plan.tx, &[], bits).expect("assemble");
+                assemble_pos_block(&prev, st.tip_height + 1, prev.time, &plan.tx, &[], bits)
+                    .expect("assemble");
             sign_block(&mut block, &secret).expect("sign");
             block
         };
@@ -24859,7 +25302,11 @@ mod tests {
             Ok(_) => panic!("a coin outside the index must never resolve"),
             Err(e) => e,
         };
-        assert!(err.contains("outside the index"), "pre-fix blocker: {}", err);
+        assert!(
+            err.contains("outside the index"),
+            "pre-fix blocker: {}",
+            err
+        );
         assert!(
             is_kernel_state_failure(&format!("h110: kernel guard: {}", err)),
             "the wrapped form is the class that dropped the fleet's peers"
@@ -24915,7 +25362,10 @@ mod tests {
             v.sort_by_key(|(k, _)| *k);
             v
         };
-        assert_eq!(snapshot, after, "consistent map untouched: the unwind is free");
+        assert_eq!(
+            snapshot, after,
+            "consistent map untouched: the unwind is free"
+        );
     }
 
     /// (rollback-unwind, part 2) ONE cross-peer re-fetch per body hash, then
@@ -25122,7 +25572,11 @@ mod tests {
         let (new_tip, new_hash) = rollback_tip(&mut stg).expect("rollback");
         assert_eq!(new_tip, 104);
         assert_eq!(new_hash, hdrs[4].hash());
-        assert_eq!(store.chain_slot_tip(), Some(104), "guard dropped with the rollback");
+        assert_eq!(
+            store.chain_slot_tip(),
+            Some(104),
+            "guard dropped with the rollback"
+        );
         assert_eq!(store.chain_slots_len(), 5, "h105 + h106 slots removed");
         assert!(store.chain_slot_hash(105).is_none());
         assert!(store.chain_slot_hash(106).is_none());
@@ -25246,7 +25700,8 @@ mod tests {
             hashes.push(b.hash());
         }
         std::fs::write(&path, &frames).unwrap();
-        let store = tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
+        let store =
+            tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
         store.spawn_build(Some(tri7_core::blockindex::BuildOracle {
             base: 0,
             hashes: hashes.clone(),
@@ -25309,12 +25764,17 @@ mod tests {
         recent2.insert(raced.hash(), 3, &bin_frame(&raced)[8..]);
         recent2.insert(b4.hash(), 4, &bin_frame(&b4)[8..]);
         let served = collect_headers(&store2, &recent2, &[raced.hash()], &[0u8; 32]);
-        assert_eq!(served.len(), 1, "legacy anchor (no live chain): serves from 4");
+        assert_eq!(
+            served.len(),
+            1,
+            "legacy anchor (no live chain): serves from 4"
+        );
         assert_eq!(served[0].hash(), b4.hash());
         // and a RE-SCANNED raced frame (restart absorbed it into the main
         // index without a height) anchors nothing even without a live chain —
         // pre-change parity for the restart shape
-        let store3 = tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx3")));
+        let store3 =
+            tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx3")));
         store3.spawn_build(Some(tri7_core::blockindex::BuildOracle {
             base: 0,
             hashes: hashes.clone(),
@@ -25322,8 +25782,10 @@ mod tests {
         }));
         wait_store_ready(&store3);
         let served = collect_headers(&store3, &recent2, &[raced.hash()], &[0u8; 32]);
-        assert!(served.is_empty(), "heightless raced frame: no anchor either way");
-
+        assert!(
+            served.is_empty(),
+            "heightless raced frame: no anchor either way"
+        );
     }
 
     /// The r5-judge blocker pin: an empty tip-poll reply fires the
@@ -25339,16 +25801,38 @@ mod tests {
         // fork evidence via the item-18 height fast path (streak 0: one
         // empty reply is enough when the peer claims a higher start height),
         // nothing in flight, cooled down → fire (fresh + expired)
-        assert!(empty_reply_fork_recon_due(2208734, 2208650, 0, false, None, None));
-        assert!(empty_reply_fork_recon_due(2208734, 2208650, 0, false, Some(cooled), None));
+        assert!(empty_reply_fork_recon_due(
+            2208734, 2208650, 0, false, None, None
+        ));
+        assert!(empty_reply_fork_recon_due(
+            2208734,
+            2208650,
+            0,
+            false,
+            Some(cooled),
+            None
+        ));
         // the peer at/below our tip with a SHORT streak: we may be the ahead
         // side, nothing to learn yet
-        assert!(!empty_reply_fork_recon_due(2208650, 2208650, 0, false, None, None));
-        assert!(!empty_reply_fork_recon_due(2208000, 2208650, 0, false, None, None));
+        assert!(!empty_reply_fork_recon_due(
+            2208650, 2208650, 0, false, None, None
+        ));
+        assert!(!empty_reply_fork_recon_due(
+            2208000, 2208650, 0, false, None, None
+        ));
         // our own window re-ask is in flight: the empty echo is "no overlap",
         // not evidence — never re-trigger (the r5 judge blocker)
-        assert!(!empty_reply_fork_recon_due(2208734, 2208650, 0, true, None, None));
-        assert!(!empty_reply_fork_recon_due(2208734, 2208650, 0, true, Some(cooled), None));
+        assert!(!empty_reply_fork_recon_due(
+            2208734, 2208650, 0, true, None, None
+        ));
+        assert!(!empty_reply_fork_recon_due(
+            2208734,
+            2208650,
+            0,
+            true,
+            Some(cooled),
+            None
+        ));
         // cooldown still running
         assert!(!empty_reply_fork_recon_due(
             2208734,
@@ -25387,7 +25871,8 @@ mod tests {
             2208769,
             3,
             false,
-            Some(cooled), None
+            Some(cooled),
+            None
         ));
         // the stale height must not suppress the robust trigger in the other
         // direction either (peer frozen BELOW our tip)
@@ -25400,7 +25885,8 @@ mod tests {
             2208769,
             3,
             false,
-            Some(recent_req), None
+            Some(recent_req),
+            None
         ));
         // the echo guard binds the streak path too: an in-flight window
         // re-ask's empty reply is "no overlap", never a re-trigger — even
@@ -25442,7 +25928,9 @@ mod tests {
         );
         // taller but the hash is OUR pending header (ahead-of-us shape) → false
         let mut ahead = synthetic_chain(100, 105);
-        ahead.pending_headers.insert([0xBB; 32], mk_header(ahead.tip_hash, 1, 0x2000_ffff));
+        ahead
+            .pending_headers
+            .insert([0xBB; 32], mk_header(ahead.tip_hash, 1, 0x2000_ffff));
         assert_eq!(
             claim_divergence_verdict(&ahead, Some((106, [0xBB; 32]))),
             Some(false)
@@ -25586,23 +26074,36 @@ mod tests {
             Some("in:pc.i2p")
         );
         // nobody live → None (the dispatch no-ops)
-        assert_eq!(choose_body_source_label(None, &[], &[], &HashMap::new(), 0), None);
+        assert_eq!(
+            choose_body_source_label(None, &[], &[], &HashMap::new(), 0),
+            None
+        );
         // (item 23) rotation: a tried label is skipped in every tier first
         assert_eq!(
-            choose_body_source_label(Some("in:pc.i2p"), &live, &["in:pc.i2p".to_string()], &HashMap::new(), 0)
-                .as_deref(),
+            choose_body_source_label(
+                Some("in:pc.i2p"),
+                &live,
+                &["in:pc.i2p".to_string()],
+                &HashMap::new(),
+                0
+            )
+            .as_deref(),
             Some("out:dns3.onion"),
             "a tried advertiser is skipped for an untried outbound"
         );
         assert_eq!(
-            choose_body_source_label(None, &live, &["out:dns3.onion".to_string()], &HashMap::new(), 0).as_deref(),
+            choose_body_source_label(
+                None,
+                &live,
+                &["out:dns3.onion".to_string()],
+                &HashMap::new(),
+                0
+            )
+            .as_deref(),
             Some("in:pc.i2p"),
             "a tried outbound is skipped for an untried live peer"
         );
-        let all_tried = [
-            "out:dns3.onion".to_string(),
-            "in:pc.i2p".to_string(),
-        ];
+        let all_tried = ["out:dns3.onion".to_string(), "in:pc.i2p".to_string()];
         // rotation exhausted → retry anyway (starving the adoption forever is
         // exactly the wedge this fixes; retrying a tried peer is the cure's
         // last tier, and a recovered tunnel answers on retry)
@@ -25611,7 +26112,8 @@ mod tests {
             Some("out:dns3.onion")
         );
         assert_eq!(
-            choose_body_source_label(Some("in:pc.i2p"), &live, &all_tried, &HashMap::new(), 0).as_deref(),
+            choose_body_source_label(Some("in:pc.i2p"), &live, &all_tried, &HashMap::new(), 0)
+                .as_deref(),
             Some("in:pc.i2p"),
             "exhausted rotation retries the advertiser"
         );
@@ -25678,7 +26180,11 @@ mod tests {
         pending.push_back((h0, 90));
         requeue_unsent_batch(&mut pending, &[(h1, 91), (h2, 92)]);
         let popped: Vec<u64> = pending.drain(..).map(|(_, ht)| ht).collect();
-        assert_eq!(popped, vec![91, 92, 90], "chain order restored at the front");
+        assert_eq!(
+            popped,
+            vec![91, 92, 90],
+            "chain order restored at the front"
+        );
     }
 
     /// (item 21, r2) The WIRING test: recon_dispatch — the exact function the
@@ -25712,8 +26218,10 @@ mod tests {
         }
         let branch_tip = branch.last().unwrap().hash();
 
-        recon_dispatch(&mut stg, &mut peer, &branch, &mut recon, &mut pend, &mut stats)
-            .expect("dispatch ok");
+        recon_dispatch(
+            &mut stg, &mut peer, &branch, &mut recon, &mut pend, &mut stats,
+        )
+        .expect("dispatch ok");
         // (a) SELECTED, not executed: the tip stays until a body validates
         assert_eq!(
             stg.tip_height, 105,
@@ -25754,8 +26262,10 @@ mod tests {
             prev = hdr.hash();
             branch_a.push(hdr);
         }
-        recon_dispatch(&mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats)
-            .expect("A adoption dispatch ok");
+        recon_dispatch(
+            &mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats,
+        )
+        .expect("A adoption dispatch ok");
         assert_eq!(recon.branch_source.as_deref(), Some("in:pc.i2p"));
         assert_eq!(pend.len(), 4, "A's bodies are pending");
 
@@ -25763,8 +26273,15 @@ mod tests {
         // the tip): our h102 vs their 1 block = a tie at h102 → KeepOurs →
         // ignored; the source must STILL name A while A's bodies are unfetched
         let hdr_b = mk_header(stg.entry_abs(101).unwrap().hash, 0x8F, 0x2000_ffff);
-        recon_dispatch(&mut stg, &mut b, &[hdr_b], &mut recon, &mut pend, &mut stats)
-            .expect("B ignored dispatch ok");
+        recon_dispatch(
+            &mut stg,
+            &mut b,
+            &[hdr_b],
+            &mut recon,
+            &mut pend,
+            &mut stats,
+        )
+        .expect("B ignored dispatch ok");
         assert_eq!(
             recon.branch_source.as_deref(),
             Some("in:pc.i2p"),
@@ -25772,9 +26289,14 @@ mod tests {
         );
         // and the body-fetch resolution still targets A
         let mut peers = vec![b, a]; // A second in the list: choice, not order
-        let target =
-            resolve_body_send_target(recon.branch_source.as_deref(), &mut peers, &[], &HashMap::new(), 0)
-            .unwrap();
+        let target = resolve_body_send_target(
+            recon.branch_source.as_deref(),
+            &mut peers,
+            &[],
+            &HashMap::new(),
+            0,
+        )
+        .unwrap();
         assert_eq!(target.label, "in:pc.i2p");
     }
 
@@ -25806,8 +26328,10 @@ mod tests {
             prev = hdr.hash();
             branch_a.push(hdr);
         }
-        recon_dispatch(&mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats)
-            .expect("A adoption dispatch ok");
+        recon_dispatch(
+            &mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats,
+        )
+        .expect("A adoption dispatch ok");
         assert_eq!(recon.branch_source.as_deref(), Some("in:pc.i2p"));
 
         // B's reconciliation fails RECON_MAX_UNRESOLVED+1 times (headers
@@ -25816,9 +26340,14 @@ mod tests {
         let junk = mk_header([0xDE; 32], 0x91, 0x2000_ffff);
         let mut outcome = None;
         for _ in 0..=RECON_MAX_UNRESOLVED {
-            outcome = Some(
-                recon_dispatch(&mut stg, &mut b, &[junk.clone()], &mut recon, &mut pend, &mut stats),
-            );
+            outcome = Some(recon_dispatch(
+                &mut stg,
+                &mut b,
+                &[junk.clone()],
+                &mut recon,
+                &mut pend,
+                &mut stats,
+            ));
         }
         assert!(outcome.is_some(), "B's escalations ran");
         // the adoption source SURVIVES the unrelated peer's eviction...
@@ -25829,9 +26358,14 @@ mod tests {
         );
         // ...and A is still the resolved getdata target
         let mut peers = vec![b, a];
-        let target =
-            resolve_body_send_target(recon.branch_source.as_deref(), &mut peers, &[], &HashMap::new(), 0)
-            .unwrap();
+        let target = resolve_body_send_target(
+            recon.branch_source.as_deref(),
+            &mut peers,
+            &[],
+            &HashMap::new(),
+            0,
+        )
+        .unwrap();
         assert_eq!(target.label, "in:pc.i2p");
 
         // the ONLY erasure path: the SOURCE peer itself reaching DropPeer —
@@ -25845,8 +26379,15 @@ mod tests {
         c.label = "in:pc.i2p".into();
         let junk2 = mk_header([0xEF; 32], 0x92, 0x2000_ffff);
         for _ in 0..=RECON_MAX_UNRESOLVED {
-            recon_dispatch(&mut stg, &mut c, &[junk2.clone()], &mut recon, &mut pend, &mut stats)
-                .ok();
+            recon_dispatch(
+                &mut stg,
+                &mut c,
+                &[junk2.clone()],
+                &mut recon,
+                &mut pend,
+                &mut stats,
+            )
+            .ok();
         }
         assert_eq!(
             recon.branch_source, None,
@@ -25864,10 +26405,11 @@ mod tests {
         loop {
             match sock.read(buf) {
                 Ok(n) => return n,
-                Err(e) if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
                 {
                     if Instant::now() >= deadline {
                         return 0;
@@ -25899,28 +26441,28 @@ mod tests {
         let mut peers = vec![out, adv]; // advertiser second: choice, not order
         let mut stats = Stats::default();
 
-        let target =
-            resolve_body_send_target(
-                Some("in:pc.i2p"),
-                peers.as_mut_slice(),
-                &[],
-                &HashMap::new(),
-                0,
-            )
-            .expect("advertiser is live");
+        let target = resolve_body_send_target(
+            Some("in:pc.i2p"),
+            peers.as_mut_slice(),
+            &[],
+            &HashMap::new(),
+            0,
+        )
+        .expect("advertiser is live");
         assert_eq!(target.label, "in:pc.i2p");
         let batch = vec![(tri7_core::p2p::MSG_BLOCK, [0xA1u8; 32])];
         target
             .sess
-            .send("getdata", &tri7_core::p2p::build_getdata(&batch), &mut stats)
+            .send(
+                "getdata",
+                &tri7_core::p2p::build_getdata(&batch),
+                &mut stats,
+            )
             .expect("send ok");
 
         // BOTH listener ends accept (the connects were made up front); the
         // FRAME must be readable on the advertiser's socket only
-        for (l, expect_data, name) in [
-            (&l_adv, true, "advertiser"),
-            (&l_out, false, "outbound"),
-        ] {
+        for (l, expect_data, name) in [(&l_adv, true, "advertiser"), (&l_out, false, "outbound")] {
             l.set_nonblocking(true).unwrap();
             let (mut sock, _) = l.accept().expect("accept ok");
             // On BSD/macOS an accepted socket INHERITS the listener's
@@ -25928,12 +26470,17 @@ mod tests {
             // returns immediately with no data (same macOS-runner failure
             // gui/tests.rs guards against).
             sock.set_nonblocking(false).expect("blocking socket");
-            sock.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            sock.set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
             let mut buf = [0u8; 4096];
             let n = read_frame_bounded(&mut sock, &mut buf);
             if expect_data {
                 assert!(n > 0, "the {name} socket must receive the getdata frame");
-                let frame = tri7_core::p2p::encode_message("getdata", &tri7_core::p2p::build_getdata(&batch)).unwrap();
+                let frame = tri7_core::p2p::encode_message(
+                    "getdata",
+                    &tri7_core::p2p::build_getdata(&batch),
+                )
+                .unwrap();
                 assert!(
                     buf[..n].starts_with(&frame[..frame.len().min(n)]),
                     "the frame on {name} is the getdata we sent"
@@ -25980,7 +26527,11 @@ mod tests {
         let batch = vec![(tri7_core::p2p::MSG_BLOCK, [0xB2u8; 32])];
         target
             .sess
-            .send("getdata", &tri7_core::p2p::build_getdata(&batch), &mut Stats::default())
+            .send(
+                "getdata",
+                &tri7_core::p2p::build_getdata(&batch),
+                &mut Stats::default(),
+            )
             .expect("send ok");
 
         l_out.set_nonblocking(true).unwrap();
@@ -25989,14 +26540,20 @@ mod tests {
         // listener — restore blocking or the read returns WouldBlock
         // immediately (same macOS-runner failure gui/tests.rs guards).
         sock.set_nonblocking(false).expect("blocking socket");
-        sock.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
         let mut buf = [0u8; 4096];
         let n = read_frame_bounded(&mut sock, &mut buf);
-        assert!(n > 0, "the rotated target's socket must receive the getdata");
+        assert!(
+            n > 0,
+            "the rotated target's socket must receive the getdata"
+        );
         l_adv.set_nonblocking(true).unwrap();
         let (mut adv_sock, _) = l_adv.accept().expect("accept ok");
         adv_sock.set_nonblocking(false).expect("blocking socket");
-        adv_sock.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        adv_sock
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
         let n_adv = read_frame_bounded(&mut adv_sock, &mut buf);
         assert_eq!(n_adv, 0, "the avoided advertiser must stay silent");
     }
@@ -26044,10 +26601,7 @@ mod tests {
         assert_eq!(groups[0].1.len(), 1);
         assert_eq!(groups[0].1[0].1, hx);
         // group 1 = hy alone, both its ignorers avoided (sorted)
-        assert_eq!(
-            groups[1].0,
-            vec!["out:p".to_string(), "out:q".to_string()]
-        );
+        assert_eq!(groups[1].0, vec!["out:p".to_string(), "out:q".to_string()]);
         assert_eq!(groups[1].1[0].1, hy);
         // group 2 = fresh hz, empty avoid (never sent before)
         assert!(groups[2].0.is_empty());
@@ -26307,24 +26861,63 @@ mod tests {
         // window opens outstanding-only; tip frozen; well past the threshold
         tr.last_tip = 777;
         tr.progress_at = stale(300);
-        let line = adoption_stall_tick(&mut tr, 777, false, 0, 5, 290, "in:advertiser", "out:x", stale(10));
+        let line = adoption_stall_tick(
+            &mut tr,
+            777,
+            false,
+            0,
+            5,
+            290,
+            "in:advertiser",
+            "out:x",
+            stale(10),
+        );
         assert!(
-            line
-                .as_deref()
+            line.as_deref()
                 .map(|l| l.contains("0 block(s) queued, 5 getdata outstanding"))
                 .unwrap_or(false),
             "outstanding-only stall must be NAMED, got {line:?}"
         );
         // rate limit: inside the window a second tick stays silent
-        let again = adoption_stall_tick(&mut tr, 777, false, 0, 5, 295, "in:advertiser", "out:x", stale(5));
+        let again = adoption_stall_tick(
+            &mut tr,
+            777,
+            false,
+            0,
+            5,
+            295,
+            "in:advertiser",
+            "out:x",
+            stale(5),
+        );
         assert!(again.is_none(), "summary is rate-limited, got {again:?}");
         // a moving tip resets the tracker — no summary on the moving tick,
         // and the next frozen window must run its full threshold again
-        let moved = adoption_stall_tick(&mut tr, 778, false, 0, 5, 295, "in:advertiser", "out:x", stale(5));
+        let moved = adoption_stall_tick(
+            &mut tr,
+            778,
+            false,
+            0,
+            5,
+            295,
+            "in:advertiser",
+            "out:x",
+            stale(5),
+        );
         assert!(moved.is_none(), "tip movement resets, got {moved:?}");
         assert_eq!(tr.last_tip, 778);
         // a healthy (empty) window never reports
-        let healthy = adoption_stall_tick(&mut tr, 778, false, 0, 0, 0, "in:advertiser", "out:x", stale(5));
+        let healthy = adoption_stall_tick(
+            &mut tr,
+            778,
+            false,
+            0,
+            0,
+            0,
+            "in:advertiser",
+            "out:x",
+            stale(5),
+        );
         assert!(healthy.is_none());
     }
 
@@ -26345,7 +26938,17 @@ mod tests {
         };
         // drought: tip unmoved, we ARE at every claimed tip, 2 orphan
         // requests outstanding, well past the bar — IDLE, never a line
-        let idle = adoption_stall_tick(&mut tr, 2215607, true, 2, 2, 664, "out:gxvr", "out:gxvr", stale(100));
+        let idle = adoption_stall_tick(
+            &mut tr,
+            2215607,
+            true,
+            2,
+            2,
+            664,
+            "out:gxvr",
+            "out:gxvr",
+            stale(100),
+        );
         assert!(
             idle.is_none(),
             "mint drought at the claimed tip must NOT read frozen, got {idle:?}"
@@ -26357,14 +26960,34 @@ mod tests {
         );
         // fall behind: a canonical claim moves above our tip; the counter
         // starts FRESH (just fell behind — under the bar)
-        let fresh = adoption_stall_tick(&mut tr, 2215607, false, 2, 2, 5, "out:gxvr", "out:gxvr", stale(95));
+        let fresh = adoption_stall_tick(
+            &mut tr,
+            2215607,
+            false,
+            2,
+            2,
+            5,
+            "out:gxvr",
+            "out:gxvr",
+            stale(95),
+        );
         assert!(
             fresh.is_none(),
             "a just-fell-behind window is under the bar, got {fresh:?}"
         );
         // genuinely stalled past the bar: the line fires with the short,
         // honest interval
-        let stalled = adoption_stall_tick(&mut tr, 2215607, false, 2, 2, 65, "out:gxvr", "out:gxvr", stale(38));
+        let stalled = adoption_stall_tick(
+            &mut tr,
+            2215607,
+            false,
+            2,
+            2,
+            65,
+            "out:gxvr",
+            "out:gxvr",
+            stale(38),
+        );
         assert!(
             stalled
                 .as_deref()
@@ -26468,10 +27091,8 @@ mod tests {
         let mut stg = synthetic_chain(100, 105);
         // superseded-era residue: a PREVIOUS era's header still in the map
         let superseded: Hash = [0x5E; 32];
-        stg.pending_headers.insert(
-            superseded,
-            mk_header([0x5D; 32], 0x5C, 0x2000_ffff),
-        );
+        stg.pending_headers
+            .insert(superseded, mk_header([0x5D; 32], 0x5C, 0x2000_ffff));
         let mut recon = ReconAcc::default();
         let mut pend: VecDeque<(Hash, u64)> = VecDeque::new();
         let mut stats = Stats::default();
@@ -26503,10 +27124,8 @@ mod tests {
         // push), queued at the tip height, NOT part of the selected branch:
         // no suspension, the item-35 drop stands
         let ordinary: Hash = [0x33; 32];
-        stg.pending_headers.insert(
-            ordinary,
-            mk_header(stg.tip_hash, 0x31, 0x2000_ffff),
-        );
+        stg.pending_headers
+            .insert(ordinary, mk_header(stg.tip_hash, 0x31, 0x2000_ffff));
         pend.push_back((ordinary, 105));
         assert!(stg.pending_headers.contains_key(&ordinary));
         let suspend = pending_adoption_covers(&ordinary, Instant::now());
@@ -26657,8 +27276,7 @@ mod tests {
         // this pins the ordinary post-adoption pipeline: every child is
         // above-tip, the item-35 gate must not fire on it, and the height
         // assertions track the tip through the full branch.
-        let bodies: HashMap<Hash, Block> =
-            branch.iter().map(|b| (b.hash(), b.clone())).collect();
+        let bodies: HashMap<Hash, Block> = branch.iter().map(|b| (b.hash(), b.clone())).collect();
         for (hash, height) in pend.drain(..) {
             assert!(
                 !pending_entry_is_stale(
@@ -26688,11 +27306,7 @@ mod tests {
                 .expect("branch child must advance the tip");
             assert_eq!(stg.tip_height, height);
         }
-        assert_eq!(
-            stg.tip_hash,
-            branch[2].hash(),
-            "the full branch adopted"
-        );
+        assert_eq!(stg.tip_hash, branch[2].hash(), "the full branch adopted");
         assert!(stg.pending_headers.is_empty());
         clear_pending_adoption();
     }
@@ -26843,7 +27457,7 @@ mod tests {
     /// BODY SOURCE DEMOTED line, expire_body_demotions hands back a fresh
     /// probe budget, and serving (clear_served_peer_misses) restores
     /// immediately.
-        #[test]
+    #[test]
     fn age_out_credit_survives_a_pump_with_no_arrival() {
         // (judge r7 blocker, production order) age-out credits peerA and
         // arms the demotion window; the pump brings NO arrival (the aged
@@ -26892,7 +27506,10 @@ mod tests {
             0,
             Instant::now(),
         );
-        assert!(demoted_at.contains_key("in:advertiser"), "window armed at the limit");
+        assert!(
+            demoted_at.contains_key("in:advertiser"),
+            "window armed at the limit"
+        );
 
         // PRODUCTION ORDER 2/4: re-dispatch inserts h1 back into flight
         outstanding.insert(h1, 65);
@@ -26908,12 +27525,7 @@ mod tests {
 
         // PRODUCTION ORDER 4/4: the pump brings NO arrival — outstanding
         // unchanged — and the clear must NOT wipe the armed demotion
-        clear_served_peer_misses(
-            &snapshot,
-            &outstanding,
-            &mut peer_misses,
-            &mut demoted_at,
-        );
+        clear_served_peer_misses(&snapshot, &outstanding, &mut peer_misses, &mut demoted_at);
         assert_eq!(
             peer_misses.get("in:advertiser"),
             Some(&ADVERTISER_FAIL_LIMIT),
@@ -26926,13 +27538,11 @@ mod tests {
 
         // control: an ACTUAL arrival clears both
         let after_arrival: HashMap<Hash, u64> = HashMap::new();
-        clear_served_peer_misses(
-            &snapshot,
-            &after_arrival,
-            &mut peer_misses,
-            &mut demoted_at,
+        clear_served_peer_misses(&snapshot, &after_arrival, &mut peer_misses, &mut demoted_at);
+        assert!(
+            !demoted_at.contains_key("in:advertiser"),
+            "arrival restores"
         );
-        assert!(!demoted_at.contains_key("in:advertiser"), "arrival restores");
     }
 
     // ---- (item 28) zombie adoption-queue guards ----
@@ -26945,12 +27555,10 @@ mod tests {
     fn body_source_prefers_peers_whose_claimed_tip_covers_the_batch() {
         let l_short = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let l_tall = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut short = i2p_test_peer(
-            std::net::TcpStream::connect(l_short.local_addr().unwrap()).unwrap(),
-        );
-        let mut tall = i2p_test_peer(
-            std::net::TcpStream::connect(l_tall.local_addr().unwrap()).unwrap(),
-        );
+        let mut short =
+            i2p_test_peer(std::net::TcpStream::connect(l_short.local_addr().unwrap()).unwrap());
+        let mut tall =
+            i2p_test_peer(std::net::TcpStream::connect(l_tall.local_addr().unwrap()).unwrap());
         short.label = "out:short".into();
         short.outbound = true;
         short.claimed_tip = Some((105u64, [0xAAu8; 32]));
@@ -26973,12 +27581,10 @@ mod tests {
     fn the_advertiser_still_outranks_a_covering_fallback() {
         let l_adv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let l_tall = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut adv = i2p_test_peer(
-            std::net::TcpStream::connect(l_adv.local_addr().unwrap()).unwrap(),
-        );
-        let mut tall = i2p_test_peer(
-            std::net::TcpStream::connect(l_tall.local_addr().unwrap()).unwrap(),
-        );
+        let mut adv =
+            i2p_test_peer(std::net::TcpStream::connect(l_adv.local_addr().unwrap()).unwrap());
+        let mut tall =
+            i2p_test_peer(std::net::TcpStream::connect(l_tall.local_addr().unwrap()).unwrap());
         adv.label = "in:adv".into();
         adv.outbound = false;
         adv.claimed_tip = Some((100u64, [0x11u8; 32]));
@@ -26986,14 +27592,9 @@ mod tests {
         tall.outbound = true;
         tall.claimed_tip = Some((109u64, [0x22u8; 32]));
         let mut peers = vec![tall, adv];
-        let target = resolve_body_send_target(
-            Some("in:adv"),
-            &mut peers,
-            &[],
-            &HashMap::new(),
-            108,
-        )
-        .expect("the advertiser resolves");
+        let target =
+            resolve_body_send_target(Some("in:adv"), &mut peers, &[], &HashMap::new(), 108)
+                .expect("the advertiser resolves");
         assert_eq!(target.label, "in:adv", "tier 0 stays the advertiser");
     }
 
@@ -27043,8 +27644,10 @@ mod tests {
             prev = hdr.hash();
             branch_a.push(hdr);
         }
-        recon_dispatch(&mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats)
-            .expect("era-1 adoption dispatch ok");
+        recon_dispatch(
+            &mut stg, &mut a, &branch_a, &mut recon, &mut pend, &mut stats,
+        )
+        .expect("era-1 adoption dispatch ok");
         assert_eq!(pend.len(), 4, "era-1 bodies are pending");
         assert_eq!(recon.switch_epoch, 1);
         let era1_first = pend.front().unwrap().0;
@@ -27061,8 +27664,10 @@ mod tests {
             prev2 = hdr.hash();
             branch_b.push(hdr);
         }
-        recon_dispatch(&mut stg, &mut b, &branch_b, &mut recon, &mut pend, &mut stats)
-            .expect("era-2 adoption dispatch ok");
+        recon_dispatch(
+            &mut stg, &mut b, &branch_b, &mut recon, &mut pend, &mut stats,
+        )
+        .expect("era-2 adoption dispatch ok");
         assert_eq!(recon.switch_epoch, 2, "the switch epoch advanced");
         assert_eq!(pend.len(), 5, "era-1's queue was replaced, not appended to");
         assert_ne!(
@@ -27105,7 +27710,7 @@ mod tests {
             .map(|(i, b)| stg.record_of(b, 15 + i as u64))
             .collect();
         let rpc = Rpc::new("127.0.0.1", 1, "", ""); // dead port: pass 2 never answers
-        // stop AFTER 4 heights folded (one call per pass-1 height)
+                                                    // stop AFTER 4 heights folded (one call per pass-1 height)
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let stopped = boot_backfill_kernel_window(&mut stg, &rpc, &|| {
             let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -27135,8 +27740,6 @@ mod tests {
             "pass 2 finds no listener — floor stays pinned honestly"
         );
     }
-
-
 
     /// (item-23 never-pin rule, socket-level) a FAILED send never happened:
     /// driving the production dispatch sequence (pop → group → resolve →
@@ -27170,14 +27773,9 @@ mod tests {
             }
         }
         assert_eq!(group.len(), 2);
-        let body_peer = resolve_body_send_target(
-            None,
-            peers.as_mut_slice(),
-            &[],
-            &HashMap::new(),
-            0,
-        )
-        .expect("the (dead) session still resolves as the target");
+        let body_peer =
+            resolve_body_send_target(None, peers.as_mut_slice(), &[], &HashMap::new(), 0)
+                .expect("the (dead) session still resolves as the target");
         let inv: Vec<(u32, Hash)> = group.iter().map(|(t, h, _)| (*t, *h)).collect();
         let body = tri7_core::p2p::build_getdata(&inv);
         assert!(
@@ -27343,8 +27941,7 @@ mod tests {
         // THE ADOPTION PIPELINE (item-23 shape: pop in chain order, pin ONLY
         // on a successful send — here the peer serves every body): with the
         // pipeline it drains to the branch tip.
-        let bodies: HashMap<Hash, Block> =
-            branch.iter().map(|b| (b.hash(), b.clone())).collect();
+        let bodies: HashMap<Hash, Block> = branch.iter().map(|b| (b.hash(), b.clone())).collect();
         let mut outstanding: HashMap<Hash, u64> = HashMap::new();
         loop {
             if stg.tip_height == 64 + 1999 {
@@ -27388,7 +27985,10 @@ mod tests {
         // the adopted branch PERSISTED: tip is the peer's branch tip exactly
         assert_eq!(stg.tip_height, 2063);
         assert_eq!(stg.tip_hash, branch_tip_hash);
-        assert!(pend.is_empty(), "pipeline must have consumed the whole queue");
+        assert!(
+            pend.is_empty(),
+            "pipeline must have consumed the whole queue"
+        );
         assert!(stg.pending_headers.is_empty());
         assert!(
             outstanding.is_empty(),
@@ -27401,13 +28001,13 @@ mod tests {
         let mut pend2: VecDeque<(Hash, u64)> = VecDeque::new();
         match recon_intake(&mut stg, &reply, &mut recon, &mut pend2, &mut stats) {
             ReconOutcome::Ignored => {}
-            other => panic!(
-                "reconciliation re-fired on the adopted branch: {:?}",
-                other
-            ),
+            other => panic!("reconciliation re-fired on the adopted branch: {:?}", other),
         }
         assert_eq!(stats.reorgs, 0, "no reorg ever executed in this scenario");
-        assert!(pend2.is_empty(), "re-fire must not re-queue the same bodies");
+        assert!(
+            pend2.is_empty(),
+            "re-fire must not re-queue the same bodies"
+        );
     }
 
     /// (item 21) A batch that chains onto our tip claims its last served
@@ -27486,11 +28086,19 @@ mod tests {
         // fresh send: the echo is swallowed (r5, unchanged)...
         mark_window_reask(&mut recon);
         note_reply_empty(&mut recon);
-        assert_eq!(recon.empty_tip_poll_streak, 0, "a fresh echo is not evidence");
+        assert_eq!(
+            recon.empty_tip_poll_streak, 0,
+            "a fresh echo is not evidence"
+        );
         assert!(awaiting_window_reask(&recon));
         // ...and while the latch is fresh the trigger cannot fire through it
         assert!(!empty_reply_fork_recon_due(
-            2214624, 2214624, 3, awaiting_window_reask(&recon), None, None
+            2214624,
+            2214624,
+            3,
+            awaiting_window_reask(&recon),
+            None,
+            None
         ));
         // the answer never came / was empty: past the timeout the latch expires
         recon.window_reask_at =
@@ -27585,7 +28193,11 @@ mod tests {
         // could never anchor them and answered empty every time
         let loc = tip_poll_locator(&stg, true);
         assert_eq!(loc[0], stg.tip_hash, "tip first (the fz-rec fix 2 order)");
-        assert_eq!(loc[1], stg.entry_abs(2214623).unwrap().hash, "parity prev second");
+        assert_eq!(
+            loc[1],
+            stg.entry_abs(2214623).unwrap().hash,
+            "parity prev second"
+        );
         assert!(
             loc.contains(&stg.entry_abs(2214496).unwrap().hash),
             "the stride anchor at tip-128 (shared ancestry) is in the poll locator"
@@ -27679,7 +28291,10 @@ mod tests {
                 got - 1 - n
             );
         }
-        assert!(picks.windows(2).all(|w| w[0] < w[1]), "picks must be sorted");
+        assert!(
+            picks.windows(2).all(|w| w[0] < w[1]),
+            "picks must be sorted"
+        );
         // a shortfall larger than the budget cannot over-request
         let capped = backfill_pick_indices_tail(got, 10, tip, start_h, 400);
         assert_eq!(capped.len(), 10);
@@ -27744,7 +28359,13 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let no_headers: Vec<Block> = Vec::new();
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a body-phase stall must be Ok, never a fatal Err");
         holder.join().unwrap();
@@ -27777,7 +28398,13 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let no_headers: Vec<Block> = Vec::new();
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a dead peer must be Ok(validated-so-far), never a fatal Err");
         holder.join().unwrap();
@@ -27794,8 +28421,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let holder = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let frame = tri7_core::p2p::encode_message("block", b"not-a-block-at-all")
-                .expect("encode ok");
+            let frame =
+                tri7_core::p2p::encode_message("block", b"not-a-block-at-all").expect("encode ok");
             use std::io::Write as _;
             let _ = s.write_all(&frame);
             std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -27814,7 +28441,13 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let no_headers: Vec<Block> = Vec::new();
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a garbage served body must be Ok(validated-so-far), never a fatal Err");
         holder.join().unwrap();
@@ -27865,7 +28498,13 @@ mod tests {
         let no_headers: Vec<Block> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a served body off our chain must be Ok(validated-so-far), never a fatal Err");
         holder.join().unwrap();
@@ -27894,7 +28533,13 @@ mod tests {
         let no_headers: Vec<Block> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a kernel-refused body must be Ok(validated-so-far), never a fatal Err");
         holder.join().unwrap();
@@ -27918,7 +28563,13 @@ mod tests {
         let no_headers: Vec<Block> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let validated = backfill_fetch_bodies(
-            &mut sess, &stg, &rpc, &mut stats, &no_headers, picks, deadline,
+            &mut sess,
+            &stg,
+            &rpc,
+            &mut stats,
+            &no_headers,
+            picks,
+            deadline,
         )
         .expect("a valid served body must be Ok(1)");
         holder.join().unwrap();
@@ -28325,7 +28976,12 @@ mod tests {
         // walk accepts the whole chain in one pass
         let a = mk_header(stg.tip_hash, 0x01, 0x2000_ffff);
         let b = mk_header(a.hash(), 0x02, 0x2000_ffff);
-        assert!(!intake_header_batch(&mut stg, &[a.clone(), b.clone()], &mut pend, &mut stats));
+        assert!(!intake_header_batch(
+            &mut stg,
+            &[a.clone(), b.clone()],
+            &mut pend,
+            &mut stats
+        ));
         assert_eq!(stats.headers_new, 2);
         assert_eq!(pend[0], (a.hash(), 106));
         assert_eq!(pend[1], (b.hash(), 107));
@@ -28347,12 +29003,26 @@ mod tests {
         let mut stats = Stats::default();
         let a = mk_header(stg.tip_hash, 0x11, 0x2000_ffff);
         let b = mk_header(a.hash(), 0x12, 0x2000_ffff);
-        assert!(!intake_header_batch(&mut stg, &[a.clone(), b.clone()], &mut pend, &mut stats));
+        assert!(!intake_header_batch(
+            &mut stg,
+            &[a.clone(), b.clone()],
+            &mut pend,
+            &mut stats
+        ));
         let queued = pend.len();
         assert_eq!(queued, 2);
         // the SAME window arrives again on the next poll
-        assert!(!intake_header_batch(&mut stg, &[a.clone(), b.clone()], &mut pend, &mut stats));
-        assert_eq!(pend.len(), queued, "a re-served window must not be appended twice");
+        assert!(!intake_header_batch(
+            &mut stg,
+            &[a.clone(), b.clone()],
+            &mut pend,
+            &mut stats
+        ));
+        assert_eq!(
+            pend.len(),
+            queued,
+            "a re-served window must not be appended twice"
+        );
         assert_eq!(stats.headers_new, 2, "no header counted twice");
         // and the queue cap holds
         let mut stg2 = synthetic_chain(100, 105);
@@ -28405,7 +29075,9 @@ mod tests {
         let a = state_tmp_path(p);
         let b = state_tmp_path(p);
         assert_ne!(a, b, "two calls must not share a tmp path");
-        assert!(a.to_string_lossy().contains(&std::process::id().to_string()));
+        assert!(a
+            .to_string_lossy()
+            .contains(&std::process::id().to_string()));
         assert!(a.to_string_lossy().ends_with(".tmp.") == false);
     }
 
@@ -28464,7 +29136,12 @@ mod tests {
     fn peer_target_parse_i2p_and_onion_transports() {
         let tor = ("127.0.0.1".to_string(), 9050u16);
         let i2p = ("127.0.0.1".to_string(), 4447u16);
-        let t = PeerTarget::parse("qgrkbxy7j2vuu5flhnyvho7chk7pfzk4o72p5pgdb6nrf72mz7kq.b32.i2p:24112", &tor, &i2p).unwrap();
+        let t = PeerTarget::parse(
+            "qgrkbxy7j2vuu5flhnyvho7chk7pfzk4o72p5pgdb6nrf72mz7kq.b32.i2p:24112",
+            &tor,
+            &i2p,
+        )
+        .unwrap();
         assert_eq!(t.transport, Transport::I2p);
         assert_eq!(t.socks, Some(i2p.clone()));
         let o = PeerTarget::parse("gxvrhv3qitnc@example.onion:24113", &tor, &i2p).unwrap();
@@ -28505,7 +29182,10 @@ addnode=host:notaport
             "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113"
         );
         assert_eq!(targets[0].transport, Transport::Tor);
-        assert_eq!(targets[0].socks.as_ref().map(|(h, _)| h.as_str()), Some("127.0.0.1"));
+        assert_eq!(
+            targets[0].socks.as_ref().map(|(h, _)| h.as_str()),
+            Some("127.0.0.1")
+        );
         assert_eq!(targets[1].port, 24112);
         assert_eq!(
             targets[2].endpoint(),
@@ -28555,7 +29235,9 @@ addnode=host:notaport
         ));
         assert!(dialable_store_host("somedest.i2p"));
         assert!(!dialable_store_host("100.85.236.10"));
-        assert!(!dialable_store_host("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
+        assert!(!dialable_store_host(
+            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+        ));
         assert!(!dialable_store_host(""));
         assert!(!dialable_store_host("somehost.example.com"));
     }
@@ -28634,14 +29316,24 @@ addnode=host:notaport
                 Some(PEER_ONION),
                 3600,
             ),
-            mk("in:127.0.0.1:5001 (/tri7:7.0.0/ h0)", false, Some(PEER_ONION), 900),
+            mk(
+                "in:127.0.0.1:5001 (/tri7:7.0.0/ h0)",
+                false,
+                Some(PEER_ONION),
+                900,
+            ),
             mk(
                 &format!("out:{PEER_ONION}:24112"),
                 true,
                 Some(PEER_ONION),
                 300,
             ),
-            mk("in:127.0.0.1:5002 (/tri7:7.0.0/ h0)", false, Some(PEER_ONION), 60),
+            mk(
+                "in:127.0.0.1:5002 (/tri7:7.0.0/ h0)",
+                false,
+                Some(PEER_ONION),
+                60,
+            ),
             // an unidentified inbound (placeholder addr_me) is honest-unknown
             mk("in:127.0.0.1:5003 (/tri7:7.0.0/ h0)", false, None, 30),
             // a distinct healthy peer is untouched
@@ -28666,8 +29358,7 @@ addnode=host:notaport
         assert!(
             peers.iter().any(|p| p.outbound
                 && p.label == format!("out:{PEER_ONION}:24112")
-                && p.connected_at
-                    >= Instant::now() - Duration::from_secs(301)),
+                && p.connected_at >= Instant::now() - Duration::from_secs(301)),
             "the newest OUTBOUND of the duplicate group is the keeper"
         );
         assert!(
@@ -28685,7 +29376,9 @@ addnode=host:notaport
             "exactly one outbound session to the identity remains"
         );
         assert_eq!(lines.len(), 2, "one log line per eviction: {:?}", lines);
-        assert!(lines.iter().all(|l| l.contains("duplicate session evicted")));
+        assert!(lines
+            .iter()
+            .all(|l| l.contains("duplicate session evicted")));
         // idempotent: a second sweep over the survivors evicts nothing
         let lines2 = evict_duplicate_peers(&mut peers);
         assert_eq!(peers.len(), 4);
@@ -28714,15 +29407,17 @@ addnode=host:notaport
             &idents
         ));
         assert!(!is_self_target("100.85.236.10", &idents));
-        assert!(!is_self_target("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion", &[]));
+        assert!(!is_self_target(
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion",
+            &[]
+        ));
     }
 
     /// Test fixture: a real local-socket session labeled as an OUTBOUND i2p
     /// peer (the fleet-defect shape: sami-pc→DNS2 over i2pd SOCKS 4447).
     fn i2p_test_peer(stream: std::net::TcpStream) -> Peer {
         Peer {
-            label: "out:ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113"
-                .into(),
+            label: "out:ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113".into(),
             outbound: true,
             sess: Session {
                 stream,
@@ -28767,7 +29462,10 @@ addnode=host:notaport
         p.last_traffic = now - Duration::from_secs(STALE_LINK_SECS + 1);
         let reason = stale_link_reason(&p, cut, now)
             .expect("past-window i2p session must cross the stale gate");
-        assert!(reason.contains("i2p"), "reason names the transport: {reason}");
+        assert!(
+            reason.contains("i2p"),
+            "reason names the transport: {reason}"
+        );
         assert!(reason.contains(&p.label), "reason names the peer: {reason}");
         assert!(
             reason.contains("no inbound traffic"),
@@ -28851,12 +29549,8 @@ addnode=host:notaport
         // Deliberately MORE targets than MESH_MAX_PARALLEL: 20 > 8.
         let targets: Vec<PeerTarget> = (0..20)
             .map(|i| {
-                PeerTarget::parse(
-                    &format!("node{i}.onion:24113"),
-                    &socks,
-                    &i2p_socks,
-                )
-                .expect("onion target parses")
+                PeerTarget::parse(&format!("node{i}.onion:24113"), &socks, &i2p_socks)
+                    .expect("onion target parses")
             })
             .collect();
 
@@ -29095,7 +29789,13 @@ addnode=host:notaport
             spacing
         ));
         // starving past grace, never dialed: fire
-        assert!(adoption_escalation_due(Some(now - grace), None, now, grace, spacing));
+        assert!(adoption_escalation_due(
+            Some(now - grace),
+            None,
+            now,
+            grace,
+            spacing
+        ));
         // just dialed: hold to the spacing
         assert!(!adoption_escalation_due(
             Some(now - grace),
@@ -29126,7 +29826,9 @@ addnode=host:notaport
         let stream = std::net::TcpStream::connect(addr).unwrap();
         let mut p = i2p_test_peer(stream);
         let mut peer_end = listener.incoming().next().unwrap().unwrap();
-        peer_end.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer_end
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         // idle past a poll tick (what the keepalive pass keys on)
         p.last_traffic = Instant::now() - Duration::from_secs(POLL_SECS + 1);
         // the keepalive pass: ping out
@@ -29185,10 +29887,7 @@ addnode=host:notaport
         assert_eq!(advertised_store_key(&un), None);
         // a routable IPv4 → dotted quad key
         let ok = WireAddr::ipv4(10, 1, 2, 3, 24113, 1);
-        assert_eq!(
-            advertised_store_key(&ok).as_deref(),
-            Some("10.1.2.3")
-        );
+        assert_eq!(advertised_store_key(&ok).as_deref(), Some("10.1.2.3"));
         // an onion (tor_v3) → the reconstructed HOSTNAME (dialable — this is
         // what makes gossip-discovered peers connectable)
         let onion = WireAddr::from_onion_label(
@@ -29246,7 +29945,12 @@ addnode=host:notaport
             hash_proof_of_stake: [0u8; 32],
             is_proof_of_stake: pos,
         };
-        let entries = vec![mk(1000, true), mk(1120, false), mk(1120, true), mk(1240, true)];
+        let entries = vec![
+            mk(1000, true),
+            mk(1120, false),
+            mk(1120, true),
+            mk(1240, true),
+        ];
         let w = net_stake_weight(&entries);
         assert_eq!(w, (4_294_967_296.0f64 * 3.0 / 240.0) as u64);
         // no PoS at all → 0
@@ -29255,8 +29959,8 @@ addnode=host:notaport
 
     #[test]
     fn wallet_live_apply_candidates_weight() {
-        use tri7_core::wallet::WalletKey;
         use secp256k1::{PublicKey, Secp256k1, SecretKey};
+        use tri7_core::wallet::WalletKey;
         let sk = SecretKey::from_slice(&[42u8; 32]).unwrap();
         let pk = PublicKey::from_secret_key(&Secp256k1::signing_only(), &sk);
         let key = WalletKey {
@@ -29340,8 +30044,16 @@ addnode=host:notaport
         let spend_tx = Tx {
             version: 1,
             time: 1_700_000_200,
-            vin: vec![tri7_core::legacy::Vin { prev_hash: fund_hash, prev_n: 0, script_sig: vec![], sequence: u32::MAX }],
-            vout: vec![tri7_core::legacy::Vout { value: 0, script_pubkey: vec![] }],
+            vin: vec![tri7_core::legacy::Vin {
+                prev_hash: fund_hash,
+                prev_n: 0,
+                script_sig: vec![],
+                sequence: u32::MAX,
+            }],
+            vout: vec![tri7_core::legacy::Vout {
+                value: 0,
+                script_pubkey: vec![],
+            }],
             locktime: 0,
         };
         // apply_block treats vtx[0] as the coinbase/coinstake (skip(1) on
@@ -29355,7 +30067,10 @@ addnode=host:notaport
                 script_sig: vec![],
                 sequence: u32::MAX,
             }],
-            vout: vec![tri7_core::legacy::Vout { value: 0, script_pubkey: vec![] }],
+            vout: vec![tri7_core::legacy::Vout {
+                value: 0,
+                script_pubkey: vec![],
+            }],
             locktime: 0,
         };
         let block2 = Block {
@@ -29394,7 +30109,10 @@ addnode=host:notaport
                     script_sig: vec![],
                     sequence: u32::MAX,
                 }],
-                vout: vec![tri7_core::legacy::Vout { value, script_pubkey: script }],
+                vout: vec![tri7_core::legacy::Vout {
+                    value,
+                    script_pubkey: script,
+                }],
                 locktime: 0,
             }],
             block_sig: Vec::new(),
@@ -29412,14 +30130,23 @@ addnode=host:notaport
                 script_sig: vec![],
                 sequence: u32::MAX,
             }],
-            vout: vec![tri7_core::legacy::Vout { value: 0, script_pubkey: vec![] }],
+            vout: vec![tri7_core::legacy::Vout {
+                value: 0,
+                script_pubkey: vec![],
+            }],
             locktime: 0,
         }
     }
 
     /// a stake block: coinbase + one tx spending `prev` and paying `value` to
     /// `script` (the coinstake shape apply_block classifies as such)
-    fn stake_block(prev_hash: Hash, time: u32, prev: (Hash, u32), value: i64, script: Vec<u8>) -> Block {
+    fn stake_block(
+        prev_hash: Hash,
+        time: u32,
+        prev: (Hash, u32),
+        value: i64,
+        script: Vec<u8>,
+    ) -> Block {
         Block {
             version: 1,
             prev_hash,
@@ -29438,7 +30165,10 @@ addnode=host:notaport
                         script_sig: vec![],
                         sequence: u32::MAX,
                     }],
-                    vout: vec![tri7_core::legacy::Vout { value, script_pubkey: script }],
+                    vout: vec![tri7_core::legacy::Vout {
+                        value,
+                        script_pubkey: script,
+                    }],
                     locktime: 0,
                 },
             ],
@@ -29462,21 +30192,42 @@ addnode=host:notaport
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         let fund_hash = fund.vtx[0].hash();
         wl.apply_block(&fund, 101);
-        let before = wl.live.get(&(fund_hash, 0)).cloned().expect("funded coin live");
+        let before = wl
+            .live
+            .get(&(fund_hash, 0))
+            .cloned()
+            .expect("funded coin live");
         assert_eq!(wl.balance(), 3_000_000);
 
         // our mint at 102 spends the funded coin and pays itself the reward
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_500, script.clone());
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_500,
+            script.clone(),
+        );
         let mint_hash = mint.hash();
         wl.apply_block(&mint, 102);
         assert_eq!(wl.balance(), 3_000_500, "the mint's own output is live");
-        assert_eq!(wl.spent.get(&(fund_hash, 0)), Some(&102), "the prevout is marked spent");
+        assert_eq!(
+            wl.spent.get(&(fund_hash, 0)),
+            Some(&102),
+            "the prevout is marked spent"
+        );
 
         // the fork adoption un-applies it
         let s = wl.unwind_blocks(&[(102, mint_hash)]).expect("unwind");
         assert_eq!(s.blocks, 1);
-        assert_eq!(wl.balance(), 3_000_000, "the mint's outputs are gone, the prevout is back");
-        assert!(wl.spent.is_empty(), "no spent residue for a coin that is unspent again");
+        assert_eq!(
+            wl.balance(),
+            3_000_000,
+            "the mint's outputs are gone, the prevout is back"
+        );
+        assert!(
+            wl.spent.is_empty(),
+            "no spent residue for a coin that is unspent again"
+        );
         let back = wl.live.get(&(fund_hash, 0)).expect("prevout restored");
         // EVERY maturity-relevant field comes back from the journal, not from
         // a re-derivation: created_epoch/height/tx_time/tx_offset/coinstake
@@ -29512,7 +30263,13 @@ addnode=host:notaport
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         let fund_hash = fund.vtx[0].hash();
         wl.apply_block(&fund, 101);
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_500, script.clone());
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_500,
+            script.clone(),
+        );
         wl.apply_block(&mint, 102);
         let live_before = wl.live.clone();
         let spent_before = wl.spent.clone();
@@ -29540,16 +30297,29 @@ addnode=host:notaport
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         let fund_hash = fund.vtx[0].hash();
         wl.apply_block(&fund, 101);
-        let b102 = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_500, script.clone());
+        let b102 = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_500,
+            script.clone(),
+        );
         let h102 = b102.hash();
         wl.apply_block(&b102, 102);
         let mint_hash = b102.vtx[1].hash();
-        let b103 = stake_block(h102, 1_700_000_300, (mint_hash, 0), 3_001_000, script.clone());
+        let b103 = stake_block(
+            h102,
+            1_700_000_300,
+            (mint_hash, 0),
+            3_001_000,
+            script.clone(),
+        );
         let h103 = b103.hash();
         wl.apply_block(&b103, 103);
         assert_eq!(wl.balance(), 3_001_000);
 
-        wl.unwind_blocks(&[(103, h103), (102, h102)]).expect("unwind both");
+        wl.unwind_blocks(&[(103, h103), (102, h102)])
+            .expect("unwind both");
         assert_eq!(wl.balance(), 3_000_000);
         assert!(wl.spent.is_empty());
         assert_eq!(wl.live.len(), 1);
@@ -29584,9 +30354,21 @@ addnode=host:notaport
 
         // our pre-restart mints: h102 spends the funded coin, h103 spends
         // h102's output — both landed during the replay
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_400, script.clone());
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_400,
+            script.clone(),
+        );
         let mint_hash = mint.vtx[1].hash();
-        let mint2 = stake_block(mint.hash(), 1_700_000_300, (mint_hash, 0), 3_000_800, script.clone());
+        let mint2 = stake_block(
+            mint.hash(),
+            1_700_000_300,
+            (mint_hash, 0),
+            3_000_800,
+            script.clone(),
+        );
         let store = |h: u64| match h {
             101 => Some(fund.clone()),
             102 => Some(mint.clone()),
@@ -29606,11 +30388,17 @@ addnode=host:notaport
         assert_eq!(live_outpoints(&wl), vec![(mint2.vtx[1].hash(), 0)]);
         assert_eq!(wl.spent.get(&(fund_hash, 0)), Some(&102));
         assert_eq!(wl.spent.get(&(mint_hash, 0)), Some(&103));
-        assert_eq!(wl.balance(), 3_000_800, "only the newest coinstake output is live");
+        assert_eq!(
+            wl.balance(),
+            3_000_800,
+            "only the newest coinstake output is live"
+        );
 
         // the caught-up blocks are journaled like any applied block: a fork
         // that abandons h103 can still un-apply it incrementally
-        let stats = wl.unwind_blocks(&[(103, mint2.hash())]).expect("caught-up block is in the journal");
+        let stats = wl
+            .unwind_blocks(&[(103, mint2.hash())])
+            .expect("caught-up block is in the journal");
         assert_eq!(stats.blocks, 1);
         assert_eq!(live_outpoints(&wl), vec![(mint_hash, 0)]);
         assert_eq!(wl.balance(), 3_000_400);
@@ -29633,9 +30421,21 @@ addnode=host:notaport
 
         // h102 on ANOTHER branch (different parent) spending the same coin,
         // with a properly linked h103 after it
-        let rival = stake_block([9u8; 32], 1_700_000_200, (fund_hash, 0), 9_000_000, script.clone());
+        let rival = stake_block(
+            [9u8; 32],
+            1_700_000_200,
+            (fund_hash, 0),
+            9_000_000,
+            script.clone(),
+        );
         let rival_hash = rival.vtx[1].hash();
-        let rival2 = stake_block(rival.hash(), 1_700_000_300, (rival_hash, 0), 9_000_400, script.clone());
+        let rival2 = stake_block(
+            rival.hash(),
+            1_700_000_300,
+            (rival_hash, 0),
+            9_000_400,
+            script.clone(),
+        );
         let store = move |h: u64| match h {
             101 => Some(fund.clone()),
             102 => Some(rival.clone()),
@@ -29644,9 +30444,15 @@ addnode=host:notaport
         };
         let (tip, applied) = wl.catch_up_after_seed(&store, 101);
         assert_eq!((tip, applied), (101, 0));
-        assert!(wl.live.contains_key(&(fund_hash, 0)), "the funded coin is untouched");
+        assert!(
+            wl.live.contains_key(&(fund_hash, 0)),
+            "the funded coin is untouched"
+        );
         assert!(!wl.spent.contains_key(&(fund_hash, 0)));
-        assert!(!wl.live.contains_key(&(rival_hash, 0)), "no coin of the other branch");
+        assert!(
+            !wl.live.contains_key(&(rival_hash, 0)),
+            "no coin of the other branch"
+        );
         assert_eq!(wl.balance(), 3_000_000);
     }
 
@@ -29665,13 +30471,22 @@ addnode=host:notaport
         wl.apply_block(&fund, 101);
         wl.reset_undo_after_reseed(101);
         // the store has h102+ but no longer answers h101
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_400, script.clone());
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_400,
+            script.clone(),
+        );
         let store = move |h: u64| if h == 102 { Some(mint.clone()) } else { None };
         let (tip, applied) = wl.catch_up_after_seed(&store, 101);
         assert_eq!((tip, applied), (101, 0));
         assert!(wl.live.contains_key(&(fund_hash, 0)));
         assert_eq!(wl.balance(), 3_000_000);
-        assert!(wl.undo.is_empty(), "nothing was applied, so nothing was journaled");
+        assert!(
+            wl.undo.is_empty(),
+            "nothing was applied, so nothing was journaled"
+        );
     }
 
     /// (item 54) FAIL TOWARD THE RESEED: no journal coverage = refusal, never
@@ -29689,9 +30504,15 @@ addnode=host:notaport
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         wl.apply_block(&fund, 101);
         assert!(wl.undo.is_empty(), "below the floor nothing is journalled");
-        let err = wl.unwind_blocks(&[(101, fund.hash())]).expect_err("below the floor");
+        let err = wl
+            .unwind_blocks(&[(101, fund.hash())])
+            .expect_err("below the floor");
         assert!(err.contains("below the undo floor"), "got: {err}");
-        assert_eq!(wl.balance(), 3_000_000, "the refused unwind changed nothing");
+        assert_eq!(
+            wl.balance(),
+            3_000_000,
+            "the refused unwind changed nothing"
+        );
 
         // (b) a reseed swapped the map in: the old journal is void
         let mut wl2 = wallet_live_with(&[pk.serialize().to_vec()], vec![]);
@@ -29700,7 +30521,9 @@ addnode=host:notaport
         assert_eq!(wl2.undo.len(), 1);
         wl2.reset_undo_after_reseed(150);
         assert!(wl2.undo.is_empty());
-        let err = wl2.unwind_blocks(&[(101, f2.hash())]).expect_err("reseeded");
+        let err = wl2
+            .unwind_blocks(&[(101, f2.hash())])
+            .expect_err("reseeded");
         assert!(err.contains("below the undo floor"), "got: {err}");
     }
 
@@ -29716,13 +30539,25 @@ addnode=host:notaport
         let script = tri7_core::spend::script_pubkey_p2pkh(&pk.serialize());
         let mut wl = wallet_live_with(&[pk.serialize().to_vec()], vec![]);
         let outside: Hash = [7u8; 32];
-        let b = stake_block([1u8; 32], 1_700_000_200, (outside, 3), 3_000_500, script.clone());
+        let b = stake_block(
+            [1u8; 32],
+            1_700_000_200,
+            (outside, 3),
+            3_000_500,
+            script.clone(),
+        );
         let h = b.hash();
         wl.apply_block(&b, 102);
         assert_eq!(wl.spent.get(&(outside, 3)), Some(&102));
         wl.unwind_blocks(&[(102, h)]).expect("unwind");
-        assert!(wl.spent.is_empty(), "the spend of a snapshot coin is undone");
-        assert!(!wl.live.contains_key(&(outside, 3)), "and the coin is NOT invented into the map");
+        assert!(
+            wl.spent.is_empty(),
+            "the spend of a snapshot coin is undone"
+        );
+        assert!(
+            !wl.live.contains_key(&(outside, 3)),
+            "and the coin is NOT invented into the map"
+        );
     }
 
     /// (item 54) the fork-adoption entry point: it needs EVERY abandoned body
@@ -29739,16 +30574,28 @@ addnode=host:notaport
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         let fund_hash = fund.vtx[0].hash();
         wl.apply_block(&fund, 101);
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_500, script.clone());
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_500,
+            script.clone(),
+        );
         // the live map is keyed by TXID: the mint's coin is the coinstake's output
         let mint_txid = mint.vtx[1].hash();
         wl.apply_block(&mint, 102);
-        assert!(wl.live.keys().any(|k| k.0 == mint_txid), "the mint is on the view before the unwind");
+        assert!(
+            wl.live.keys().any(|k| k.0 == mint_txid),
+            "the mint is on the view before the unwind"
+        );
         let wl_shared: SharedWalletLive = Arc::new(Mutex::new(Some(wl)));
 
         // a missing body -> REFUSED, the phantom mint stays (STALE -> reseed)
         unwind_wallet_live_after_rollback(&wl_shared, &[], 102, 102);
-        assert_eq!(wl_shared.lock().unwrap().as_ref().unwrap().balance(), 3_000_500);
+        assert_eq!(
+            wl_shared.lock().unwrap().as_ref().unwrap().balance(),
+            3_000_500
+        );
 
         // the real body -> the view is back to the pre-mint state
         unwind_wallet_live_after_rollback(&wl_shared, &[(102, mint)], 102, 102);
@@ -29759,7 +30606,10 @@ addnode=host:notaport
         // the still-canonical fund record (h101) stays; only the mint is gone
         assert_eq!(w.undo.len(), 1);
         assert_eq!(w.undo[0].height, 101);
-        assert!(!w.live.keys().any(|k| k.0 == mint_txid), "the abandoned mint is off the view");
+        assert!(
+            !w.live.keys().any(|k| k.0 == mint_txid),
+            "the abandoned mint is off the view"
+        );
     }
 
     #[test]
@@ -29775,10 +30625,20 @@ addnode=host:notaport
         let mut wl = wallet_live_with(&[pk.serialize().to_vec()], vec![]);
         let fund = fund_block([1u8; 32], 1_700_000_100, 3_000_000, script.clone());
         wl.apply_block(&fund, 101);
-        let mint = stake_block(fund.hash(), 1_700_000_200, (fund.vtx[0].hash(), 0), 3_000_500, script);
+        let mint = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund.vtx[0].hash(), 0),
+            3_000_500,
+            script,
+        );
         let mint_txid = mint.vtx[1].hash();
         wl.apply_block(&mint, 102);
-        let mint_key = *wl.live.keys().find(|k| k.0 == mint_txid).expect("the mint is live");
+        let mint_key = *wl
+            .live
+            .keys()
+            .find(|k| k.0 == mint_txid)
+            .expect("the mint is live");
         assert_eq!(mint_key.1, 0);
         // same height, different row: the value was changed in place
         wl.live.get_mut(&mint_key).unwrap().value += 7;
@@ -29786,11 +30646,19 @@ addnode=host:notaport
         unwind_wallet_live_after_rollback(&wl_shared, &[(102, mint)], 102, 102);
         let g = wl_shared.lock().unwrap();
         let w = g.as_ref().unwrap();
-        assert_eq!(w.balance(), 3_000_507, "the view is exactly as it was found");
+        assert_eq!(
+            w.balance(),
+            3_000_507,
+            "the view is exactly as it was found"
+        );
         assert_eq!(w.undo.len(), 2, "no record was popped");
         assert!(w.live.contains_key(&mint_key));
         assert_eq!(w.spent.get(&mint_key), None);
-        assert_eq!(w.spent.get(&(fund.vtx[0].hash(), 0)), Some(&102), "the spend entry stands");
+        assert_eq!(
+            w.spent.get(&(fund.vtx[0].hash(), 0)),
+            Some(&102),
+            "the spend entry stands"
+        );
     }
 
     #[test]
@@ -29809,24 +30677,41 @@ addnode=host:notaport
         let fund_hash = fund.vtx[0].hash();
         wl.apply_block(&fund, 101);
         // h102 own mint (stakes the fund output)
-        let m1 = stake_block(fund.hash(), 1_700_000_200, (fund_hash, 0), 3_000_500, script.clone());
+        let m1 = stake_block(
+            fund.hash(),
+            1_700_000_200,
+            (fund_hash, 0),
+            3_000_500,
+            script.clone(),
+        );
         let m1_txid = m1.vtx[1].hash();
         wl.apply_block(&m1, 102);
-        let m1_key = *wl.live.keys().find(|k| k.0 == m1_txid).expect("mint 1 is live");
+        let m1_key = *wl
+            .live
+            .keys()
+            .find(|k| k.0 == m1_txid)
+            .expect("mint 1 is live");
         // h103 peer body — never applied to this wallet's view
         let peer_a = fund_block(m1.hash(), 1_700_000_300, 1_000, other.clone());
         // h104 own mint (stakes the first mint)
         let m2 = stake_block(peer_a.hash(), 1_700_000_400, m1_key, 3_001_000, script);
         let m2_txid = m2.vtx[1].hash();
         wl.apply_block(&m2, 104);
-        assert_eq!(wl.spent.get(&m1_key), Some(&104), "the second mint stakes the first");
+        assert_eq!(
+            wl.spent.get(&m1_key),
+            Some(&104),
+            "the second mint stakes the first"
+        );
         // h105 peer body — never applied
         let peer_b = fund_block(m2.hash(), 1_700_000_500, 1_000, other);
         // the branch as it stands
         assert_eq!(wl.balance(), 3_001_000);
         assert_eq!(wl.spent.get(&(fund_hash, 0)), Some(&102));
         assert_eq!(wl.spent.get(&m1_key), Some(&104));
-        assert_eq!(wl.undo.iter().map(|r| r.height).collect::<Vec<_>>(), vec![101, 102, 104]);
+        assert_eq!(
+            wl.undo.iter().map(|r| r.height).collect::<Vec<_>>(),
+            vec![101, 102, 104]
+        );
         // the fork is adopted: h102..=h105 leave the chain
         let wl_shared: SharedWalletLive = Arc::new(Mutex::new(Some(wl)));
         unwind_wallet_live_after_rollback(
@@ -29839,11 +30724,18 @@ addnode=host:notaport
         let w = g.as_ref().unwrap();
         assert_eq!(w.balance(), 3_000_000, "back to the pre-branch balance");
         assert!(w.spent.is_empty(), "both spend entries are gone");
-        assert_eq!(w.undo.len(), 1, "only the still-canonical fund record remains");
+        assert_eq!(
+            w.undo.len(),
+            1,
+            "only the still-canonical fund record remains"
+        );
         assert_eq!(w.undo[0].height, 101);
         assert!(!w.live.keys().any(|k| k.0 == m1_txid));
         assert!(!w.live.keys().any(|k| k.0 == m2_txid));
-        assert_eq!(w.live.get(&(fund_hash, 0)).map(|o| o.value), Some(3_000_000));
+        assert_eq!(
+            w.live.get(&(fund_hash, 0)).map(|o| o.value),
+            Some(3_000_000)
+        );
         // and the fund coin is stakable again (the candidates the staker sees)
         let (cands, _, _, _) = w.candidates();
         assert!(
@@ -29872,19 +30764,42 @@ addnode=host:notaport
             parse_keypool_size(Some(&serde_json::json!(null))).unwrap(),
             DEFAULT_KEYPOOL_SIZE
         );
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(0))).unwrap(), DEFAULT_KEYPOOL_SIZE);
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(1))).unwrap(), 1);
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(100))).unwrap(), 100);
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(100_000))).unwrap(), 100_000);
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(-1))).unwrap_err().0, -8);
-        assert_eq!(parse_keypool_size(Some(&serde_json::json!(100_001))).unwrap_err().0, -8);
         assert_eq!(
-            parse_keypool_size(Some(&serde_json::json!("100"))).unwrap_err().0,
+            parse_keypool_size(Some(&serde_json::json!(0))).unwrap(),
+            DEFAULT_KEYPOOL_SIZE
+        );
+        assert_eq!(parse_keypool_size(Some(&serde_json::json!(1))).unwrap(), 1);
+        assert_eq!(
+            parse_keypool_size(Some(&serde_json::json!(100))).unwrap(),
+            100
+        );
+        assert_eq!(
+            parse_keypool_size(Some(&serde_json::json!(100_000))).unwrap(),
+            100_000
+        );
+        assert_eq!(
+            parse_keypool_size(Some(&serde_json::json!(-1)))
+                .unwrap_err()
+                .0,
+            -8
+        );
+        assert_eq!(
+            parse_keypool_size(Some(&serde_json::json!(100_001)))
+                .unwrap_err()
+                .0,
+            -8
+        );
+        assert_eq!(
+            parse_keypool_size(Some(&serde_json::json!("100")))
+                .unwrap_err()
+                .0,
             -8,
             "strings are not sizes"
         );
         assert_eq!(
-            parse_keypool_size(Some(&serde_json::json!(1.5))).unwrap_err().0,
+            parse_keypool_size(Some(&serde_json::json!(1.5)))
+                .unwrap_err()
+                .0,
             -8,
             "floats are not sizes"
         );
@@ -29914,17 +30829,22 @@ addnode=host:notaport
         let v = reservebalance_apply(&conf, "0.000001").unwrap();
         assert_eq!(v["reservebalance"], "0.000001");
         let text = std::fs::read_to_string(&conf).unwrap();
-        assert_eq!(text.lines().filter(|l| l.starts_with("reservebalance=")).count(), 1);
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with("reservebalance="))
+                .count(),
+            1
+        );
         // the exact v5 init.cpp:907 string (never substituted <amount>)
         assert_eq!(
             reservebalance_apply(&conf, "zz-not-money").unwrap_err(),
-            (-8, "Invalid amount for -reservebalance=<amount>".to_string())
+            (
+                -8,
+                "Invalid amount for -reservebalance=<amount>".to_string()
+            )
         );
         // negatives are ParseMoney rejections in v5
-        assert_eq!(
-            reservebalance_apply(&conf, "-1").unwrap_err().0,
-            -8
-        );
+        assert_eq!(reservebalance_apply(&conf, "-1").unwrap_err().0, -8);
         // restore the pristine global for any later test
         tri7_core::stake::set_reserve_balance(0);
     }
@@ -29938,9 +30858,15 @@ addnode=host:notaport
         // collapsed to None and the verb was read as a bare state query.
         // Intent must survive every shape a JSON client can send.
         assert_eq!(staking_arg(&serde_json::json!("on")).as_deref(), Some("on"));
-        assert_eq!(staking_arg(&serde_json::json!("off")).as_deref(), Some("off"));
+        assert_eq!(
+            staking_arg(&serde_json::json!("off")).as_deref(),
+            Some("off")
+        );
         assert_eq!(staking_arg(&serde_json::json!(true)).as_deref(), Some("on"));
-        assert_eq!(staking_arg(&serde_json::json!(false)).as_deref(), Some("off"));
+        assert_eq!(
+            staking_arg(&serde_json::json!(false)).as_deref(),
+            Some("off")
+        );
         // numbers are handed to the verb as text: 0/1 resolve there, and
         // anything else is rejected there rather than silently reporting state
         assert_eq!(staking_arg(&serde_json::json!(1)).as_deref(), Some("1"));
@@ -29951,17 +30877,22 @@ addnode=host:notaport
         // only an ABSENT param or JSON null is a bare state query
         assert_eq!(staking_arg(&serde_json::json!(null)), None);
         // a non-scalar is not an intent either — the verb answers -8
-        assert_eq!(staking_arg(&serde_json::json!([true])).as_deref(), Some("[true]"));
+        assert_eq!(
+            staking_arg(&serde_json::json!([true])).as_deref(),
+            Some("[true]")
+        );
         // an empty string is passed through so the verb rejects it (-8),
         // not silently reinterpreted as "report state"
         assert_eq!(staking_arg(&serde_json::json!("")).as_deref(), Some(""));
     }
 
-
     #[test]
     fn smsg_options_cmd_matches_legacy_shapes() {
         // default and explicit list
-        assert_eq!(smsg_options_cmd(&serde_json::json!([])), Ok(SmsgOptionsCmd::List));
+        assert_eq!(
+            smsg_options_cmd(&serde_json::json!([])),
+            Ok(SmsgOptionsCmd::List)
+        );
         assert_eq!(
             smsg_options_cmd(&serde_json::json!(["list"])),
             Ok(SmsgOptionsCmd::List)
@@ -30191,7 +31122,8 @@ addnode=host:notaport
             &mut last_skip,
         );
         assert_eq!(
-            first_skip, Some(5),
+            first_skip,
+            Some(5),
             "the hole's lowest height is the first skip"
         );
         assert_eq!(last_skip, 7);
@@ -30481,11 +31413,7 @@ addnode=host:notaport
         let _ = secret;
         let pubkey = pubkey.to_vec();
         let dir = crate::testsupport::test_dir(&format!("tri7-{tag}"));
-        let store = autoheal_store_with_honest_coin(
-            &dir,
-            &pubkey,
-            50 * tri7_core::consensus::COIN,
-        );
+        let store = autoheal_store_with_honest_coin(&dir, &pubkey, 50 * tri7_core::consensus::COIN);
         // the honest coin as the REPLAY sees it (exact chain-slot facts)
         let wallet_keys = wallet_live_with(&[pubkey.clone()], vec![]).wallet;
         let fresh0 = WalletLive::seed(&store, wallet_keys, 0, 4).unwrap();
@@ -30567,7 +31495,10 @@ addnode=host:notaport
         // …a fresh episode (the impairment fully cleared, then re-armed)
         // re-arms the budget
         assert!(autoheal_due(&impaired(1, "e2"), &mut stake_st));
-        assert_eq!(stake_st.autoheal_attempts, 0, "new episode resets the budget");
+        assert_eq!(
+            stake_st.autoheal_attempts, 0,
+            "new episode resets the budget"
+        );
     }
 
     #[test]
@@ -30595,7 +31526,11 @@ addnode=host:notaport
         let store = BlockStore::new(None, None);
         let mut stake_st = gate_stake_state();
         assert!(!autoheal_stale_live_view(
-            &mut stg, &mut wl, &store, &mut stake_st, None
+            &mut stg,
+            &mut wl,
+            &store,
+            &mut stake_st,
+            None
         ));
         assert_eq!(stake_st.autoheal_attempts, 0);
         assert_eq!(
@@ -30606,7 +31541,11 @@ addnode=host:notaport
         // a later re-log tick: same shape, still no burn
         stg.staking_impaired.as_mut().unwrap().ticks = 40;
         assert!(!autoheal_stale_live_view(
-            &mut stg, &mut wl, &store, &mut stake_st, None
+            &mut stg,
+            &mut wl,
+            &store,
+            &mut stake_st,
+            None
         ));
         assert_eq!(stake_st.autoheal_attempts, 0);
     }
@@ -30814,7 +31753,10 @@ addnode=host:notaport
             !wl.owns(&wl.live[&fresh_k]),
             "the boot-time keystore must not own the fresh address"
         );
-        assert!(wl.owns(&wl.live[&change_k]), "change to a funded address credits");
+        assert!(
+            wl.owns(&wl.live[&change_k]),
+            "change to a funded address credits"
+        );
         assert_eq!(wl.balance(), change_v, "plainbal fell by exactly the coin");
         // the refresh merges the imported key and ownership flips IN PLACE
         let fresh_file = refresh_keys_from_file(Some(&file)).expect("file readable");
@@ -30828,7 +31770,9 @@ addnode=host:notaport
         );
         // staking candidates include the fresh coin now
         let (cands, _nk, _ul, _ns) = wl.candidates();
-        assert!(cands.iter().any(|c| c.txid == fresh_k.0 && c.n == fresh_k.1));
+        assert!(cands
+            .iter()
+            .any(|c| c.txid == fresh_k.0 && c.n == fresh_k.1));
         // AND through the rebuild path: a fresh WalletLive::seed with the
         // refreshed keys credits both vouts; repair_diff sees no mismatch
         let rebuilt = WalletLive::seed(&store, wl.wallet.clone(), 0, 4).unwrap();
@@ -30907,7 +31851,8 @@ addnode=host:notaport
         );
         // trigger: the raced phantom is the facts-mismatch class
         let (cands, _nk, _ul, _ns) = wl.candidates();
-        let (_rel, stale, _unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
+        let (_rel, stale, _unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         assert_eq!(stale.len(), 1);
         assert!(!stale[0].absent);
         note_stale_evidence(&mut stg, &stale, None);
@@ -30968,21 +31913,34 @@ addnode=host:notaport
         // detect: the raced coin is the facts-MISMATCH class (absent:false)
         let (cands, _nk, _ul, _ns) = wl.candidates();
         assert_eq!(cands.len(), 2, "honest + raced, both candidates");
-        let (_rel, stale, _unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
+        let (_rel, stale, _unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         assert_eq!(stale.len(), 1);
         assert!(!stale[0].absent, "the raced-mint shape is a facts mismatch");
         note_stale_evidence(&mut stg, &stale, None);
         let first_utc = stg.staking_impaired.as_ref().unwrap().first_utc.clone();
-        let honest_before = wl.live.values().find(|o| o.height == 2 && o.value != 250_592_524).unwrap().clone();
+        let honest_before = wl
+            .live
+            .values()
+            .find(|o| o.height == 2 && o.value != 250_592_524)
+            .unwrap()
+            .clone();
 
         // heal: one in-process pass removes the phantom, keeps the honest
         // coin with identical facts, burns exactly one attempt
         let mut stake_st = gate_stake_state();
         assert!(autoheal_stale_live_view(
-            &mut stg, &mut wl, &store, &mut stake_st, None
+            &mut stg,
+            &mut wl,
+            &store,
+            &mut stake_st,
+            None
         ));
         assert_eq!(stake_st.autoheal_attempts, 1);
-        assert_eq!(stake_st.autoheal_episode.as_deref(), Some(first_utc.as_str()));
+        assert_eq!(
+            stake_st.autoheal_episode.as_deref(),
+            Some(first_utc.as_str())
+        );
         assert!(!wl.live.contains_key(&raced_key), "raced phantom removed");
         let kept = wl
             .live
@@ -30996,7 +31954,8 @@ addnode=host:notaport
 
         // re-resolve on the rebuilt view: evidence matches → clear
         let (c2, _nk, _ul, _ns) = wl.candidates();
-        let (_rel2, stale2, _unres2, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), c2);
+        let (_rel2, stale2, _unres2, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), c2);
         assert!(stale2.is_empty(), "rebuilt view matches the chain");
         stg.staking_impaired = None;
         assert!(stg.staking_impaired.is_none());
@@ -31092,26 +32051,25 @@ addnode=host:notaport
             "the edge coin's meta must be DROPPED, not clamped to slot 0"
         );
         assert!(stg.utxo.map.contains_key(&([0x32u8; 32], 0)));
-        let mk = |txid: [u8; 32], block_height: usize, t: u32| {
-            tri7_core::stake::StakeCandidate {
-                txid,
-                n: 0,
-                value: 50 * tri7_core::consensus::COIN,
-                script_pubkey: tri7_core::spend::script_pubkey_p2pk(&pubkey).unwrap(),
-                block_height,
-                block_time: t,
-                tx_time: t,
-                tx_offset: 181,
-                source_kind: tri7_core::kernel::SourceKind::Ordinary,
-                secret,
-                pubkey: pubkey.clone(),
-            }
+        let mk = |txid: [u8; 32], block_height: usize, t: u32| tri7_core::stake::StakeCandidate {
+            txid,
+            n: 0,
+            value: 50 * tri7_core::consensus::COIN,
+            script_pubkey: tri7_core::spend::script_pubkey_p2pk(&pubkey).unwrap(),
+            block_height,
+            block_time: t,
+            tx_time: t,
+            tx_offset: 181,
+            source_kind: tri7_core::kernel::SourceKind::Ordinary,
+            secret,
+            pubkey: pubkey.clone(),
         };
         let cands = vec![
             mk([0x31u8; 32], 0, edge_time), // conf == WINDOW_ENTRIES
             mk([0x32u8; 32], 1, base_time), // the new base, conf WINDOW_ENTRIES-1
         ];
-        let (resolved, stale, unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
+        let (resolved, stale, unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         assert!(
             stale.is_empty(),
             "the false H+1 evidence read must NOT flag: got {stale:?}"
@@ -31122,7 +32080,10 @@ addnode=host:notaport
         );
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].txid, [0x32u8; 32]);
-        assert_eq!(resolved[0].block_height, 0, "survivor resolved window-relative");
+        assert_eq!(
+            resolved[0].block_height, 0,
+            "survivor resolved window-relative"
+        );
         assert_eq!(
             resolved[0].block_time, base_time,
             "chain evidence read AT the claimed height, not H+1"
@@ -31167,7 +32128,8 @@ addnode=host:notaport
             pubkey,
         };
         for pass in 1..=3u8 {
-            let (resolved, stale, unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand.clone()]);
+            let (resolved, stale, unres, _) =
+                resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand.clone()]);
             assert!(
                 stale.is_empty(),
                 "pass {pass}: out-of-horizon coins are never re-judged as stale"
@@ -31196,11 +32158,7 @@ addnode=host:notaport
         let _ = secret;
         let pubkey = pubkey.to_vec();
         let dir = crate::testsupport::test_dir("tri7-item37");
-        let store = autoheal_store_with_honest_coin(
-            &dir,
-            &pubkey,
-            50 * tri7_core::consensus::COIN,
-        );
+        let store = autoheal_store_with_honest_coin(&dir, &pubkey, 50 * tri7_core::consensus::COIN);
         let wallet_keys = wallet_live_with(&[pubkey.clone()], vec![]).wallet;
         let fresh0 = WalletLive::seed(&store, wallet_keys, 0, 4).unwrap();
         let honest_key = *fresh0
@@ -31218,9 +32176,13 @@ addnode=host:notaport
         // above the floor, so the absent branch fires: resolver fault, the
         // wallet is right.
         let (cands, _nk, _ul, _ns) = wl.candidates();
-        let (_rel, stale, _unres, _) = resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
+        let (_rel, stale, _unres, _) =
+            resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         assert_eq!(stale.len(), 1);
-        assert!(stale[0].absent, "the map-coverage fault shape is the absent class");
+        assert!(
+            stale[0].absent,
+            "the map-coverage fault shape is the absent class"
+        );
         note_stale_evidence(&mut stg, &stale, None);
         let first_utc = stg.staking_impaired.as_ref().unwrap().first_utc.clone();
         let mut stake_st = gate_stake_state();
@@ -31241,7 +32203,11 @@ addnode=host:notaport
         // later re-log tick: the latch retires the episode — no rebuild runs
         stg.staking_impaired.as_mut().unwrap().ticks = 40;
         assert!(!autoheal_stale_live_view(
-            &mut stg, &mut wl, &store, &mut stake_st, None
+            &mut stg,
+            &mut wl,
+            &store,
+            &mut stake_st,
+            None
         ));
         assert_eq!(stake_st.autoheal_attempts, 0);
         // a fresh episode (new first_utc) re-arms: the latch clears
@@ -31252,7 +32218,10 @@ addnode=host:notaport
             i.clone()
         };
         assert!(autoheal_due(&impaired_now, &mut stake_st));
-        assert_eq!(stake_st.autoheal_fault_episode, None, "fresh episode re-arms");
+        assert_eq!(
+            stake_st.autoheal_fault_episode, None,
+            "fresh episode re-arms"
+        );
     }
 
     /// (item 42a STALE-REMEDY-KEY) The remedy arm follows the EPISODE, not
@@ -31274,11 +32243,7 @@ addnode=host:notaport
         let _ = secret;
         let pubkey = pubkey.to_vec();
         let dir = crate::testsupport::test_dir("tri7-item42a"); // removed on every exit path
-        let store = autoheal_store_with_honest_coin(
-            &dir,
-            &pubkey,
-            50 * tri7_core::consensus::COIN,
-        );
+        let store = autoheal_store_with_honest_coin(&dir, &pubkey, 50 * tri7_core::consensus::COIN);
         let wallet_keys = wallet_live_with(&[pubkey.clone()], vec![]).wallet;
         let fresh0 = WalletLive::seed(&store, wallet_keys, 0, 4).unwrap();
         let honest_key = *fresh0
@@ -31300,19 +32265,31 @@ addnode=host:notaport
         let (_rel, stale, _unres, _dup) =
             resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         assert_eq!(stale.len(), 1);
-        assert!(stale[0].absent, "the map-coverage fault shape is the absent class");
+        assert!(
+            stale[0].absent,
+            "the map-coverage fault shape is the absent class"
+        );
         note_stale_evidence(&mut stg, &stale, None);
         let episode = stg.staking_impaired.clone().unwrap();
         assert_eq!(
             episode.first_utc, stale[0].first_utc,
             "the episode record IS the resolver's own first sighting"
         );
-        assert!(!episode.resolver_fault, "nothing proven yet → the repairwallet arm");
+        assert!(
+            !episode.resolver_fault,
+            "nothing proven yet → the repairwallet arm"
+        );
         let line = stale_live_view_line(stg.utxo_floor_rel, &episode);
         assert!(line.contains("run `repairwallet`"), "{line}");
 
         // the in-process rebuild proves the wallet clean → latches THIS episode
-        assert!(!autoheal_stale_live_view(&mut stg, &mut wl, &store, &mut stake_st, None));
+        assert!(!autoheal_stale_live_view(
+            &mut stg,
+            &mut wl,
+            &store,
+            &mut stake_st,
+            None
+        ));
         assert_eq!(
             stake_st.autoheal_fault_episode.as_deref(),
             Some(episode.first_utc.as_str()),
@@ -31332,11 +32309,7 @@ addnode=host:notaport
             stale[0].first_utc, episode.first_utc,
             "a fresh record is stamped now — never with the episode's first sighting"
         );
-        note_stale_evidence(
-            &mut stg,
-            &stale,
-            stake_st.autoheal_fault_episode.as_deref(),
-        );
+        note_stale_evidence(&mut stg, &stale, stake_st.autoheal_fault_episode.as_deref());
         let impaired = stg.staking_impaired.as_ref().unwrap();
         assert_eq!(impaired.first_utc, episode.first_utc, "same episode");
         assert_eq!(impaired.ticks, 2);
@@ -31358,7 +32331,10 @@ addnode=host:notaport
             resolve_stake_evidence(&stg, &mut DupEvidence::none(), cands);
         note_stale_evidence(&mut stg, &stale, Some("2020-01-01T00:00:00Z"));
         let impaired = stg.staking_impaired.as_ref().unwrap();
-        assert!(!impaired.resolver_fault, "a foreign latch selects the repairwallet arm");
+        assert!(
+            !impaired.resolver_fault,
+            "a foreign latch selects the repairwallet arm"
+        );
         assert!(stale_live_view_line(stg.utxo_floor_rel, impaired).contains("run `repairwallet`"));
 
         // a pre-item-42 persisted record (no chain_height, nothing proven)
@@ -31540,7 +32516,10 @@ addnode=host:notaport
             resolve_stake_evidence(&stg, &mut DupEvidence::none(), vec![cand.clone()]);
         assert_eq!((stale0.len(), d0.len()), (1, 0));
         let s = &stale0[0];
-        assert!(!s.absent, "the map holds the outpoint — not the absent class");
+        assert!(
+            !s.absent,
+            "the map holds the outpoint — not the absent class"
+        );
         assert_eq!(
             (
                 s.wallet_height,
@@ -31550,7 +32529,14 @@ addnode=host:notaport
                 s.wallet_tx_time,
                 s.chain_tx_time,
             ),
-            (2_217_710, Some(2_217_719), 1_795_382_768, 1_795_383_968, 1_795_382_220, 1_795_382_220)
+            (
+                2_217_710,
+                Some(2_217_719),
+                1_795_382_768,
+                1_795_383_968,
+                1_795_382_220,
+                1_795_382_220
+            )
         );
         let line = stale_live_view_line(stg.utxo_floor_rel, s);
         assert!(line.contains("wallet h2217710 vs chain h2217719"), "{line}");
@@ -31572,11 +32558,21 @@ addnode=host:notaport
         );
         let r = &resolved[0];
         assert_eq!(
-            (r.block_height, r.block_time, r.tx_offset, r.tx_time, r.value),
+            (
+                r.block_height,
+                r.block_time,
+                r.tx_offset,
+                r.tx_time,
+                r.value
+            ),
             (rel_c, 1_795_383_968, 700, 1_795_382_220, cand.value),
             "the kernel facts became the chain's — the exact `agrees` rewrite"
         );
-        assert_eq!((r.txid, r.n), (cand.txid, 1), "ownership evidence untouched");
+        assert_eq!(
+            (r.txid, r.n),
+            (cand.txid, 1),
+            "ownership evidence untouched"
+        );
         let d = &recreated[0];
         assert!(d.fresh, "the first proof is a cache miss");
         assert_eq!((d.wallet_height, d.chain_height), (2_217_710, 2_217_719));
@@ -31674,9 +32670,18 @@ addnode=host:notaport
         // FAIL CLOSED — every proof requirement must hold; a miss leaves
         // the coin in the plain facts-mismatch class and proves nothing
         let cases: Vec<(&str, Box<dyn Fn(&mut tri7_core::stake::StakeCandidate)>)> = vec![
-            ("item42-txtime", Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.tx_time += 1)),
-            ("item42-value", Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.value += 1)),
-            ("item42-blocktime", Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.block_time += 1)),
+            (
+                "item42-txtime",
+                Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.tx_time += 1),
+            ),
+            (
+                "item42-value",
+                Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.value += 1),
+            ),
+            (
+                "item42-blocktime",
+                Box::new(|c: &mut tri7_core::stake::StakeCandidate| c.block_time += 1),
+            ),
             (
                 "item42-belowbase",
                 Box::new(|c: &mut tri7_core::stake::StakeCandidate| {
@@ -31696,11 +32701,16 @@ addnode=host:notaport
                 },
                 vec![c_m],
             );
-            assert_eq!((r.len(), s.len(), d.len()), (0, 1, 0), "{tag}: not promoted");
+            assert_eq!(
+                (r.len(), s.len(), d.len()),
+                (0, 1, 0),
+                "{tag}: not promoted"
+            );
             assert!(p_m.is_empty(), "{tag}: nothing was proven");
         }
         // the store's body at the claimed height is NOT the canonical block
-        let (_dir, mut stg_m, store_m, c_m, mut p_m) = item42_dup_fixture("item42-nocanonical", true);
+        let (_dir, mut stg_m, store_m, c_m, mut p_m) =
+            item42_dup_fixture("item42-nocanonical", true);
         stg_m.entries[(2_217_710 - stg_m.base) as usize].hash = [0x77u8; 32];
         let (r, s, _u, d) = resolve_stake_evidence(
             &stg_m,
@@ -31710,7 +32720,11 @@ addnode=host:notaport
             },
             vec![c_m.clone()],
         );
-        assert_eq!((r.len(), s.len(), d.len()), (0, 1, 0), "a non-canonical body proves nothing");
+        assert_eq!(
+            (r.len(), s.len(), d.len()),
+            (0, 1, 0),
+            "a non-canonical body proves nothing"
+        );
         assert!(p_m.is_empty());
         // the canonical block at the claimed height does not hold this txid
         let (_dir, stg_n, store_n, c_n, mut p_n) = item42_dup_fixture("item42-nohold", false);
@@ -31723,7 +32737,11 @@ addnode=host:notaport
             },
             vec![c_n.clone()],
         );
-        assert_eq!((r.len(), s.len(), d.len()), (0, 1, 0), "…but a body without the tx proves nothing");
+        assert_eq!(
+            (r.len(), s.len(), d.len()),
+            (0, 1, 0),
+            "…but a body without the tx proves nothing"
+        );
         assert!(p_n.is_empty());
     }
 
@@ -31782,7 +32800,11 @@ addnode=host:notaport
                 "a claim whose {what} differs from the proven one is not resolved"
             );
             assert_eq!(
-                (stale[0].wallet_height, stale[0].chain_height, stale[0].absent),
+                (
+                    stale[0].wallet_height,
+                    stale[0].chain_height,
+                    stale[0].absent
+                ),
                 (2_217_710, Some(2_217_719), false)
             );
         }
@@ -31810,7 +32832,11 @@ addnode=host:notaport
             },
             vec![c_bt],
         );
-        assert_eq!((r.len(), stale.len()), (0, 1), "fail closed without a store");
+        assert_eq!(
+            (r.len(), stale.len()),
+            (0, 1),
+            "fail closed without a store"
+        );
     }
 
     /// (item 42b, judge round 1) REGRESSION: a cached duplicate-inclusion
@@ -31825,7 +32851,8 @@ addnode=host:notaport
         // a DIFFERENT wallet-claimed height. The cache entry names the
         // height it was proven against; h2217711 is servable AND canonical
         // and does not hold this txid — so a fresh proof for it fails.
-        let (_dir, stg_a, store_a, cand_a, mut p_a) = item42_dup_fixture("item42-otherheight", true);
+        let (_dir, stg_a, store_a, cand_a, mut p_a) =
+            item42_dup_fixture("item42-otherheight", true);
         let (r, stale, _u, _d) = resolve_stake_evidence(
             &stg_a,
             &mut DupEvidence {
@@ -31851,7 +32878,10 @@ addnode=host:notaport
             (0, 1, 0),
             "the cache is keyed to the PROVEN height, not to the outpoint"
         );
-        assert_eq!((stale[0].wallet_height, stale[0].absent), (2_217_711, false));
+        assert_eq!(
+            (stale[0].wallet_height, stale[0].absent),
+            (2_217_711, false)
+        );
         // The stored height is compared literally, not merely implied by
         // the hash: on a window that lists the proven block at TWO heights
         // (a state a real chain cannot reach — a block is canonical at one
@@ -31877,7 +32907,6 @@ addnode=host:notaport
             (0, 1, 0),
             "the stored wallet height is compared on every hit"
         );
-
     }
 
     /// (item 42b, judge round 1) REGRESSION: a cached duplicate-inclusion
@@ -31918,7 +32947,10 @@ addnode=host:notaport
             (0, 1, 0),
             "a reorg that replaced the proven block voids the cached proof"
         );
-        assert_eq!((stale[0].wallet_height, stale[0].absent), (2_217_710, false));
+        assert_eq!(
+            (stale[0].wallet_height, stale[0].absent),
+            (2_217_710, false)
+        );
         // … the chain no longer REACHES the proven height (shorter after a
         // reorg; the kernel map's latest creation sits one block lower):
         // nothing is canonical at the proven height — fail closed as well
@@ -31948,7 +32980,10 @@ addnode=host:notaport
             (0, 1, 0),
             "above the tip the proven height is not canonical: no hit"
         );
-        assert_eq!((stale[0].wallet_height, stale[0].chain_height), (2_217_710, Some(2_217_709)));
+        assert_eq!(
+            (stale[0].wallet_height, stale[0].chain_height),
+            (2_217_710, Some(2_217_709))
+        );
         // … and when the reorg is itself replaced and the proven block is
         // canonical at its height again, the SAME entry is valid again —
         // silently, with no second "loud once" line
@@ -31966,7 +33001,6 @@ addnode=host:notaport
             (1, 0, 1, false),
             "the proven block canonical again → the entry revalidates"
         );
-
     }
 
     /// (item 42b) After a duplicate-inclusion coin resolves on the chain's
@@ -31986,7 +33020,10 @@ addnode=host:notaport
         );
         assert_eq!((resolved.len(), stale.len(), recreated.len()), (1, 0, 1));
         note_stale_evidence(&mut stg, &stale, None);
-        assert!(stg.staking_impaired.is_none(), "a resolved dup coin is not an impairment");
+        assert!(
+            stg.staking_impaired.is_none(),
+            "a resolved dup coin is not an impairment"
+        );
         assert_eq!(stake_st.autoheal_attempts, 0);
 
         // the next GENUINE episode (a true phantom: absent from the map at
@@ -32005,14 +33042,13 @@ addnode=host:notaport
         );
     }
 
-
     #[test]
     fn repair_swap_replaces_the_live_map_atomically() {
         // the repairwallet flow on a real WalletLive: drift the map (drop an
         // owned coin the chain still holds), rebuild the map by replaying the
         // same blocks, diff reports the lost coin, swap heals the balance.
-        use tri7_core::wallet::WalletKey;
         use secp256k1::{PublicKey, Secp256k1, SecretKey};
+        use tri7_core::wallet::WalletKey;
         let sk = SecretKey::from_slice(&[43u8; 32]).unwrap();
         let pk = PublicKey::from_secret_key(&Secp256k1::signing_only(), &sk);
         let key = WalletKey {
@@ -32126,7 +33162,10 @@ addnode=host:notaport
         use ResendGate::{CantProve, Mined, Unknown};
         assert!(matches!(resend_mine_gate(Some(Ok(Some(())))), Mined));
         assert!(matches!(resend_mine_gate(Some(Ok(None))), Unknown));
-        assert!(matches!(resend_mine_gate(Some(Err("store hiccup".into()))), CantProve));
+        assert!(matches!(
+            resend_mine_gate(Some(Err("store hiccup".into()))),
+            CantProve
+        ));
         assert!(matches!(resend_mine_gate(None), Unknown));
     }
 
@@ -32168,7 +33207,10 @@ addnode=host:notaport
         );
         // live blocks are ALWAYS full-strict (never assume-valid)
         assert_eq!(validation_mode(100, true, false), ValidMode::FullStrict);
-        assert_eq!(validation_mode(CHECKPOINT_HORIZON, true, false), ValidMode::FullStrict);
+        assert_eq!(
+            validation_mode(CHECKPOINT_HORIZON, true, false),
+            ValidMode::FullStrict
+        );
         // --full-validate restores strict everywhere
         assert_eq!(validation_mode(100, false, true), ValidMode::FullStrict);
         assert_eq!(
@@ -32193,8 +33235,7 @@ addnode=host:notaport
 
     #[test]
     fn checkpoint_anchor_verification_at_boundary_only() {
-        let anchor =
-            tri7_core::p2p::display_to_internal(CHECKPOINT_ANCHOR_DISPLAY).unwrap();
+        let anchor = tri7_core::p2p::display_to_internal(CHECKPOINT_ANCHOR_DISPLAY).unwrap();
         let other = {
             let mut h = anchor;
             h[0] ^= 0xff;
@@ -32243,7 +33284,10 @@ addnode=host:notaport
         let unknown: Hash = [0xCC; 32];
         let anchors = vec![older_anchor, [0xDD; 32]];
         // linked segment: accept
-        assert_eq!(classify_segment(&cursor, &cursor, &anchors), SegAction::Accept);
+        assert_eq!(
+            classify_segment(&cursor, &cursor, &anchors),
+            SegAction::Accept
+        );
         // re-delivered earlier segment (the double-response race): drop
         assert_eq!(
             classify_segment(&older_anchor, &cursor, &anchors),
@@ -32273,8 +33317,7 @@ addnode=host:notaport
     #[test]
     fn exit_trap_returns_code() {
         let argv: Vec<String> = vec!["--not-a-real-follow-tip-flag".to_string()];
-        let code =
-            run_embedded(&argv).expect("usage exit must surface as Ok, not a panic escape");
+        let code = run_embedded(&argv).expect("usage exit must surface as Ok, not a panic escape");
         assert_eq!(code, EXIT_USAGE);
         // the embedded flag is restored by the guard even on the trap path
         assert!(!EMBEDDED.load(Ordering::SeqCst));
@@ -32303,7 +33346,8 @@ addnode=host:notaport
             all_hashes.push(b.hash());
         }
         std::fs::write(&path, &frames).unwrap();
-        let store = tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
+        let store =
+            tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
         store.spawn_build(Some(tri7_core::blockindex::BuildOracle {
             base: 0,
             hashes: all_hashes.clone(),
@@ -32328,9 +33372,14 @@ addnode=host:notaport
         // ...and the within-window raced guard still holds: append a raced
         // child of w3 at height 4 (the slot holds the live w4)
         let raced = bin_block(w3.hash(), 0x77);
-        store.append_block(&bin_frame(&raced)[8..], Some(4)).unwrap();
+        store
+            .append_block(&bin_frame(&raced)[8..], Some(4))
+            .unwrap();
         let served_raced = collect_headers(&store, &recent, &[raced.hash()], &[0u8; 32]);
-        assert!(served_raced.is_empty(), "within-window race must stay refused");
+        assert!(
+            served_raced.is_empty(),
+            "within-window race must stay refused"
+        );
 
         // ...and a STALE FORK appended below the window (a slotless gap
         // height, oracle-canonical map does not own it) stays refused too:
@@ -32340,7 +33389,10 @@ addnode=host:notaport
             .append_block(&bin_frame(&stalefork)[8..], Some(2))
             .unwrap();
         let served_fork = collect_headers(&store, &recent, &[stalefork.hash()], &[0u8; 32]);
-        assert!(served_fork.is_empty(), "below-window stale fork must stay refused");
+        assert!(
+            served_fork.is_empty(),
+            "below-window stale fork must stay refused"
+        );
     }
 
     // THE r-lapstop regression: a fresh genesis state has tip_height 0; the
@@ -32367,7 +33419,10 @@ addnode=host:notaport
         let st2 = synthetic_chain(0, 2);
         assert_eq!(st2.tip_height, 2);
         let loc2 = tip_poll_locator(&st2, true);
-        assert_eq!(loc2[0], st2.tip_hash, "locator[0] must be the tip (deepest)");
+        assert_eq!(
+            loc2[0], st2.tip_hash,
+            "locator[0] must be the tip (deepest)"
+        );
         assert_eq!(loc2[1], st2.entry_abs(1).unwrap().hash);
         assert!(
             loc2.contains(&st2.entry_abs(0).unwrap().hash),
@@ -32418,10 +33473,7 @@ addnode=host:notaport
         let blk = dir.join("blk0001.dat");
         let gen = tri7_core::blockindex::encode_frame(&[0u8; 200]);
         let bare = |why: &str| {
-            assert!(
-                !store_has_bodies(&blk),
-                "expected bare: {why}"
-            );
+            assert!(!store_has_bodies(&blk), "expected bare: {why}");
         };
         // trailing byte after genesis
         std::fs::write(&blk, [&gen[..], &[0x00][..]].concat()).unwrap();
@@ -32429,7 +33481,11 @@ addnode=host:notaport
         // partial second HEADER (4 bytes, no length field)
         std::fs::write(
             &blk,
-            [&gen[..], &tri7_core::blockindex::FRAME_MAGIC.to_le_bytes()[..]].concat(),
+            [
+                &gen[..],
+                &tri7_core::blockindex::FRAME_MAGIC.to_le_bytes()[..],
+            ]
+            .concat(),
         )
         .unwrap();
         bare("partial header");
@@ -32501,8 +33557,6 @@ addnode=host:notaport
         );
     }
 
-
-
     // ---- RPC-OPS-WIRING verb helpers (2026-11-10) ----
 
     /// addnode's endpoint validation: the legacy network rule (overlay hosts
@@ -32527,8 +33581,10 @@ addnode=host:notaport
         assert_eq!(err.1, ADDNODE_NETWORK_ERR);
         assert_eq!(err.0, -1);
         // overlay host WITHOUT a port: dialable store entries need host:port
-        let err = addnode_parse_endpoint("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion")
-            .unwrap_err();
+        let err = addnode_parse_endpoint(
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion",
+        )
+        .unwrap_err();
         assert!(err.1.contains("must be HOST:PORT"));
     }
 
@@ -32628,7 +33684,8 @@ addnode=host:notaport
     /// height/version only when known, and the tri7_source disclosure.
     #[test]
     fn txout_coin_json_shape() {
-        let script = [0x76u8, 0xa9, 0x14].into_iter()
+        let script = [0x76u8, 0xa9, 0x14]
+            .into_iter()
             .chain([0x11u8; 20])
             .chain([0x88, 0xac])
             .collect::<Vec<u8>>();
@@ -32639,13 +33696,19 @@ addnode=host:notaport
             &script,
             Some(1),
             false,
-            "00" .repeat(32).as_str(),
+            "00".repeat(32).as_str(),
             "live-view",
         );
         assert_eq!(v["bestblock"].as_str(), Some("0".repeat(64).as_str()));
         assert_eq!(v["confirmations"], 4);
-        assert_eq!(v["value"], serde_json::json!(tri7_core::rpc::sats_to_tri(150_000_000)));
-        assert!(v["scriptPubKey"]["asm"].as_str().unwrap().starts_with("OP_DUP"));
+        assert_eq!(
+            v["value"],
+            serde_json::json!(tri7_core::rpc::sats_to_tri(150_000_000))
+        );
+        assert!(v["scriptPubKey"]["asm"]
+            .as_str()
+            .unwrap()
+            .starts_with("OP_DUP"));
         assert_eq!(v["version"], 1);
         assert_eq!(v["height"], 2_209_000);
         assert_eq!(v["coinbase"], false);
@@ -32679,7 +33742,9 @@ addnode=host:notaport
             st: Arc::new(std::sync::Mutex::new(synthetic_chain(0, 1))),
             mirror: TipMirror::new(1, &"00".repeat(32)),
             wl: Arc::new(std::sync::Mutex::new(None)),
-            pool: Arc::new(std::sync::Mutex::new(tri7_core::txpool::TxPool::new(64, 3600))),
+            pool: Arc::new(std::sync::Mutex::new(tri7_core::txpool::TxPool::new(
+                64, 3600,
+            ))),
             stake_st: Arc::new(std::sync::Mutex::new(StakeState {
                 enabled: false,
                 attempts: 0,
@@ -32704,7 +33769,9 @@ addnode=host:notaport
             conf_path: state_dir.join("tri7.conf"),
             wallet_path,
             state_dir: state_dir.to_path_buf(),
-            extras: Arc::new(std::sync::RwLock::new(tri7_core::rpc::WalletExtras::default())),
+            extras: Arc::new(std::sync::RwLock::new(
+                tri7_core::rpc::WalletExtras::default(),
+            )),
             pubkeys: Arc::new(std::sync::RwLock::new(HashMap::new())),
             store: None,
             peer_ctl: Arc::new(std::sync::Mutex::new(Default::default())),
@@ -32717,9 +33784,7 @@ addnode=host:notaport
     /// A plausible overlay test endpoint (addnode's parser checks the
     /// suffix + the host:port split, not the base32 alphabet).
     fn rpcops_test_node(n: u64) -> String {
-        format!(
-            "tri7test{n:04}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:24113"
-        )
+        format!("tri7test{n:04}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:24113")
     }
 
     /// STAKE-ARG-SHAPE (2026-12-11), dispatch level: the `staking` verb must
@@ -32737,8 +33802,15 @@ addnode=host:notaport
         // THE DEFECT: [false] must mean OFF, not a bare state query.
         let off = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([false]))
             .expect("staking [false] succeeds");
-        assert_eq!(off["staking"], serde_json::json!(false), "false must mean OFF");
-        assert!(!adapter.stake_st.lock().unwrap().enabled, "state flipped off");
+        assert_eq!(
+            off["staking"],
+            serde_json::json!(false),
+            "false must mean OFF"
+        );
+        assert!(
+            !adapter.stake_st.lock().unwrap().enabled,
+            "state flipped off"
+        );
         let conf = std::fs::read_to_string(&adapter.conf_path).unwrap();
         assert!(conf.contains("stake=0"), "conf persisted off, got: {conf}");
 
@@ -32759,7 +33831,11 @@ addnode=host:notaport
         // a bare call still REPORTS state and changes nothing
         let bare = tri7_core::rpc::NodeOps::call(&adapter, "staking", &serde_json::json!([]))
             .expect("bare staking succeeds");
-        assert_eq!(bare["staking"], serde_json::json!(false), "bare call reports, not toggles");
+        assert_eq!(
+            bare["staking"],
+            serde_json::json!(false),
+            "bare call reports, not toggles"
+        );
         assert!(bare.get("conf").is_some());
         assert!(!adapter.stake_st.lock().unwrap().enabled);
 
@@ -32779,29 +33855,43 @@ addnode=host:notaport
         let node = rpcops_test_node(1);
         let host = node.rsplit_once(':').unwrap().0;
 
-        let ok = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
-            .expect("first add succeeds");
+        let ok =
+            tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
+                .expect("first add succeeds");
         assert_eq!(ok, serde_json::Value::Null);
         let store = tri7_core::peers::PeerStore::load(&state.join("peers.json"));
-        let row = store.peers().iter().find(|e| e.host == host).expect("row persisted");
+        let row = store
+            .peers()
+            .iter()
+            .find(|e| e.host == host)
+            .expect("row persisted");
         assert_eq!(row.port, 24113);
         assert_eq!(row.source, "addnode");
 
         // duplicate add → legacy error, store unchanged
-        let dup = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
-            .unwrap_err();
+        let dup =
+            tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
+                .unwrap_err();
         assert_eq!(dup, (-1, ADDNODE_DUP_ERR.to_string()));
         let store = tri7_core::peers::PeerStore::load(&state.join("peers.json"));
         assert_eq!(store.peers().iter().filter(|e| e.host == host).count(), 1);
 
         // remove drops the row; a second remove is the legacy error
-        let ok = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "remove"]))
-            .expect("remove succeeds");
+        let ok = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!([node, "remove"]),
+        )
+        .expect("remove succeeds");
         assert_eq!(ok, serde_json::Value::Null);
         let store = tri7_core::peers::PeerStore::load(&state.join("peers.json"));
         assert!(store.peers().iter().all(|e| e.host != host));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "remove"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!([node, "remove"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-1, ADDNODE_NOT_IN_LIST_ERR.to_string()));
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -32815,17 +33905,29 @@ addnode=host:notaport
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
         let node = rpcops_test_node(2);
 
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add", "extra"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!([node, "add", "extra"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, ADDNODE_HELP.to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "upsert"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!([node, "upsert"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, ADDNODE_HELP.to_string()));
         let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node]))
             .unwrap_err();
         assert_eq!(err, (-8, ADDNODE_HELP.to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!(["10.0.0.9:24113", "add"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!(["10.0.0.9:24113", "add"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-1, ADDNODE_NETWORK_ERR.to_string()));
         // nothing was persisted along the way
         let store = tri7_core::peers::PeerStore::load(&state.join("peers.json"));
@@ -32841,14 +33943,19 @@ addnode=host:notaport
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
         let node = rpcops_test_node(3);
 
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "disconnectnode", &serde_json::json!([node, "extra"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "disconnectnode",
+            &serde_json::json!([node, "extra"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, DISCONNECTNODE_HELP.to_string()));
         let err = tri7_core::rpc::NodeOps::call(&adapter, "disconnectnode", &serde_json::json!([]))
             .unwrap_err();
         assert_eq!(err, (-8, DISCONNECTNODE_HELP.to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "disconnectnode", &serde_json::json!([node]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "disconnectnode", &serde_json::json!([node]))
+                .unwrap_err();
         assert_eq!(err, (-1, DISCONNECTNODE_NOT_FOUND_ERR.to_string()));
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -32860,8 +33967,9 @@ addnode=host:notaport
     fn getnetworkstability_via_nodeops_no_data_shape() {
         let state = rpcops_state_dir("stability");
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
-        let v = tri7_core::rpc::NodeOps::call(&adapter, "getnetworkstability", &serde_json::json!([]))
-            .expect("answers with no data");
+        let v =
+            tri7_core::rpc::NodeOps::call(&adapter, "getnetworkstability", &serde_json::json!([]))
+                .expect("answers with no data");
         assert_eq!(v["connections_total"], 0);
         assert_eq!(v["connections_outbound"], 0);
         assert_eq!(v["connections_inbound"], 0);
@@ -32890,22 +33998,33 @@ addnode=host:notaport
         let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([]))
             .unwrap_err();
         assert_eq!(err, (-8, GETTXOUT_HELP.to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, 0, true, "extra"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "gettxout",
+            &serde_json::json!([txid, 0, true, "extra"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, GETTXOUT_HELP.to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, "zero"]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, "zero"]))
+                .unwrap_err();
         assert_eq!(err, (-8, "Invalid vout index".to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, 0, "yes"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "gettxout",
+            &serde_json::json!([txid, 0, "yes"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, "include_mempool must be a boolean".to_string()));
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!(["nothex", 0]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!(["nothex", 0]))
+                .unwrap_err();
         assert!(err.1.contains("Invalid txid"), "got {err:?}");
         // a well-formed outpoint is answered honestly — the wallet live view
         // is not wired in this harness
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, 0]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "gettxout", &serde_json::json!([txid, 0]))
+                .unwrap_err();
         assert_eq!(err, (-1, "wallet live UTXO view not ready yet".to_string()));
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -32920,22 +34039,29 @@ addnode=host:notaport
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
 
         // extra parameter → help, before any wallet check
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!(["bech32"]))
-            .unwrap_err();
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "getrawchangeaddress",
+            &serde_json::json!(["bech32"]),
+        )
+        .unwrap_err();
         assert_eq!(err, (-8, GETRAWCHANGEADDRESS_HELP.to_string()));
         // no wallet loaded → the honest error
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
+                .unwrap_err();
         assert_eq!(err.1, "no wallet loaded (start the node with --wallet)");
 
         // fresh wallet → a bare change address string, fresh per call
         let wallet = state.join("wallet.dat");
         tri7_core::wallet::create_wallet_file(&wallet).unwrap();
         let adapter = ops_adapter_for_tests(&state, Vec::new(), Some(wallet));
-        let a1 = tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
-            .expect("issues an address");
-        let a2 = tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
-            .expect("issues a second address");
+        let a1 =
+            tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
+                .expect("issues an address");
+        let a2 =
+            tri7_core::rpc::NodeOps::call(&adapter, "getrawchangeaddress", &serde_json::json!([]))
+                .expect("issues a second address");
         assert!(a1.is_string() && !a1.as_str().unwrap().is_empty());
         assert_ne!(a1, a2, "each call issues a fresh key");
         let _ = std::fs::remove_dir_all(&state);
@@ -32956,13 +34082,11 @@ addnode=host:notaport
         let state = rpcops_state_dir("savefail-rename");
         std::fs::create_dir_all(state.join("peers.json")).unwrap();
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
-            .unwrap_err();
+        let err =
+            tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "add"]))
+                .unwrap_err();
         assert_eq!(err.0, -1);
-        assert!(
-            err.1.contains("peer store save failed"),
-            "got {err:?}"
-        );
+        assert!(err.1.contains("peer store save failed"), "got {err:?}");
         let _ = std::fs::remove_dir_all(&state);
 
         // (b) the tmp sidecar is a directory: the pre-seeded row loads fine
@@ -32974,17 +34098,16 @@ addnode=host:notaport
         store.save(&state.join("peers.json")).unwrap();
         // STATE-LOCK (F1): the tmp sidecar is pid-unique now, so block THAT
         // path — the intent (a failing tmp write must not ack) is unchanged.
-        std::fs::create_dir_all(
-            state.join(format!("peers.json.tmp.{}", std::process::id())),
-        )
-        .unwrap();
+        std::fs::create_dir_all(state.join(format!("peers.json.tmp.{}", std::process::id())))
+            .unwrap();
         let adapter = ops_adapter_for_tests(&state, Vec::new(), None);
-        let err = tri7_core::rpc::NodeOps::call(&adapter, "addnode", &serde_json::json!([node, "remove"]))
-            .unwrap_err();
-        assert!(
-            err.1.contains("peer store save failed"),
-            "got {err:?}"
-        );
+        let err = tri7_core::rpc::NodeOps::call(
+            &adapter,
+            "addnode",
+            &serde_json::json!([node, "remove"]),
+        )
+        .unwrap_err();
+        assert!(err.1.contains("peer store save failed"), "got {err:?}");
         let store = tri7_core::peers::PeerStore::load(&state.join("peers.json"));
         assert!(
             store.peers().iter().any(|e| e.host == host),
@@ -33022,8 +34145,7 @@ addnode=host:notaport
         const LOOP_WRITERS: usize = 4;
         const WRITES_PER_WRITER: usize = 20;
         let state = std::sync::Arc::new(rpcops_state_dir("concurrent"));
-        let adapter =
-            std::sync::Arc::new(ops_adapter_for_tests(&state, Vec::new(), None));
+        let adapter = std::sync::Arc::new(ops_adapter_for_tests(&state, Vec::new(), None));
 
         let mut handles = Vec::new();
         // RPC threads: the real addnode verb, add
@@ -33032,8 +34154,12 @@ addnode=host:notaport
             handles.push(std::thread::spawn(move || {
                 for i in 0..WRITES_PER_WRITER {
                     let node = rpcops_test_node(((r * WRITES_PER_WRITER + i + 1) as u64));
-                    tri7_core::rpc::NodeOps::call(&*adapter, "addnode", &serde_json::json!([node, "add"]))
-                        .unwrap_or_else(|e| panic!("rpc addnode {node} failed: {e:?}"));
+                    tri7_core::rpc::NodeOps::call(
+                        &*adapter,
+                        "addnode",
+                        &serde_json::json!([node, "add"]),
+                    )
+                    .unwrap_or_else(|e| panic!("rpc addnode {node} failed: {e:?}"));
                 }
             }));
         }
@@ -33043,9 +34169,8 @@ addnode=host:notaport
             let state = std::sync::Arc::clone(&state);
             handles.push(std::thread::spawn(move || {
                 for i in 0..WRITES_PER_WRITER {
-                    let host = format!(
-                        "loop{j:02}{i:02}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion"
-                    );
+                    let host =
+                        format!("loop{j:02}{i:02}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion");
                     let now = tri7_core::peers::unix_now();
                     with_peer_store_at(&*state, |store| {
                         store.upsert(&host, 24113, 1, "listen", now);
@@ -33072,9 +34197,7 @@ addnode=host:notaport
         }
         for j in 0..LOOP_WRITERS {
             for i in 0..WRITES_PER_WRITER {
-                let host = format!(
-                    "loop{j:02}{i:02}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion"
-                );
+                let host = format!("loop{j:02}{i:02}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion");
                 let row = store.peers().iter().find(|e| e.host == host);
                 match row {
                     Some(e) if e.ok_count > 0 => {}
@@ -33131,8 +34254,8 @@ addnode=host:notaport
         );
         // the boot gate: !have_state && (explicit_peers || !peers.is_empty())
         let have_state = false;
-        let from_zero = cfg.sync_from_zero
-            || (!have_state && (cfg.explicit_peers || !cfg.peers.is_empty()));
+        let from_zero =
+            cfg.sync_from_zero || (!have_state && (cfg.explicit_peers || !cfg.peers.is_empty()));
         assert!(
             from_zero,
             "bare machine must arm from-zero (seeds make it self-sufficient)"
@@ -33180,8 +34303,10 @@ addnode=host:notaport
             .expect("a tor seed exists");
         assert_eq!(tor_seed.socks.as_ref().unwrap().1, 9050);
         // the fleet identities are the live ones
-        assert!(DEFAULT_PEER_SEEDS.iter().any(|(_, s)| s
-            .starts_with("ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p")));
+        assert!(DEFAULT_PEER_SEEDS
+            .iter()
+            .any(|(_, s)| s
+                .starts_with("ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p")));
         assert!(DEFAULT_PEER_SEEDS.iter().any(|(_, s)| s
             .starts_with("gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion")));
     }
@@ -33297,8 +34422,7 @@ addnode=host:notaport
     fn credit_body_miss_round_skips_i2p_labels() {
         let clearnet_label = "out:100.85.236.10:24113".to_string();
         let b32_label =
-            "out:ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113"
-                .to_string();
+            "out:ztj5lcg4tgcn7lh7wlrgvmfhf42itoetwgh42doogu7w3gdhxtbq.b32.i2p:24113".to_string();
         let dns_label = "in:somepeer.i2p:24113".to_string();
         let mut hash_a = [0xA1u8; 32];
         hash_a[0] = 1;
@@ -33375,7 +34499,10 @@ addnode=host:notaport
             reports2.is_empty(),
             "one round of a fresh .i2p label must not demote: {reports2:?}"
         );
-        assert!(misses.contains_key(&dns_label), "the .i2p label is credited");
+        assert!(
+            misses.contains_key(&dns_label),
+            "the .i2p label is credited"
+        );
         // rounds 3 and 4: the i2p leash runs out and it IS demoted — the
         // never-serving peer can no longer own dispatch forever
         for _ in 0..3 {
@@ -33480,7 +34607,7 @@ addnode=host:notaport
                 tri7_core::consensus::stake_kernel_hash(
                     proof_modifier,
                     t0 + (rel_c as u32) * 60, // input's containing-block time
-                    181,                       // tx_offset
+                    181,                      // tx_offset
                     t0 + (rel_c as u32) * 60, // input tx time == its block time
                     n_c,
                     time,
@@ -33532,13 +34659,15 @@ addnode=host:notaport
         // solver enough candidates to hit the era-limit target surely)
         for c in 16..n.saturating_sub(20) {
             let txid = tri7_core::legacy::sha256d(&(c as u64).to_le_bytes());
-            utxo.map.entry((txid, 0u32)).or_insert(crate::kernel::UtxoMeta {
-                height: c,
-                tx_offset: 181,
-                tx_time: t0 + (c as u32) * 60,
-                value: 50 * tri7_core::consensus::COIN,
-                source_kind: tri7_core::kernel::SourceKind::Ordinary,
-            });
+            utxo.map
+                .entry((txid, 0u32))
+                .or_insert(crate::kernel::UtxoMeta {
+                    height: c,
+                    tx_offset: 181,
+                    tx_time: t0 + (c as u32) * 60,
+                    value: 50 * tri7_core::consensus::COIN,
+                    source_kind: tri7_core::kernel::SourceKind::Ordinary,
+                });
         }
         ChainState {
             base,
@@ -33575,7 +34704,11 @@ addnode=host:notaport
         };
         for i in at_rel..st.entries.len() {
             if i > at_rel {
-                let interval: u32 = if st.base + (i as u64) < 17692 { 1200 } else { 300 };
+                let interval: u32 = if st.base + (i as u64) < 17692 {
+                    1200
+                } else {
+                    300
+                };
                 let (modifier, generated) = {
                     let idx = st.rel_index();
                     tri7_core::kernel::compute_next_stake_modifier_era(&idx, Some(i - 1), interval)
@@ -33612,7 +34745,10 @@ addnode=host:notaport
             scan.first_bad.is_none(),
             "canonical fixture must replay clean"
         );
-        assert!(scan.compared > 30, "fixture must compare real generated heights");
+        assert!(
+            scan.compared > 30,
+            "fixture must compare real generated heights"
+        );
         assert!(
             scan.rewrite_start < stg.entries.len(),
             "fixture must have a recomputable generated height"
@@ -33664,8 +34800,7 @@ addnode=host:notaport
         );
         for i in 0..n {
             assert_eq!(
-                stg.entries[i].stake_modifier,
-                canonical.entries[i].stake_modifier,
+                stg.entries[i].stake_modifier, canonical.entries[i].stake_modifier,
                 "healed modifier at rel {} must equal canonical",
                 i
             );
@@ -33678,7 +34813,10 @@ addnode=host:notaport
         // untouched evidence: hashes/times/proofs stay byte-identical
         for i in 0..n {
             assert_eq!(stg.entries[i].hash, canonical.entries[i].hash);
-            assert_eq!(stg.entries[i].hash_proof_of_stake, canonical.entries[i].hash_proof_of_stake);
+            assert_eq!(
+                stg.entries[i].hash_proof_of_stake,
+                canonical.entries[i].hash_proof_of_stake
+            );
         }
         assert!(audit_kernel_samples(&stg, ITEM25_SAMPLE_COUNT).is_empty());
     }
@@ -33858,8 +34996,9 @@ addnode=host:notaport
                 break;
             }
         }
-        let poison_at = poison_at
-            .unwrap_or_else(|| panic!("no poison variant flipped the kernel verdict — fixture invariant broken"));
+        let poison_at = poison_at.unwrap_or_else(|| {
+            panic!("no poison variant flipped the kernel verdict — fixture invariant broken")
+        });
 
         // the LIVE shape: poisoned window + relayed canonical block
         let mut stg = item25_fixture(base, n);
@@ -33890,8 +35029,8 @@ addnode=host:notaport
             let (_s, _) = listener.accept().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(800));
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item25-peer".into(),
             outbound: true, // the DNS3 wedge shape: the relay came over an OUTBOUND link
@@ -33988,7 +35127,10 @@ addnode=host:notaport
         // the window is canonical again
         let canonical = item25_fixture(base, n);
         for i in 0..n {
-            assert_eq!(stg.entries[i].stake_modifier, canonical.entries[i].stake_modifier);
+            assert_eq!(
+                stg.entries[i].stake_modifier,
+                canonical.entries[i].stake_modifier
+            );
         }
 
         // PASS 2 — the pump drains the reinject queue: the block now takes
@@ -34016,7 +35158,11 @@ addnode=host:notaport
             &mut pending_tx_getdata,
             &mut recon,
         );
-        assert!(res2.is_ok(), "healed re-inject must validate: {:?}", res2.err());
+        assert!(
+            res2.is_ok(),
+            "healed re-inject must validate: {:?}",
+            res2.err()
+        );
         assert_eq!(stg.tip_height, base + n as u64, "the block must apply");
         assert_eq!(stg.tip_hash, block_hash, "tip must be the relayed block");
     }
@@ -34079,20 +35225,20 @@ addnode=host:notaport
         // prevout our wallet live view holds (the operator self-send shape)
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item40-sender");
         let funding_prevout: Hash = tri7_core::legacy::sha256d(b"item40 funding prevout");
-        let t = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
+        let t =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
         let t_txid = t.hash();
 
         // our pool holds T (through the same relay gate a peer tx enters
         // by) and our live view resolves its input — the DNS3 pre-fix shape
-        let wl: SharedWalletLive = std::sync::Arc::new(std::sync::Mutex::new(Some(
-            wallet_live_with(
+        let wl: SharedWalletLive =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(wallet_live_with(
                 &[send_pubkey.clone()],
                 vec![(
                     (funding_prevout, 0),
                     window_out(100, 1_700_000_000, 2_000_000, p2pkh_script(&send_pubkey)),
                 )],
-            ),
-        )));
+            ))));
         let mut pool = tri7_core::txpool::TxPool::new(1000, 600);
         {
             let g = wl.lock().unwrap();
@@ -34171,8 +35317,8 @@ addnode=host:notaport
             let (_s, _) = listener.accept().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(800));
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item40-peer".into(),
             outbound: true,
@@ -34230,7 +35376,11 @@ addnode=host:notaport
             &mut pending_tx_getdata,
             &mut recon,
         );
-        assert!(res.is_ok(), "the peer block must be accepted: {:?}", res.err());
+        assert!(
+            res.is_ok(),
+            "the peer block must be accepted: {:?}",
+            res.err()
+        );
         assert_eq!(stg.tip_height, base + n as u64, "the block must apply");
         assert_eq!(stg.tip_hash, block_hash, "tip must be the relayed block");
         assert!(!peer.dead, "a healthy peer is never dropped");
@@ -34256,17 +35406,17 @@ addnode=host:notaport
     fn item40_rollback_requeues_abandoned_branch_txs() {
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item40-requeue");
         let funding_prevout: Hash = tri7_core::legacy::sha256d(b"item40 requeue funding");
-        let t = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
+        let t =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
         let t_txid = t.hash();
-        let wl: SharedWalletLive = std::sync::Arc::new(std::sync::Mutex::new(Some(
-            wallet_live_with(
+        let wl: SharedWalletLive =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(wallet_live_with(
                 &[send_pubkey.clone()],
                 vec![(
                     (funding_prevout, 0),
                     window_out(100, 1_700_000_000, 2_000_000, p2pkh_script(&send_pubkey)),
                 )],
-            ),
-        )));
+            ))));
 
         // an abandoned PoS carrier block: empty coinbase + coinstake + txs
         let carrier = |txs: Vec<Tx>| -> Block {
@@ -34279,7 +35429,10 @@ addnode=host:notaport
                     script_sig: Vec::new(),
                     sequence: u32::MAX,
                 }],
-                vout: vec![tri7_core::legacy::Vout { value: 0, script_pubkey: Vec::new() }],
+                vout: vec![tri7_core::legacy::Vout {
+                    value: 0,
+                    script_pubkey: Vec::new(),
+                }],
                 locktime: 0,
             };
             let coinstake = Tx {
@@ -34292,7 +35445,10 @@ addnode=host:notaport
                     sequence: u32::MAX,
                 }],
                 vout: vec![
-                    tri7_core::legacy::Vout { value: 0, script_pubkey: Vec::new() },
+                    tri7_core::legacy::Vout {
+                        value: 0,
+                        script_pubkey: Vec::new(),
+                    },
                     tri7_core::legacy::Vout {
                         value: 1_500_000,
                         script_pubkey: p2pkh_script(&send_pubkey),
@@ -34321,7 +35477,10 @@ addnode=host:notaport
         // the winning staker can re-mine it
         let mut pool = tri7_core::txpool::TxPool::new(1000, 600);
         let n = requeue_abandoned_pool_txs(&mut pool, &wl, &bodies, h, 1_700_000_210);
-        assert_eq!(n, 1, "the abandoned branch's regular tx must return to the pool");
+        assert_eq!(
+            n, 1,
+            "the abandoned branch's regular tx must return to the pool"
+        );
         assert!(pool.get(&t_txid).is_some(), "T is back in the pool");
         assert_eq!(
             pool.txs_for_block(400_000, 250).len(),
@@ -34344,13 +35503,19 @@ addnode=host:notaport
         let mut pool4 = tri7_core::txpool::TxPool::new(1000, 600);
         let coinstake_only = vec![(h, carrier(vec![]))];
         let n4 = requeue_abandoned_pool_txs(&mut pool4, &wl, &coinstake_only, h, 1_700_000_210);
-        assert_eq!(n4, 0, "the abandoned coinstake must never re-enter the relay pool");
+        assert_eq!(
+            n4, 0,
+            "the abandoned coinstake must never re-enter the relay pool"
+        );
 
         // no live view → nothing can be validated → fail closed, pool untouched
         let wl_dead: SharedWalletLive = std::sync::Arc::new(std::sync::Mutex::new(None));
         let mut pool5 = tri7_core::txpool::TxPool::new(1000, 600);
         let n5 = requeue_abandoned_pool_txs(&mut pool5, &wl_dead, &bodies, h, 1_700_000_210);
-        assert_eq!(n5, 0, "with no live view nothing is re-queued (fail closed)");
+        assert_eq!(
+            n5, 0,
+            "with no live view nothing is re-queued (fail closed)"
+        );
     }
 
     /// The recompute_stake_kernel parity property: the fact-only helper
@@ -34382,13 +35547,21 @@ addnode=host:notaport
     #[test]
     fn item26_transport_send_errors_classify_non_fatal() {
         // the live incident note, verbatim (Pi 2026-11-14 09:09:56Z)
-        assert!(is_transport_send_error("send pong: Broken pipe (os error 32)"));
+        assert!(is_transport_send_error(
+            "send pong: Broken pipe (os error 32)"
+        ));
         // the whole Session::send class (every command, every io error shape
         // the fleet has thrown: DNS2 15:58 pong/32, 16:21 headers/104,
         // Pi ping/32)
-        assert!(is_transport_send_error("send ping: Broken pipe (os error 32)"));
-        assert!(is_transport_send_error("send headers: Connection reset (os error 104)"));
-        assert!(is_transport_send_error("send inv: Connection reset (os error 104)"));
+        assert!(is_transport_send_error(
+            "send ping: Broken pipe (os error 32)"
+        ));
+        assert!(is_transport_send_error(
+            "send headers: Connection reset (os error 104)"
+        ));
+        assert!(is_transport_send_error(
+            "send inv: Connection reset (os error 104)"
+        ));
         // genuine chain/validation errors keep the outbound-fatal stance
         assert!(!is_transport_send_error(
             "kernel target mismatch at h2211635"
@@ -34415,8 +35588,8 @@ addnode=host:notaport
             let (s, _) = listener.accept().unwrap();
             drop(s);
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item26-peer".into(),
             outbound: true, // the Pi wedge shape: the relay died on an OUTBOUND link
@@ -34560,13 +35733,21 @@ addnode=host:notaport
         let s = provider.snap_view();
         assert_eq!(s.coverage().unwrap(), (200, h2.clone()), "reload on change");
         assert_eq!(s.utxos().len(), 1);
-        assert_eq!(s.utxos()[0].txid, "bb", "the NEW rows are served, not the boot-time ones");
+        assert_eq!(
+            s.utxos()[0].txid,
+            "bb",
+            "the NEW rows are served, not the boot-time ones"
+        );
 
         // mixed generation (balances ahead of wallet_utxos): refused, the
         // old pair keeps serving, and the signature resets for a retry
         write_pair(300, &h1, 200, &h2, row2);
         let s = provider.snap_view();
-        assert_eq!(s.coverage().unwrap(), (200, h2.clone()), "refuse mixed pair");
+        assert_eq!(
+            s.coverage().unwrap(),
+            (200, h2.clone()),
+            "refuse mixed pair"
+        );
 
         // once the files agree again, the retry adopts them
         write_pair(300, &h1, 300, &h1, row1);
@@ -34631,7 +35812,8 @@ addnode=host:notaport
             (tip_rel + 1) as usize,
         )
         .expect("search");
-        let plan = plan_res.expect("the fixture's unspent coins must solve on the era-limit target");
+        let plan =
+            plan_res.expect("the fixture's unspent coins must solve on the era-limit target");
         let prev_entry = stg.entries[tip_rel].clone();
         let mut block = tri7_core::stake::assemble_pos_block(
             &prev_entry,
@@ -34682,19 +35864,19 @@ addnode=host:notaport
         // prevout our wallet live view holds (the operator self-send shape)
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item41-sender");
         let funding_prevout: Hash = tri7_core::legacy::sha256d(b"item41 funding prevout");
-        let t = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
+        let t =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
         let t_txid = t.hash();
 
         // our pool holds T and our live view resolves its input
-        let wl: SharedWalletLive = std::sync::Arc::new(std::sync::Mutex::new(Some(
-            wallet_live_with(
+        let wl: SharedWalletLive =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(wallet_live_with(
                 &[send_pubkey.clone()],
                 vec![(
                     (funding_prevout, 0),
                     window_out(100, 1_700_000_000, 2_000_000, p2pkh_script(&send_pubkey)),
                 )],
-            ),
-        )));
+            ))));
         let mut pool = tri7_core::txpool::TxPool::new(1000, 600);
         {
             let g = wl.lock().unwrap();
@@ -34751,8 +35933,8 @@ addnode=host:notaport
             let (_s, _) = listener.accept().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(800));
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item41-peer".into(),
             outbound: true,
@@ -34812,11 +35994,15 @@ addnode=host:notaport
         );
         assert!(res.is_ok(), "the refusal is contained: {:?}", res.err());
         assert_eq!(
-            stg.tip_height, base + n as u64 - 1,
+            stg.tip_height,
+            base + n as u64 - 1,
             "the refused block must NOT apply — the tip stands"
         );
         assert_eq!(stg.tip_hash, fixture_tip, "the tip hash stands");
-        assert!(!peer.dead, "a race-lost duplicate body must NOT demote the peer");
+        assert!(
+            !peer.dead,
+            "a race-lost duplicate body must NOT demote the peer"
+        );
         assert_eq!(stats.dup_tx_refused, 1, "the refusal is counted");
         assert_eq!(stats.dup_tx_peer_kept, 1, "the peer-kept arm is counted");
         assert!(
@@ -34898,7 +36084,11 @@ addnode=host:notaport
                 &mut pending_tx_getdata2,
                 &mut recon,
             );
-            assert!(res2.is_ok(), "contained — the daemon never exits: {:?}", res2.err());
+            assert!(
+                res2.is_ok(),
+                "contained — the daemon never exits: {:?}",
+                res2.err()
+            );
             assert!(
                 peer2.dead,
                 "an intrinsically invalid double-spend body MUST demote its sender (class split)"
@@ -35003,7 +36193,11 @@ addnode=host:notaport
         let mut branch: Vec<Block> = Vec::new();
         for i in 0..3u8 {
             let time = 1_700_000_000u32 + ((105 + i as u64) * 600) as u32;
-            let extra: Vec<Tx> = if i == 0 { first_extra.to_vec() } else { Vec::new() };
+            let extra: Vec<Tx> = if i == 0 {
+                first_extra.to_vec()
+            } else {
+                Vec::new()
+            };
             let hdr = item54_body_block(prev, seed.wrapping_add(i), 0x2000_ffff, time, &extra);
             prev = hdr.hash();
             branch.push(hdr);
@@ -35069,24 +36263,43 @@ addnode=host:notaport
         item54_probe_dup_tx_guard(&stg, &mut stats, &body, fork_h)
             .expect("an input nothing proves spent is not a double-spend");
         assert_eq!(stats.dup_tx_probe_refused, 0);
-        assert_eq!(stats.dup_tx_spentness_unprovable, 0, "the probe lane counts nothing in the live counters");
+        assert_eq!(
+            stats.dup_tx_spentness_unprovable, 0,
+            "the probe lane counts nothing in the live counters"
+        );
 
         // (3) the chain spent coin:0 AT the fork ancestor: refused, nothing moves
         stg.records[fork_rel].spends.push((coin_d, 0));
-        let before = (stg.tip_height, stg.tip_hash, stg.records.len(), stg.utxo.map.len());
+        let before = (
+            stg.tip_height,
+            stg.tip_hash,
+            stg.records.len(),
+            stg.utxo.map.len(),
+        );
         let err = item54_probe_dup_tx_guard(&stg, &mut stats, &body, fork_h)
             .err()
             .expect("a records-proven double-spend is refused");
-        assert!(is_dup_tx_refusal(&err), "classified as a double-spend refusal: {err}");
+        assert!(
+            is_dup_tx_refusal(&err),
+            "classified as a double-spend refusal: {err}"
+        );
         assert!(err.contains("DOUBLE-SPEND"), "names the rule: {err}");
         assert!(
             err.contains("fork-choice probe") && err.contains(&format!("fork ancestor h{fork_h}")),
             "names the lane and the fork: {err}"
         );
         assert_eq!(stats.dup_tx_probe_refused, 1);
-        assert_eq!(stats.dup_tx_refused, 0, "the probe never counts a live refusal");
         assert_eq!(
-            (stg.tip_height, stg.tip_hash, stg.records.len(), stg.utxo.map.len()),
+            stats.dup_tx_refused, 0,
+            "the probe never counts a live refusal"
+        );
+        assert_eq!(
+            (
+                stg.tip_height,
+                stg.tip_hash,
+                stg.records.len(),
+                stg.utxo.map.len()
+            ),
             before,
             "a probe mutates nothing"
         );
@@ -35096,8 +36309,14 @@ addnode=host:notaport
         let live_err = item41_dup_tx_guard(&stg, &mut live_stats, &body, fork_h + 1)
             .err()
             .expect("the live guard sees the same records");
-        assert!(live_err.contains("DOUBLE-SPEND"), "the live rule is unchanged: {live_err}");
-        assert!(!live_err.contains("fork-choice probe"), "the live message is unchanged: {live_err}");
+        assert!(
+            live_err.contains("DOUBLE-SPEND"),
+            "the live rule is unchanged: {live_err}"
+        );
+        assert!(
+            !live_err.contains("fork-choice probe"),
+            "the live message is unchanged: {live_err}"
+        );
         assert_eq!(live_stats.dup_tx_probe_refused, 0);
     }
 
@@ -35126,7 +36345,9 @@ addnode=host:notaport
         // the branch that will be abandoned spent coin:0 at OUR TIP (above
         // the fork) and created T's outputs there
         stg.records[tip_rel].spends.push((coin_d, 0));
-        stg.records[tip_rel].outs.push((t_d.clone(), 0, 2_000_000, 1_700_000_100, 100));
+        stg.records[tip_rel]
+            .outs
+            .push((t_d.clone(), 0, 2_000_000, 1_700_000_100, 100));
         stg.utxo.map.insert(
             (t.hash(), 0),
             crate::kernel::UtxoMeta {
@@ -35199,7 +36420,10 @@ addnode=host:notaport
         let err = item54_probe_dup_tx_guard(&stg, &mut stats, &twice, 104)
             .err()
             .expect("refused");
-        assert!(err.contains("WITHIN the block") && err.contains("fork-choice probe"), "{err}");
+        assert!(
+            err.contains("WITHIN the block") && err.contains("fork-choice probe"),
+            "{err}"
+        );
         assert_eq!(stats.dup_tx_probe_refused, 1);
     }
 
@@ -35222,8 +36446,16 @@ addnode=host:notaport
         //     the branch's first body re-spends it
         let (decision, stg, stats, our_tip, branch) =
             item54_consume_first_body(Some(104), &[t.clone()], &coin_d, 0x5D);
-        assert_eq!(decision, DeferredAdoption::Stop, "refused before any rollback");
-        assert_eq!((stg.tip_height, stg.tip_hash), (105, our_tip), "the tip stands");
+        assert_eq!(
+            decision,
+            DeferredAdoption::Stop,
+            "refused before any rollback"
+        );
+        assert_eq!(
+            (stg.tip_height, stg.tip_hash),
+            (105, our_tip),
+            "the tip stands"
+        );
         assert_eq!(stats.reorgs, 0, "no rollback ran");
         assert_eq!(stats.dup_tx_probe_refused, 1, "counted in the probe lane");
         assert_eq!(stats.dup_tx_refused, 0, "not a live refusal");
@@ -35231,7 +36463,10 @@ addnode=host:notaport
             !pending_adoption_live(Instant::now()),
             "the pending record is consumed"
         );
-        assert!(stg.entry_by_hash(&branch[0].hash()).is_none(), "the body was not applied");
+        assert!(
+            stg.entry_by_hash(&branch[0].hash()).is_none(),
+            "the body was not applied"
+        );
 
         // (2) CONTROL (T7-03 unchanged): a clean first body is adopted
         let (decision, stg, stats, _our_tip, _branch) =
@@ -35302,8 +36537,8 @@ addnode=host:notaport
             let (_s, _) = listener.accept().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(800));
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item54-peer".into(),
             outbound: true,
@@ -35371,9 +36606,18 @@ addnode=host:notaport
         );
         assert_eq!(stats.reorgs, 0, "no FORK CHOICE rollback ran");
         assert_eq!(stats.dup_tx_probe_refused, 1, "counted in the probe lane");
-        assert_eq!(stats.dup_tx_refused, 0, "no live refusal: the body never got that far");
-        assert!(!peer.dead, "a double-spending body is contained, not a protocol crime");
-        assert!(stg.entry_by_hash(&body.hash()).is_none(), "the body was not applied");
+        assert_eq!(
+            stats.dup_tx_refused, 0,
+            "no live refusal: the body never got that far"
+        );
+        assert!(
+            !peer.dead,
+            "a double-spending body is contained, not a protocol crime"
+        );
+        assert!(
+            stg.entry_by_hash(&body.hash()).is_none(),
+            "the body was not applied"
+        );
         clear_pending_adoption();
     }
 
@@ -35383,15 +36627,15 @@ addnode=host:notaport
     /// view holds, seeded through the tip. Returns (chain, view, rpc, the
     /// regular tx that spends the coin, the coin's outpoint).
     #[allow(clippy::type_complexity)]
-    fn item54_view_fixture(
-    ) -> (ChainState, WalletLive, Rpc, Tx, (Hash, u32), Vec<u8>) {
+    fn item54_view_fixture() -> (ChainState, WalletLive, Rpc, Tx, (Hash, u32), Vec<u8>) {
         let base = 2_204_000u64; // above CHECKPOINT_HORIZON: kernels enforced
         let n = 420usize;
         let rpc = Rpc::new("127.0.0.1", 1, "", ""); // dead port — no oracle
         let stg = item25_fixture(base, n);
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item54-sender");
         let funding_prevout: Hash = tri7_core::legacy::sha256d(b"item54 funding prevout");
-        let t = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
+        let t =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
         let mut wl = wallet_live_with(
             &[send_pubkey.clone()],
             vec![(
@@ -35414,7 +36658,10 @@ addnode=host:notaport
         let _live_store_serial = lock_live_store_tests();
         let (mut stg, mut wl, rpc, t, coin, _pk) = item54_view_fixture();
         let tip_h = stg.tip_height;
-        assert!(wl.owns(&wl.live[&coin]), "the fixture: the coin is the wallet's");
+        assert!(
+            wl.owns(&wl.live[&coin]),
+            "the fixture: the coin is the wallet's"
+        );
         let wallet_share: i64 = t
             .vout
             .iter()
@@ -35444,11 +36691,21 @@ addnode=host:notaport
         let out = wallet_live_follow(&mut wl, &stg, &recent, &store, &mut stats);
         assert_eq!((out.applied, out.unapplied), (1, 0));
         assert_eq!(stats.wallet_view_blocks_applied, 1);
-        assert!(!wl.live.contains_key(&coin), "the peer body's spend reached the view");
+        assert!(
+            !wl.live.contains_key(&coin),
+            "the peer body's spend reached the view"
+        );
         assert_eq!(wl.spent.get(&coin), Some(&(tip_h + 1)));
-        assert_eq!(wl.undo.back().map(|r| (r.height, r.hash)), Some((tip_h + 1, peer_block.hash())));
+        assert_eq!(
+            wl.undo.back().map(|r| (r.height, r.hash)),
+            Some((tip_h + 1, peer_block.hash()))
+        );
         assert_eq!(wl.applied_through(), tip_h + 1);
-        assert_eq!(wl.balance(), before - 2_000_000 + wallet_share, "value-correct");
+        assert_eq!(
+            wl.balance(),
+            before - 2_000_000 + wallet_share,
+            "value-correct"
+        );
 
         // idempotent: the chain has not moved, nothing is applied twice
         let out2 = wallet_live_follow(&mut wl, &stg, &recent, &store, &mut stats);
@@ -35493,7 +36750,10 @@ addnode=host:notaport
         rollback_tip(&mut stg).expect("rollback");
         wl.unwind_blocks(&[(tip_h + 1, ours.hash())])
             .expect("the incremental un-apply");
-        assert!(wl.live.contains_key(&coin), "the replaced block's spend is undone");
+        assert!(
+            wl.live.contains_key(&coin),
+            "the replaced block's spend is undone"
+        );
         assert!(wl.spent.get(&coin).is_none());
         let outcome = validate_block(&stg, &rpc, &mut stats, &theirs, &item41_live_ctx(&stg))
             .expect("the peer block is valid on the fork point");
@@ -35516,7 +36776,10 @@ addnode=host:notaport
         // the view in the same pass
         let out = wallet_live_follow(&mut wl, &stg, &recent, &store, &mut stats);
         assert_eq!((out.applied, out.unapplied), (1, 0));
-        assert!(!wl.live.contains_key(&coin), "healed: the chain's spend reached the view");
+        assert!(
+            !wl.live.contains_key(&coin),
+            "healed: the chain's spend reached the view"
+        );
         assert_eq!(wl.spent.get(&coin), Some(&(tip_h + 1)));
         assert_eq!(wl.applied_through(), tip_h + 1);
     }
@@ -35536,22 +36799,25 @@ addnode=host:notaport
         let mut stats = Stats::default();
         let theirs = item41_solve_block(&stg, &[]);
         let ours = item41_solve_block(&stg, &[t.clone()]);
-        let outcome = validate_block(&stg, &rpc, &mut stats, &ours, &item41_live_ctx(&stg))
-            .expect("valid");
+        let outcome =
+            validate_block(&stg, &rpc, &mut stats, &ours, &item41_live_ctx(&stg)).expect("valid");
         advance_with_block(&mut stg, &rpc, &mut stats, &ours, &outcome).expect("applied");
         wl.apply_block(&ours, tip_h + 1);
         recent.insert(ours.hash(), tip_h + 1, &ours.serialize());
         rollback_tip(&mut stg).expect("rollback");
         wl.unwind_blocks(&[(tip_h + 1, ours.hash())])
             .expect("unwind");
-        let outcome = validate_block(&stg, &rpc, &mut stats, &theirs, &item41_live_ctx(&stg))
-            .expect("valid");
+        let outcome =
+            validate_block(&stg, &rpc, &mut stats, &theirs, &item41_live_ctx(&stg)).expect("valid");
         advance_with_block(&mut stg, &rpc, &mut stats, &theirs, &outcome).expect("applied");
         recent.insert(theirs.hash(), tip_h + 1, &theirs.serialize());
         assert!(wl.live.contains_key(&coin), "restored by the un-apply");
         // (the view was current with `theirs` when it landed)
         let _ = wallet_live_follow(&mut wl, &stg, &recent, &store, &mut stats);
-        assert!(wl.live.contains_key(&coin), "theirs does not spend it: still listed, correctly");
+        assert!(
+            wl.live.contains_key(&coin),
+            "theirs does not spend it: still listed, correctly"
+        );
         // the peer branch loses and our former block returns as a PEER body
         rollback_tip(&mut stg).expect("rollback");
         let outcome = validate_block(&stg, &rpc, &mut stats, &ours, &item41_live_ctx(&stg))
@@ -35561,7 +36827,10 @@ addnode=host:notaport
         // (the stale `theirs` record is un-applied first, then ours applied)
         let out = wallet_live_follow(&mut wl, &stg, &recent, &store, &mut stats);
         assert_eq!((out.applied, out.unapplied), (1, 1));
-        assert!(!wl.live.contains_key(&coin), "the re-spent coin left the view");
+        assert!(
+            !wl.live.contains_key(&coin),
+            "the re-spent coin left the view"
+        );
         assert_eq!(wl.spent.get(&coin), Some(&(tip_h + 1)));
     }
 
@@ -35581,8 +36850,8 @@ addnode=host:notaport
         let ours = item41_solve_block(&stg, &[t.clone()]);
 
         // 1. our block applied to the chain AND the view
-        let outcome = validate_block(&stg, &rpc, &mut stats, &ours, &item41_live_ctx(&stg))
-            .expect("valid");
+        let outcome =
+            validate_block(&stg, &rpc, &mut stats, &ours, &item41_live_ctx(&stg)).expect("valid");
         advance_with_block(&mut stg, &rpc, &mut stats, &ours, &outcome).expect("applied");
         wl.apply_block(&ours, tip_h + 1);
         recent.insert(ours.hash(), tip_h + 1, &ours.serialize());
@@ -35590,8 +36859,8 @@ addnode=host:notaport
         // 2. the chain adopts the peer branch, the view is left holding ours
         //    at tip_h + 1 (the un-apply was skipped: busy view / evicted)
         rollback_tip(&mut stg).expect("rollback");
-        let outcome = validate_block(&stg, &rpc, &mut stats, &theirs, &item41_live_ctx(&stg))
-            .expect("valid");
+        let outcome =
+            validate_block(&stg, &rpc, &mut stats, &theirs, &item41_live_ctx(&stg)).expect("valid");
         advance_with_block(&mut stg, &rpc, &mut stats, &theirs, &outcome).expect("applied");
         recent.insert(theirs.hash(), tip_h + 1, &theirs.serialize());
         assert_eq!(wl.undo.back().unwrap().hash, ours.hash(), "the stale tail");
@@ -35601,7 +36870,10 @@ addnode=host:notaport
         assert_eq!((out.unapplied, out.applied), (1, 1));
         assert_eq!(stats.wallet_view_unapplied, 1);
         assert_eq!(stats.wallet_view_blocks_applied, 1);
-        assert!(wl.live.contains_key(&coin), "ours was un-applied; theirs does not spend the coin");
+        assert!(
+            wl.live.contains_key(&coin),
+            "ours was un-applied; theirs does not spend the coin"
+        );
         assert!(wl.spent.get(&coin).is_none());
         assert_eq!(wl.undo.back().map(|r| r.hash), Some(theirs.hash()));
         assert_eq!(wl.applied_through(), tip_h + 1);
@@ -35655,8 +36927,10 @@ addnode=host:notaport
         );
         let old_other = (tri7_core::legacy::sha256d(b"item54 prune old other"), 0);
         let new_other = (tri7_core::legacy::sha256d(b"item54 prune new other"), 1);
-        wl.live.insert(old_other, window_out(100, 1_700_000_000, 5, vec![0x51]));
-        wl.live.insert(new_other, window_out(140, 1_700_000_000, 6, vec![0x51]));
+        wl.live
+            .insert(old_other, window_out(100, 1_700_000_000, 5, vec![0x51]));
+        wl.live
+            .insert(new_other, window_out(140, 1_700_000_000, 6, vec![0x51]));
         wl.undo_from = 1_000;
         wl.base = 0;
         let wallet_coin = (tri7_core::legacy::sha256d(b"item54 prune wallet"), 0);
@@ -35664,9 +36938,18 @@ addnode=host:notaport
 
         // the chain's window base moved to 120: only the old non-wallet row goes
         assert_eq!(wl.prune_aged(120), 1);
-        assert!(!wl.live.contains_key(&old_other), "old + non-wallet: dropped");
-        assert!(wl.live.contains_key(&new_other), "inside the window: kept (it can still resolve)");
-        assert!(wl.live.contains_key(&wallet_coin), "a wallet coin is never pruned");
+        assert!(
+            !wl.live.contains_key(&old_other),
+            "old + non-wallet: dropped"
+        );
+        assert!(
+            wl.live.contains_key(&new_other),
+            "inside the window: kept (it can still resolve)"
+        );
+        assert!(
+            wl.live.contains_key(&wallet_coin),
+            "a wallet coin is never pruned"
+        );
         assert_eq!(wl.prune_aged(120), 0, "idempotent");
     }
 
@@ -35684,7 +36967,8 @@ addnode=host:notaport
         cfg.state_dir = state_dir.path().to_path_buf();
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item54-sender");
         let funding_prevout: Hash = tri7_core::legacy::sha256d(b"item54 funding prevout");
-        let t = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
+        let t =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding_prevout, 0), 2_000_000);
         let mut view = wallet_live_with(
             &[send_pubkey.clone()],
             vec![(
@@ -35703,8 +36987,8 @@ addnode=host:notaport
             let (_s, _) = listener.accept().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(800));
         });
-        let sess = Session::connect(&format!("127.0.0.1:{}", addr.port()))
-            .expect("loopback session");
+        let sess =
+            Session::connect(&format!("127.0.0.1:{}", addr.port())).expect("loopback session");
         let mut peer = Peer {
             label: "item54-view-peer".into(),
             outbound: true,
@@ -35764,12 +37048,22 @@ addnode=host:notaport
             &mut recon,
         );
         assert!(res.is_ok(), "{:?}", res.err());
-        assert_eq!(stg.tip_height, base + n as u64, "the peer block was accepted");
-        assert_eq!(stats.wallet_view_blocks_applied, 1, "the body reached the view in the same call");
+        assert_eq!(
+            stg.tip_height,
+            base + n as u64,
+            "the peer block was accepted"
+        );
+        assert_eq!(
+            stats.wallet_view_blocks_applied, 1,
+            "the body reached the view in the same call"
+        );
         {
             let g = wl.lock().unwrap();
             let v = g.as_ref().unwrap();
-            assert!(!v.live.contains_key(&(funding_prevout, 0)), "the spent coin left the view");
+            assert!(
+                !v.live.contains_key(&(funding_prevout, 0)),
+                "the spent coin left the view"
+            );
             assert_eq!(v.spent.get(&(funding_prevout, 0)), Some(&(base + n as u64)));
             assert_eq!(v.applied_through(), base + n as u64);
         }
@@ -35794,7 +37088,10 @@ addnode=host:notaport
         let store = BlockStore::new(None, None);
         let mut recent = RecentBlocks::new();
         recent.insert(peer_block.hash(), tip_h + 1, &peer_block.serialize());
-        assert!(wl.live.contains_key(&coin), "the stale view the tick would have read");
+        assert!(
+            wl.live.contains_key(&coin),
+            "the stale view the tick would have read"
+        );
 
         let mut pool = tri7_core::txpool::TxPool::new(4, 3600);
         let mut stake_st = gate_stake_state();
@@ -35811,8 +37108,14 @@ addnode=host:notaport
             &mut peers[..],
             &mut recent,
         );
-        assert_eq!(stats.wallet_view_blocks_applied, 1, "the tick applied the chain's body first");
-        assert!(!wl.live.contains_key(&coin), "healed before the candidates were read");
+        assert_eq!(
+            stats.wallet_view_blocks_applied, 1,
+            "the tick applied the chain's body first"
+        );
+        assert!(
+            !wl.live.contains_key(&coin),
+            "healed before the candidates were read"
+        );
         assert_eq!(wl.spent.get(&coin), Some(&(tip_h + 1)));
         assert_eq!(wl.applied_through(), tip_h + 1);
     }
@@ -35841,8 +37144,16 @@ addnode=host:notaport
         let err = validate_block(&stg, &rpc, &mut stats, &dup, &item41_live_ctx(&stg))
             .err()
             .expect("an in-block duplicate txid must be refused");
-        assert!(is_dup_tx_refusal(&err), "marked as a dup-tx refusal: {}", err);
-        assert!(err.contains("WITHIN the block"), "the rule names itself: {}", err);
+        assert!(
+            is_dup_tx_refusal(&err),
+            "marked as a dup-tx refusal: {}",
+            err
+        );
+        assert!(
+            err.contains("WITHIN the block"),
+            "the rule names itself: {}",
+            err
+        );
         assert_eq!(stats.dup_tx_refused, 1);
 
         // (b) duplicate PREVOUT within the block (two txs, one input)
@@ -35851,8 +37162,16 @@ addnode=host:notaport
         let err = validate_block(&stg, &rpc, &mut stats, &spent_twice, &item41_live_ctx(&stg))
             .err()
             .expect("an in-block duplicate prevout must be refused");
-        assert!(is_dup_tx_refusal(&err), "marked as a dup-tx refusal: {}", err);
-        assert!(err.contains("spent twice WITHIN"), "the rule names itself: {}", err);
+        assert!(
+            is_dup_tx_refusal(&err),
+            "marked as a dup-tx refusal: {}",
+            err
+        );
+        assert!(
+            err.contains("spent twice WITHIN"),
+            "the rule names itself: {}",
+            err
+        );
 
         // control: the same bytes as HISTORY — both pass (live-only rule)
         let ctx = BlockCtx {
@@ -35895,14 +37214,23 @@ addnode=host:notaport
         // T's input is provably spent by a canonical window block: the
         // fixture's records gain the spend (exactly what record_of would
         // hold if a mined block had spent it).
-        stg.records[tip_rel].spends
+        stg.records[tip_rel]
+            .spends
             .push((tri7_core::p2p::internal_to_display(&funding), 0));
         let mut stats = Stats::default();
         let err = validate_block(&stg, &rpc, &mut stats, &block, &item41_live_ctx(&stg))
             .err()
             .expect("a records-proven double-spend must be refused");
-        assert!(is_dup_tx_refusal(&err), "marked as a dup-tx refusal: {}", err);
-        assert!(err.contains("DOUBLE-SPEND"), "the rule names itself: {}", err);
+        assert!(
+            is_dup_tx_refusal(&err),
+            "marked as a dup-tx refusal: {}",
+            err
+        );
+        assert!(
+            err.contains("DOUBLE-SPEND"),
+            "the rule names itself: {}",
+            err
+        );
 
         // the COINSTAKE rule: the staked coin itself provably spent
         // (double-stake — the kernel map is insert-only, so resolution
@@ -35911,14 +37239,24 @@ addnode=host:notaport
         let cs_prev_hash = block.vtx[1].vin[0].prev_hash;
         let cs_prev_n = block.vtx[1].vin[0].prev_n;
         let mut stg2 = stg2;
-        stg2.records[tip_rel].spends
-            .push((tri7_core::p2p::internal_to_display(&cs_prev_hash), cs_prev_n));
+        stg2.records[tip_rel].spends.push((
+            tri7_core::p2p::internal_to_display(&cs_prev_hash),
+            cs_prev_n,
+        ));
         let mut stats = Stats::default();
         let err = validate_block(&stg2, &rpc, &mut stats, &block, &item41_live_ctx(&stg2))
             .err()
             .expect("a records-proven double-STAKE must be refused");
-        assert!(is_dup_tx_refusal(&err), "marked as a dup-tx refusal: {}", err);
-        assert!(err.contains("DOUBLE-SPEND"), "the coinstake rule fires: {}", err);
+        assert!(
+            is_dup_tx_refusal(&err),
+            "marked as a dup-tx refusal: {}",
+            err
+        );
+        assert!(
+            err.contains("DOUBLE-SPEND"),
+            "the coinstake rule fires: {}",
+            err
+        );
     }
 
     /// (item 41, store source) older history: a txid the window/records no
@@ -35944,7 +37282,8 @@ addnode=host:notaport
         let (send_secret, send_pubkey) = tri7_core::spend::synthetic_key("item41-store");
         let funding: Hash = tri7_core::legacy::sha256d(b"item41 store funding");
         let old_tx = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding, 0), 2_000_000);
-        let raced_tx = item40_signed_regular_tx(&send_secret, &send_pubkey, (funding, 1), 2_000_000);
+        let raced_tx =
+            item40_signed_regular_tx(&send_secret, &send_pubkey, (funding, 1), 2_000_000);
 
         // store chain g → b1(old_tx) → b2 → b3 → b4, plus a RACED child of
         // b1 (raced_tx) that is NOT canonical at its height.
@@ -35971,7 +37310,8 @@ addnode=host:notaport
             hashes.push(b.hash());
         }
         std::fs::write(&path, &frames).unwrap();
-        let store = tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
+        let store =
+            tri7_core::blockindex::BlockStore::new(Some(path.clone()), Some(dir.join("idx")));
         store.spawn_build(Some(tri7_core::blockindex::BuildOracle {
             base: 0,
             hashes: hashes.clone(),
@@ -36033,11 +37373,25 @@ addnode=host:notaport
         // canonical frame (b1) → REFUSED through the full validate_block
         // lane (the store source decides it: the window sources miss).
         let mut stats = Stats::default();
-        let err = validate_block(&stg, &rpc, &mut stats, &candidate(old_tx), &item41_live_ctx(&stg))
-            .err()
-            .expect("an old-history txid the store proves canonical must be refused");
-        assert!(is_dup_tx_refusal(&err), "marked as a dup-tx refusal: {}", err);
-        assert!(err.contains("store index"), "the store source names itself: {}", err);
+        let err = validate_block(
+            &stg,
+            &rpc,
+            &mut stats,
+            &candidate(old_tx),
+            &item41_live_ctx(&stg),
+        )
+        .err()
+        .expect("an old-history txid the store proves canonical must be refused");
+        assert!(
+            is_dup_tx_refusal(&err),
+            "marked as a dup-tx refusal: {}",
+            err
+        );
+        assert!(
+            err.contains("store index"),
+            "the store source names itself: {}",
+            err
+        );
         assert_eq!(stats.dup_tx_refused, 1);
 
         // raced frame (not canonical at h2) → ALLOWED: exactly the tx an
@@ -36570,7 +37924,10 @@ mod set_local_rpc_tripwire_tests {
         // with a String: accept either
         let msg = match refused.downcast_ref::<String>() {
             Some(s) => s.clone(),
-            None => refused.downcast_ref::<&str>().map(|s| s.to_string()).unwrap_or_default(),
+            None => refused
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
         };
         assert!(msg.contains("Pin the test in a child process"), "{msg}");
         assert!(!local_rpc_ready(), "the refused call registered nothing");
@@ -36719,7 +38076,14 @@ mod maturity_tests {
     #[test]
     fn refuses_immature_coinstake_spend() {
         // created at 100, spent at 104 → depth 4 < 7 → REFUSED
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0x21u8; 32], 1)]);
         let err = maturity_guard(&st, &b, 104).expect_err("depth 4 must be refused");
         assert!(err.contains("depth 4"), "{err}");
@@ -36729,14 +38093,28 @@ mod maturity_tests {
     #[test]
     fn accepts_mature_coinstake_spend_at_exactly_seven() {
         // created at 100, spent at 107 → depth 7 == maturity → ACCEPTED
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0x21u8; 32], 1)]);
         maturity_guard(&st, &b, 107).expect("depth 7 is mature");
     }
 
     #[test]
     fn refuses_at_depth_six_and_accepts_at_seven_boundary() {
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0x21u8; 32], 1)]);
         assert!(maturity_guard(&st, &b, 106).is_err(), "depth 6 must refuse");
         assert!(maturity_guard(&st, &b, 107).is_ok(), "depth 7 must pass");
@@ -36745,7 +38123,14 @@ mod maturity_tests {
     #[test]
     fn mature_ordinary_output_is_never_gated() {
         // same depth 4, but the creating tx was NOT coinbase/coinstake
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Ordinary);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Ordinary,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0x21u8; 32], 1)]);
         maturity_guard(&st, &b, 104).expect("an ordinary output is not gated");
     }
@@ -36753,7 +38138,14 @@ mod maturity_tests {
     #[test]
     fn coinbase_tx_itself_is_never_checked() {
         // a coinbase has a null input; C++ skips it via `if (!IsCoinBase())`
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx()]);
         maturity_guard(&st, &b, 101).expect("a coinbase spends nothing");
     }
@@ -36761,7 +38153,14 @@ mod maturity_tests {
     #[test]
     fn unknown_prevout_is_skipped_not_refused() {
         // prevout absent from the kernel map: existing input-resolution owns it
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0x77u8; 32], 9)]);
         maturity_guard(&st, &b, 101).expect("absent prevout is not this guard's case");
     }
@@ -36769,7 +38168,14 @@ mod maturity_tests {
     #[test]
     fn second_input_in_one_tx_is_checked() {
         // the violating input is not necessarily vin[0]
-        let st = state_with_output(100, 110, [0x21u8; 32], 1, 100, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            100,
+            110,
+            [0x21u8; 32],
+            1,
+            100,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let mut tx = spend_tx([0x77u8; 32], 9); // vin[0]: unknown, skipped
         tx.vin.push(Vin {
             prev_hash: [0x21u8; 32],
@@ -36793,7 +38199,14 @@ mod maturity_tests {
         let tip = 2_204_160u64;
         let created = 2_204_147u64;
         let spend_h = 2_204_151u64;
-        let st = state_with_output(base, tip, [0xE0u8; 32], 1, created, tri7_core::kernel::SourceKind::Coinstake);
+        let st = state_with_output(
+            base,
+            tip,
+            [0xE0u8; 32],
+            1,
+            created,
+            tri7_core::kernel::SourceKind::Coinstake,
+        );
         let b = block_with(vec![coinbase_tx(), spend_tx([0xE0u8; 32], 1)]);
         let err = maturity_guard(&st, &b, spend_h).expect_err("h2204151 must be refused");
         assert!(err.contains("depth 4"), "{err}");
@@ -36909,7 +38322,6 @@ mod maturity_tests {
         let spend = block_with(vec![coinbase_tx(), spend_tx(ordinary_txid, 0)]);
         maturity_guard(&st, &spend, 101).expect("ordinary output is never gated");
     }
-
 
     /// REAL CHAIN FIXTURE (judge round 1 blocking issue #2).
     ///
@@ -37032,14 +38444,17 @@ mod maturity_tests {
         );
 
         // 3. the guard refuses the REAL block at its REAL height
-        let err = maturity_guard(&st, &b51, 2_204_151)
-            .expect_err("the real h2204151 must be refused");
+        let err =
+            maturity_guard(&st, &b51, 2_204_151).expect_err("the real h2204151 must be refused");
         assert!(err.contains("depth 4"), "{err}");
         assert!(
             err.contains("coinstake"),
             "the noun must name the real prevout: {err}"
         );
-        assert!(err.contains("tx[2]"), "must name the real offending tx: {err}");
+        assert!(
+            err.contains("tx[2]"),
+            "must name the real offending tx: {err}"
+        );
 
         // and it is accepted once mature (depth 7 => 2204154)
         maturity_guard(&st, &b51, 2_204_154).expect("depth 7 is mature");
@@ -37164,7 +38579,14 @@ mod maturity_tests {
     #[test]
     fn unknown_prev_kind_is_unclassifiable_not_ordinary() {
         use tri7_core::kernel::SourceKind;
-        for bad in ["", "unknown", "COINBASE", "coinbase ", "stake", "something-new"] {
+        for bad in [
+            "",
+            "unknown",
+            "COINBASE",
+            "coinbase ",
+            "stake",
+            "something-new",
+        ] {
             assert_eq!(
                 SourceKind::from_prev_kind(bad),
                 None,
@@ -37439,10 +38861,8 @@ mod maturity_tests {
         };
 
         // 1) a blocking build must SETTLE before returning — never Building.
-        let store1 = tri7_core::blockindex::BlockStore::new(
-            Some(blocks.clone()),
-            Some(index.clone()),
-        );
+        let store1 =
+            tri7_core::blockindex::BlockStore::new(Some(blocks.clone()), Some(index.clone()));
         store1.build_blocking(Some(mk_oracle()));
         // A valid fixture must reach Ready INLINE — the build completed on
         // this thread before the call returned. `Failed` here would mean the
@@ -37459,10 +38879,8 @@ mod maturity_tests {
 
         // 2) the `.bak`-fallback scenario: a SECOND store over the SAME
         //    index dir must still build and serve — no concurrent writer.
-        let store2 = tri7_core::blockindex::BlockStore::new(
-            Some(blocks.clone()),
-            Some(index.clone()),
-        );
+        let store2 =
+            tri7_core::blockindex::BlockStore::new(Some(blocks.clone()), Some(index.clone()));
         store2.build_blocking(Some(mk_oracle()));
         assert!(
             matches!(

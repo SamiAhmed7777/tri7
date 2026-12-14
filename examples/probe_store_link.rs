@@ -8,7 +8,10 @@ fn main() {
     let path = args.get(1).cloned().unwrap_or_default();
     let from: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
     let to: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let store = BlockStore::new(Some(std::path::PathBuf::from(path.clone())), std::env::args().nth(4).map(std::path::PathBuf::from));
+    let store = BlockStore::new(
+        Some(std::path::PathBuf::from(path.clone())),
+        std::env::args().nth(4).map(std::path::PathBuf::from),
+    );
     store.spawn_build(None);
     loop {
         match store.status() {

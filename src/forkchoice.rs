@@ -160,14 +160,23 @@ mod tests {
 
     #[test]
     fn equal_tip_is_never_a_switch() {
-        assert_eq!(choose(100, &h(1), 1000, 100, &h(1), 1000), ForkChoice::KeepOurs);
+        assert_eq!(
+            choose(100, &h(1), 1000, 100, &h(1), 1000),
+            ForkChoice::KeepOurs
+        );
         // shorter + lighter also keeps ours
-        assert_eq!(choose(100, &h(1), 1000, 99, &h(9), 900), ForkChoice::KeepOurs);
+        assert_eq!(
+            choose(100, &h(1), 1000, 99, &h(9), 900),
+            ForkChoice::KeepOurs
+        );
     }
 
     #[test]
     fn equal_work_and_height_keeps_our_block_deterministically() {
         // tie-break: first seen wins, so two honest nodes do not flip-flop
-        assert_eq!(choose(100, &h(1), 1000, 100, &h(2), 1000), ForkChoice::KeepOurs);
+        assert_eq!(
+            choose(100, &h(1), 1000, 100, &h(2), 1000),
+            ForkChoice::KeepOurs
+        );
     }
 }

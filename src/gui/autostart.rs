@@ -73,9 +73,8 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let p = macos_plist_path().ok_or_else(|| {
-            "no HOME — cannot write the LaunchAgents plist".to_string()
-        })?;
+        let p = macos_plist_path()
+            .ok_or_else(|| "no HOME — cannot write the LaunchAgents plist".to_string())?;
         macos_set_enabled_in(&p, on)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -122,8 +121,7 @@ fn windows_set_enabled(on: bool) -> Result<(), String> {
         .open_subkey_with_flags(RUN_KEY_PATH, KEY_READ | KEY_WRITE)
         .map_err(|e| format!("open Run key: {e}"))?;
     if on {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("resolve current exe: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("resolve current exe: {e}"))?;
         let val = windows_run_value(&exe);
         key.set_value(RUN_VALUE_NAME, &val)
             .map_err(|e| format!("write Run value: {e}"))
@@ -149,7 +147,11 @@ fn linux_dir() -> Option<std::path::PathBuf> {
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.is_empty())
-        .map(|h| std::path::PathBuf::from(h).join(".config").join("autostart"))
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".config")
+                .join("autostart")
+        })
 }
 
 /// The autostart .desktop entry, byte-for-byte the v5 guiutil.cpp lines.
@@ -189,10 +191,8 @@ pub fn linux_set_enabled_in(dir: &std::path::Path, on: bool) -> Result<(), Strin
             Err(e) => Err(format!("remove {}: {e}", path.display())),
         }
     } else {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("resolve current exe: {e}"))?;
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let exe = std::env::current_exe().map_err(|e| format!("resolve current exe: {e}"))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         std::fs::write(&path, desktop_file_contents(&exe))
             .map_err(|e| format!("write {}: {e}", path.display()))
     }
@@ -255,8 +255,7 @@ fn macos_set_enabled_in(path: &std::path::Path, on: bool) -> Result<(), String> 
             Err(e) => Err(format!("remove {}: {e}", path.display())),
         }
     } else {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("resolve current exe: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("resolve current exe: {e}"))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create {}: {e}", parent.display()))?;

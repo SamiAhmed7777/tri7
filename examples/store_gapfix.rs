@@ -22,16 +22,20 @@ use tri7_core::blockindex::{BlockStore, BuildOracle};
 
 fn post_json(host: &str, port: u16, body: &str) -> Result<String, String> {
     let mut s = TcpStream::connect((host, port)).map_err(|e| format!("connect: {e}"))?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(30))).ok();
-    s.set_write_timeout(Some(std::time::Duration::from_secs(30))).ok();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
     let req = format!(
         "POST / HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
-    s.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
     let mut out = String::new();
-    s.read_to_string(&mut out).map_err(|e| format!("read: {e}"))?;
+    s.read_to_string(&mut out)
+        .map_err(|e| format!("read: {e}"))?;
     Ok(out)
 }
 
@@ -55,7 +59,10 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
 fn rpc_result(resp: &str) -> Option<String> {
     let body = resp.split("\r\n\r\n").nth(1).unwrap_or(resp);
     let i = body.find("\"result\"")?;
-    let v = body[i + 8..].trim_start().trim_start_matches(':').trim_start();
+    let v = body[i + 8..]
+        .trim_start()
+        .trim_start_matches(':')
+        .trim_start();
     if let Some(rest) = v.strip_prefix('"') {
         let end = rest.find('"')?;
         Some(rest[..end].to_string())
@@ -189,7 +196,11 @@ fn main() {
                 Err(_) => continue,
             };
             let h = v.get("height").and_then(|x| x.as_u64()).unwrap_or(u64::MAX);
-            let want = v.get("hash").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let want = v
+                .get("hash")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             let hexs = v.get("hex").and_then(|x| x.as_str()).unwrap_or("");
             let bytes = match decode_hex(hexs) {
                 Ok(b) if b.len() >= 80 => b,
@@ -231,7 +242,10 @@ fn main() {
         let hex = match rpc_result(&resp) {
             Some(x) => x,
             None => {
-                eprintln!("h{h}: no body ({})", resp.chars().take(100).collect::<String>());
+                eprintln!(
+                    "h{h}: no body ({})",
+                    resp.chars().take(100).collect::<String>()
+                );
                 refused += 1;
                 continue;
             }

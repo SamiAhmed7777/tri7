@@ -49,7 +49,7 @@ use crate::legacy::{sha256d, Hash};
 use rusqlite::Connection;
 use secp256k1::ecdh::shared_secret_point;
 use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
-use secp256k1::{Message, PublicKey, SecretKey, Secp256k1};
+use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -216,12 +216,7 @@ impl Aes256 {
         for i in 8..60 {
             let mut t = w[i - 1];
             if i % 8 == 0 {
-                t = [
-                    sbox(t[1]),
-                    sbox(t[2]),
-                    sbox(t[3]),
-                    sbox(t[0]),
-                ];
+                t = [sbox(t[1]), sbox(t[2]), sbox(t[3]), sbox(t[0])];
                 t[0] ^= rcon;
                 rcon = xtime(rcon);
             } else if i % 8 == 4 {
@@ -467,9 +462,8 @@ pub fn lz4_decompress(src: &[u8], dst_cap: usize) -> Result<Vec<u8>, String> {
 pub fn lz4_compress(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len() + src.len() / 255 + 16);
     let n = src.len();
-    let read32 = |i: usize| -> u32 {
-        u32::from_le_bytes([src[i], src[i + 1], src[i + 2], src[i + 3]])
-    };
+    let read32 =
+        |i: usize| -> u32 { u32::from_le_bytes([src[i], src[i + 1], src[i + 2], src[i + 3]]) };
     let hash = |v: u32| -> usize { ((v.wrapping_mul(2654435761)) >> 18) as usize };
     let mut table = vec![usize::MAX; 1 << 14];
     let mut ip = 0usize;
@@ -479,10 +473,7 @@ pub fn lz4_compress(src: &[u8]) -> Vec<u8> {
         let h = hash(read32(ip));
         let candidate = table[h];
         table[h] = ip;
-        if candidate != usize::MAX
-            && candidate + 65536 > ip
-            && read32(candidate) == read32(ip)
-        {
+        if candidate != usize::MAX && candidate + 65536 > ip && read32(candidate) == read32(ip) {
             // extend match forward
             let mut ml = 4usize;
             while ip + ml < n && src[candidate + ml] == src[ip + ml] {
@@ -539,9 +530,8 @@ fn xxh32(data: &[u8], seed: u32) -> u32 {
     const P3: u32 = 3266489917;
     const P4: u32 = 668265263;
     const P5: u32 = 374761393;
-    let rd32 = |i: usize| -> u32 {
-        u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]])
-    };
+    let rd32 =
+        |i: usize| -> u32 { u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) };
     let rotl = |x: u32, r: u32| x.rotate_left(r);
     let mut len = data.len();
     let mut i = 0usize;
@@ -618,7 +608,11 @@ impl SecureMessage {
 
     pub fn from_wire(wire: &[u8]) -> Result<SecureMessage, String> {
         if wire.len() < SMSG_HDR_LEN {
-            return Err(format!("smsg wire: {} < header {}", wire.len(), SMSG_HDR_LEN));
+            return Err(format!(
+                "smsg wire: {} < header {}",
+                wire.len(),
+                SMSG_HDR_LEN
+            ));
         }
         let n_payload = u32::from_le_bytes([wire[100], wire[101], wire[102], wire[103]]) as usize;
         if wire.len() != SMSG_HDR_LEN + n_payload {
@@ -778,8 +772,8 @@ pub fn recover_compact(sig65: &[u8; 65], msg_hash: &Hash) -> Result<Vec<u8>, Str
     if !(27..35).contains(&nv) {
         return Err(format!("compact sig: bad header {}", nv));
     }
-    let recid = RecoveryId::from_i32((nv - 27) & 3)
-        .map_err(|_| "compact sig: bad recid".to_string())?;
+    let recid =
+        RecoveryId::from_i32((nv - 27) & 3).map_err(|_| "compact sig: bad recid".to_string())?;
     let sig = RecoverableSignature::from_compact(&sig65[1..65], recid)
         .map_err(|e| format!("compact sig: {}", e))?;
     let m = Message::from_digest(*msg_hash);
@@ -1169,8 +1163,8 @@ impl MessageStore {
     pub fn open(dir: &Path) -> Result<MessageStore, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {}", dir.display(), e))?;
         let path = dir.join("smsg.dat");
-        let conn = Connection::open(&path)
-            .map_err(|e| format!("open {}: {}", path.display(), e))?;
+        let conn =
+            Connection::open(&path).map_err(|e| format!("open {}: {}", path.display(), e))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS messages (
@@ -1204,16 +1198,14 @@ impl MessageStore {
                 return Err(format!("smsg schema migrate: {}", e));
             }
         }
-        Ok(MessageStore { conn: std::sync::Mutex::new(conn) })
+        Ok(MessageStore {
+            conn: std::sync::Mutex::new(conn),
+        })
     }
 
     fn key_of(folder: u16, t: &Token) -> Vec<u8> {
         let mut k = Vec::with_capacity(18);
-        k.extend_from_slice(if folder == FOLDER_INBOX {
-            b"im"
-        } else {
-            b"om"
-        });
+        k.extend_from_slice(if folder == FOLDER_INBOX { b"im" } else { b"om" });
         k.extend_from_slice(&t.timestamp.to_le_bytes());
         k.extend_from_slice(&t.sample);
         k
@@ -1221,9 +1213,7 @@ impl MessageStore {
 
     pub fn insert(&self, folder: u16, msg: &StoredMessage) -> Result<bool, String> {
         let t = Token {
-            timestamp: i64::from_le_bytes(
-                msg.key[2..10].try_into().map_err(|_| "key ts")?,
-            ),
+            timestamp: i64::from_le_bytes(msg.key[2..10].try_into().map_err(|_| "key ts")?),
             sample: msg.key[10..18].try_into().map_err(|_| "key sample")?,
         };
         let _ = t;
@@ -1333,7 +1323,12 @@ impl MessageStore {
 
     /// Insert/lookup sender public keys learned from received messages
     /// (SecureMsgInsertAddress / SecureMsgGetStoredKey).
-    pub fn insert_pubkey(&self, hash160: &[u8; 20], pubkey: &[u8], now: i64) -> Result<bool, String> {
+    pub fn insert_pubkey(
+        &self,
+        hash160: &[u8; 20],
+        pubkey: &[u8],
+        now: i64,
+    ) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap();
         let n = conn
             .execute(
@@ -1362,12 +1357,17 @@ impl MessageStore {
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
             .map_err(|e| format!("smsg get_setting: {}", e))?;
-        let mut rows = stmt.query([key]).map_err(|e| format!("smsg get_setting: {}", e))?;
+        let mut rows = stmt
+            .query([key])
+            .map_err(|e| format!("smsg get_setting: {}", e))?;
         if let Some(r) = rows
             .next()
             .map_err(|e| format!("smsg get_setting: {}", e))?
         {
-            Ok(Some(r.get::<_, String>(0).map_err(|e| format!("smsg get_setting row: {}", e))?))
+            Ok(Some(
+                r.get::<_, String>(0)
+                    .map_err(|e| format!("smsg get_setting row: {}", e))?,
+            ))
         } else {
             Ok(None)
         }
@@ -1381,11 +1381,11 @@ impl MessageStore {
         let mut rows = stmt
             .query([hash160])
             .map_err(|e| format!("smsg lookup: {}", e))?;
-        if let Some(r) = rows
-            .next()
-            .map_err(|e| format!("smsg lookup: {}", e))?
-        {
-            Ok(Some(r.get::<_, Vec<u8>>(0).map_err(|e| format!("smsg row: {}", e))?))
+        if let Some(r) = rows.next().map_err(|e| format!("smsg lookup: {}", e))? {
+            Ok(Some(
+                r.get::<_, Vec<u8>>(0)
+                    .map_err(|e| format!("smsg row: {}", e))?,
+            ))
         } else {
             Ok(None)
         }
@@ -1482,10 +1482,7 @@ mod tests {
         ];
         let mut ct = pt;
         Aes256::new(&key).encrypt_block(&mut ct);
-        assert_eq!(
-            hex(&ct),
-            "8ea2b7ca516745bfeafc49904b496089"
-        );
+        assert_eq!(hex(&ct), "8ea2b7ca516745bfeafc49904b496089");
         let mut back = ct;
         Aes256::new(&key).decrypt_block(&mut back);
         assert_eq!(back, pt);
@@ -1700,7 +1697,9 @@ mod tests {
         assert!(buckets.contains_key(&bt));
         assert_eq!(buckets[&bt].tokens.len(), 1);
         // sender pubkey learned
-        assert!(store.insert_pubkey(&address::hash160(&alice.pubkey), &alice.pubkey, now).unwrap());
+        assert!(store
+            .insert_pubkey(&address::hash160(&alice.pubkey), &alice.pubkey, now)
+            .unwrap());
         assert!(!store
             .insert_pubkey(&address::hash160(&alice.pubkey), &alice.pubkey, now)
             .unwrap());
@@ -1747,7 +1746,14 @@ mod tests {
         let row_key = [9u8; 18];
         let sealed = seal_outbox_keys(&alice.secret, &row_key, &key_e, &key_m);
         assert_eq!(sealed.len(), 64);
-        assert_ne!(sealed, key_e.iter().chain(key_m.iter()).copied().collect::<Vec<u8>>());
+        assert_ne!(
+            sealed,
+            key_e
+                .iter()
+                .chain(key_m.iter())
+                .copied()
+                .collect::<Vec<u8>>()
+        );
         let (ke, km) = unseal_outbox_keys(&alice.secret, &row_key, &sealed).unwrap();
         assert_eq!(ke, key_e);
         assert_eq!(km, key_m);
@@ -1800,8 +1806,8 @@ mod tests {
         assert_eq!(out_rows.len(), 1);
         assert_eq!(out_rows[0].ekey, sealed);
         // the persisted seal still opens to the same keys -> same plaintext
-        let (ke, km) = unseal_outbox_keys(&alice.secret, &out_rows[0].key, &out_rows[0].ekey)
-            .unwrap();
+        let (ke, km) =
+            unseal_outbox_keys(&alice.secret, &out_rows[0].key, &out_rows[0].ekey).unwrap();
         let dm = smsg_decrypt_with_keys(&out_rows[0].data, &ke, &km).unwrap();
         assert_eq!(dm.plaintext, "sealed row");
         let in_rows = store.list(FOLDER_INBOX).unwrap();

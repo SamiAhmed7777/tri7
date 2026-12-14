@@ -153,7 +153,9 @@ fn main() {
     }
 
     for (k, v) in &pairs {
-        let Some((section, suffix)) = split_key(k) else { continue };
+        let Some((section, suffix)) = split_key(k) else {
+            continue;
+        };
         match section {
             // key: suffix = 33-byte pubkey; value = 32-byte secret + flag
             "key" if suffix.len() == 33 && v.len() >= 39 => {

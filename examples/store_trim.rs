@@ -35,13 +35,18 @@ fn main() {
         std::process::exit(2);
     }
     let len_before = std::fs::metadata(&blk).map(|m| m.len()).unwrap_or(0);
-    let cache = blk.parent().unwrap_or(std::path::Path::new(".")).join("trim_index");
+    let cache = blk
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("trim_index");
     let store = tri7_core::blockindex::BlockStore::new(Some(blk.clone()), Some(cache));
     // wait for the index build (bounded)
     let deadline = Instant::now() + Duration::from_secs(600);
     loop {
         match store.status() {
-            tri7_core::blockindex::StoreStatus::Ready { frames, heights_ok, .. } => {
+            tri7_core::blockindex::StoreStatus::Ready {
+                frames, heights_ok, ..
+            } => {
                 eprintln!("index ready: {} frames, heights_ok={}", frames, heights_ok);
                 break;
             }

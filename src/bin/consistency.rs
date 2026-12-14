@@ -63,11 +63,7 @@ fn main() {
     let mut outpoints: HashSet<String> = HashSet::new();
     let mut dupes = 0usize;
     let mut backwards = 0usize;
-    let mut by_height: Vec<(u64, u32)> = cache
-        .rows
-        .iter()
-        .map(|r| (r.height, r.time))
-        .collect();
+    let mut by_height: Vec<(u64, u32)> = cache.rows.iter().map(|r| (r.height, r.time)).collect();
     by_height.sort();
     for w in by_height.windows(2) {
         // blocks are monotone in time on this chain; a 2nd-granularity
@@ -89,7 +85,10 @@ fn main() {
     println!("date regressions across heights: {}", backwards);
     println!("duplicate rows: {}", dupes);
     if backwards > 0 {
-        failures.push(format!("{} rows have a date that moves backwards", backwards));
+        failures.push(format!(
+            "{} rows have a date that moves backwards",
+            backwards
+        ));
     }
     if dupes > 0 {
         failures.push(format!("{} duplicate history rows", dupes));
@@ -230,9 +229,7 @@ fn main() {
         store_handle.spawn_build(oracle);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while std::time::Instant::now() < deadline {
-            if let tri7_core::blockindex::StoreStatus::Ready { .. } =
-                store_handle.status()
-            {
+            if let tri7_core::blockindex::StoreStatus::Ready { .. } = store_handle.status() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -269,7 +266,11 @@ fn main() {
                 }
             }
         }
-        println!("store spot-check: {}/{} heights resolve", checked, checked + bad);
+        println!(
+            "store spot-check: {}/{} heights resolve",
+            checked,
+            checked + bad
+        );
         if bad > 0 {
             failures.push(format!("{} sampled heights missing from the store", bad));
         }
@@ -289,9 +290,10 @@ fn main() {
 }
 
 fn rpc(port: &str, method: &str, params: &str) -> Result<serde_json::Value, String> {
-    let mut s = TcpStream::connect(format!("127.0.0.1:{}", port))
-        .map_err(|e| format!("connect: {}", e))?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok();
+    let mut s =
+        TcpStream::connect(format!("127.0.0.1:{}", port)).map_err(|e| format!("connect: {}", e))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .ok();
     let body = format!(
         "{{\"jsonrpc\":\"1.0\",\"id\":\"consistency\",\"method\":\"{}\",\"params\":{}}}",
         method, params
@@ -314,5 +316,6 @@ fn rpc(port: &str, method: &str, params: &str) -> Result<serde_json::Value, Stri
     }
     let text = String::from_utf8_lossy(&buf);
     let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    serde_json::from_str(body).map_err(|e| format!("parse: {} ({})", e, &body[..body.len().min(120)]))
+    serde_json::from_str(body)
+        .map_err(|e| format!("parse: {} ({})", e, &body[..body.len().min(120)]))
 }

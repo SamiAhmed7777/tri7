@@ -5456,3 +5456,38 @@ fn header_is_honest_about_a_hung_node() {
     st.debug_info = None;
     assert_eq!(st.daemon_sync_display(), (0.0, "Starting your node…".to_string()));
 }
+
+#[test]
+fn embedded_i2p_lifecycle_is_idempotent_and_rejects_conflicting_paths() {
+    use super::embedded_i2p::{EmbeddedI2pLifecycle, StartDisposition};
+    use std::path::PathBuf;
+
+    let mut lifecycle = EmbeddedI2pLifecycle::default();
+    let data = PathBuf::from("wallet-state/i2p");
+    let conf = data.join("i2pd.conf");
+
+    assert_eq!(
+        lifecycle.begin(&data, &conf).unwrap(),
+        StartDisposition::Started
+    );
+    assert_eq!(
+        lifecycle.begin(&data, &conf).unwrap(),
+        StartDisposition::AlreadyRunning
+    );
+    assert!(lifecycle
+        .begin(&PathBuf::from("other-state/i2p"), &conf)
+        .unwrap_err()
+        .contains("different paths"));
+    assert!(lifecycle.finish());
+    assert!(!lifecycle.finish(), "a second stop must be harmless");
+}
+
+#[cfg(feature = "embedded-i2p")]
+#[test]
+fn embedded_i2p_native_bridge_links_and_idle_stop_is_idempotent() {
+    use super::embedded_i2p::EmbeddedI2pRuntime;
+
+    assert!(!EmbeddedI2pRuntime::native_is_running());
+    EmbeddedI2pRuntime::stop_native().expect("idle stop");
+    EmbeddedI2pRuntime::stop_native().expect("second idle stop");
+}

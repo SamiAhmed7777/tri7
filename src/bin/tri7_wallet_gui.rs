@@ -173,7 +173,10 @@ fn main() {
         let (rows, note) = st.load_history_file();
         // what the Transactions table actually lists (history + live coins)
         let merged = st.merged_transaction_rows();
-        let newest = merged.first().map(|r| (r.height, r.tx_time)).unwrap_or((0, 0));
+        let newest = merged
+            .first()
+            .map(|r| (r.height, r.tx_time))
+            .unwrap_or((0, 0));
         println!(
             "merged rows: {} | newest row h{} ({})",
             merged.len(),
@@ -210,9 +213,7 @@ fn main() {
         let (_, _, _, _, _, tip_h) = st.balance_split();
         let plan = tri7_core::gui::app_state::probe_row_plan(
             merged.len(),
-            |i| {
-                merged[i].prev_kind == "coinstake" || merged[i].legacy_kind == "mined"
-            },
+            |i| merged[i].prev_kind == "coinstake" || merged[i].legacy_kind == "mined",
             |i| st.tx_row_view(&merged[i], tip_h as u32).negative,
         );
         for i in &plan {

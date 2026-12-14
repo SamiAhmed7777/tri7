@@ -52,7 +52,8 @@ fn main() -> ExitCode {
             match tri7_core::keytool::dump_wallet(&p(&args[1])) {
                 Ok((rows, n)) => {
                     let out = std::fs::File::create(&args[2]);
-                    match out.and_then(|mut f| tri7_core::keytool::write_dump(&mut f, &rows, best)) {
+                    match out.and_then(|mut f| tri7_core::keytool::write_dump(&mut f, &rows, best))
+                    {
                         Ok(()) => {
                             println!("dumped {} key(s) to {}", n, args[2]);
                             ExitCode::from(0)
@@ -69,28 +70,30 @@ fn main() -> ExitCode {
                 }
             }
         }
-        ("importwallet", 3) => match tri7_core::keytool::import_wallet(&p(&args[1]), &p(&args[2])) {
-            Ok(rep) => {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "imported": rep.imported,
-                        "skipped": rep.skipped,
-                        "failed": rep.failed,
-                        "errors": rep.errors,
-                    })
-                );
-                if rep.failed == 0 {
-                    ExitCode::from(0)
-                } else {
+        ("importwallet", 3) => {
+            match tri7_core::keytool::import_wallet(&p(&args[1]), &p(&args[2])) {
+                Ok(rep) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "imported": rep.imported,
+                            "skipped": rep.skipped,
+                            "failed": rep.failed,
+                            "errors": rep.errors,
+                        })
+                    );
+                    if rep.failed == 0 {
+                        ExitCode::from(0)
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
                     ExitCode::from(1)
                 }
             }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                ExitCode::from(1)
-            }
-        },
+        }
         ("checkwallet", 2) => match tri7_core::keytool::check_wallet(&p(&args[1])) {
             Ok(rep) => {
                 println!("{}", rep.to_json());

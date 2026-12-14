@@ -40,7 +40,9 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::wallet::{encode_keymeta_keyblob, encode_keymeta_value, create_wallet_file, WalletHandle};
+use crate::wallet::{
+    create_wallet_file, encode_keymeta_keyblob, encode_keymeta_value, WalletHandle,
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct ImportReport {
@@ -237,7 +239,10 @@ pub fn key_blob(section: &str, suffix: &[u8]) -> Vec<u8> {
 pub fn dump_bdb(path: &Path) -> Result<(String, Vec<u8>), String> {
     use std::process::Command;
     for tool in ["db5.3_dump", "db_dump"] {
-        if let Ok(out) = Command::new(tool).args(["-p", &path.display().to_string()]).output() {
+        if let Ok(out) = Command::new(tool)
+            .args(["-p", &path.display().to_string()])
+            .output()
+        {
             if out.status.success() {
                 return Ok((tool.to_string(), out.stdout));
             }
@@ -303,10 +308,7 @@ pub fn import_bdb(src: &Path, dest: &Path) -> Result<ImportReport, String> {
     let mut unparsed = 0usize;
     for (k, v) in pairs {
         match split_key(&k) {
-            Some((section, suffix)) => by_section
-                .entry(section)
-                .or_default()
-                .push((suffix, v)),
+            Some((section, suffix)) => by_section.entry(section).or_default().push((suffix, v)),
             None => unparsed += 1,
         }
     }
@@ -386,7 +388,8 @@ pub fn import_bdb(src: &Path, dest: &Path) -> Result<ImportReport, String> {
             labels.push((addr, lab));
         } else {
             r.skipped += 1;
-            r.errors.push(format!("name row for an invalid address {addr}"));
+            r.errors
+                .push(format!("name row for an invalid address {addr}"));
         }
     }
     for (suffix, value) in by_section.get("setting").cloned().unwrap_or_default() {
@@ -419,8 +422,7 @@ pub fn import_bdb(src: &Path, dest: &Path) -> Result<ImportReport, String> {
             // id word. For mkey the source writer uses id 1 — any 4-byte id
             // is the same singleton record, so the FIRST one wins and the
             // canonical key (no suffix) is written.
-            let id_zero = suffix.is_empty()
-                || (suffix.len() == 1 && suffix[0] == 0);
+            let id_zero = suffix.is_empty() || (suffix.len() == 1 && suffix[0] == 0);
             let id_word = suffix.len() == 4;
             if s == "mkey" {
                 if (id_zero || id_word) && picked.is_none() {
@@ -494,7 +496,10 @@ pub fn import_bdb(src: &Path, dest: &Path) -> Result<ImportReport, String> {
                     continue;
                 }
             };
-            match wh.add_key(&secret, label_of.get(&addr).map(|s| s.as_str()).unwrap_or("")) {
+            match wh.add_key(
+                &secret,
+                label_of.get(&addr).map(|s| s.as_str()).unwrap_or(""),
+            ) {
                 Ok(_) => r.keys += 1,
                 Err(e) => {
                     r.errors.push(format!("add_key {addr}: {e}"));
@@ -682,7 +687,10 @@ pub fn import_bdb(src: &Path, dest: &Path) -> Result<ImportReport, String> {
                 if present != 1 {
                     return Err(format!(
                         "encrypted wallet: ckey row for {} missing after import",
-                        pubkey.iter().map(|b| format!("{:02x}", b)).collect::<String>()
+                        pubkey
+                            .iter()
+                            .map(|b| format!("{:02x}", b))
+                            .collect::<String>()
                     ));
                 }
             }
@@ -912,7 +920,9 @@ pub fn auto_convert_in_place(path: &Path) -> Result<AutoConvert, String> {
         };
         if count(b"ckey") != report.encrypted_keys as i64 {
             let _ = std::fs::remove_dir_all(&scratch);
-            return Err("auto-migration encrypted key census mismatch — nothing was changed".into());
+            return Err(
+                "auto-migration encrypted key census mismatch — nothing was changed".into(),
+            );
         }
         if count(b"mkey") != 1 {
             let _ = std::fs::remove_dir_all(&scratch);
@@ -938,7 +948,9 @@ pub fn auto_convert_in_place(path: &Path) -> Result<AutoConvert, String> {
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::rename(&aside, path);
         let _ = std::fs::remove_dir_all(&scratch);
-        return Err(format!("install the SQLite wallet: {e} (original restored)"));
+        return Err(format!(
+            "install the SQLite wallet: {e} (original restored)"
+        ));
     }
     let _ = std::fs::remove_dir_all(&scratch);
     Ok(AutoConvert::Converted(report))
@@ -1057,8 +1069,7 @@ mod tests {
 
         // 2. the SAME rows, re-serialized into a real BDB file
         let bdb = dir.join("legacy.dat");
-        write_bdb(read_all_rows(&sql).expect("read source rows"), &bdb)
-            .expect("build bdb fixture");
+        write_bdb(read_all_rows(&sql).expect("read source rows"), &bdb).expect("build bdb fixture");
         assert!(is_bdb_wallet(&bdb), "fixture must be a real BDB file");
 
         // 3. production import
@@ -1225,10 +1236,7 @@ mod tests {
         write_bdb(
             vec![
                 (key_blob("key", &key_suffix), key_value),
-                (
-                    key_blob("script", &script_id.to_vec()),
-                    script_value,
-                ),
+                (key_blob("script", &script_id.to_vec()), script_value),
             ],
             &bdb,
         )

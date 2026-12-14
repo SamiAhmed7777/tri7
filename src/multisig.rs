@@ -20,7 +20,7 @@
 //! All signatures produced here are SIGHASH_ALL (nHashType = 1) — the only
 //! hashtype the legacy wallet's SignSignature passes.
 
-use crate::spend::{push_data, signature_hash, sign_msg, SIGHASH_ALL};
+use crate::spend::{push_data, sign_msg, signature_hash, SIGHASH_ALL};
 
 /// OP_1..OP_16 (script.h opcodetype): small-int encodings used for m and n.
 pub const OP_1: u8 = 0x51;
@@ -62,7 +62,10 @@ pub fn redeem_script(m: u8, pubkeys: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         ));
     }
     if n > 16 {
-        return Err(format!("too many keys supplied (got {}, but only 16 are allowed)", n));
+        return Err(format!(
+            "too many keys supplied (got {}, but only 16 are allowed)",
+            n
+        ));
     }
     for (i, pk) in pubkeys.iter().enumerate() {
         secp256k1::PublicKey::from_slice(pk)
@@ -94,16 +97,24 @@ pub fn parse_multisig(script: &[u8]) -> Result<(u8, Vec<Vec<u8>>), String> {
     if script.len() < 4 {
         return Err("not a multisig script (too short)".into());
     }
-    let m = op_to_small_int(script[0])
-        .ok_or_else(|| format!("not a multisig script (first opcode {:#04x} is not OP_1..OP_16)", script[0]))?;
+    let m = op_to_small_int(script[0]).ok_or_else(|| {
+        format!(
+            "not a multisig script (first opcode {:#04x} is not OP_1..OP_16)",
+            script[0]
+        )
+    })?;
     if script[script.len() - 1] != OP_CHECKMULTISIG {
         return Err(format!(
             "not a multisig script (last opcode {:#04x} is not OP_CHECKMULTISIG)",
             script[script.len() - 1]
         ));
     }
-    let n = op_to_small_int(script[script.len() - 2])
-        .ok_or_else(|| format!("not a multisig script (opcode {:#04x} is not OP_1..OP_16)", script[script.len() - 2]))?;
+    let n = op_to_small_int(script[script.len() - 2]).ok_or_else(|| {
+        format!(
+            "not a multisig script (opcode {:#04x} is not OP_1..OP_16)",
+            script[script.len() - 2]
+        )
+    })?;
     let pushes = crate::spend::parse_pushes(&script[1..script.len() - 2])
         .map_err(|e| format!("not a multisig script (bad pubkey pushes): {}", e))?;
     if pushes.len() != n as usize {
@@ -114,7 +125,10 @@ pub fn parse_multisig(script: &[u8]) -> Result<(u8, Vec<Vec<u8>>), String> {
         ));
     }
     if m > n {
-        return Err(format!("multisig script requires m={} but only has n={} pubkeys", m, n));
+        return Err(format!(
+            "multisig script requires m={} but only has n={} pubkeys",
+            m, n
+        ));
     }
     for (i, pk) in pushes.iter().enumerate() {
         secp256k1::PublicKey::from_slice(pk)
@@ -192,10 +206,10 @@ pub fn assemble_multisig_scriptsig(
     }
     let mut s = Vec::new();
     s.push(0x00); // OP_0 — the CHECKMULTISIG dummy
-    // CHECKMULTISIG consumes exactly m signatures, and they must appear in the
-    // same relative order as their pubkeys. Pushing every signature we hold (a
-    // wallet with all n keys can sign every slot) leaves unconsumed items on the
-    // stack and makes the scriptSig larger than the fee estimate budgeted.
+                  // CHECKMULTISIG consumes exactly m signatures, and they must appear in the
+                  // same relative order as their pubkeys. Pushing every signature we hold (a
+                  // wallet with all n keys can sign every slot) leaves unconsumed items on the
+                  // stack and makes the scriptSig larger than the fee estimate budgeted.
     let mut taken = 0usize;
     for slot in sigs.iter() {
         if let Some(sig) = slot {
@@ -289,11 +303,7 @@ impl ScriptBook {
             .map_err(|e| format!("stored redeem script is not a standard multisig: {}", e))?;
         let held = self.held_keys(redeem);
         if held.len() < m as usize {
-            return Err(format!(
-                "only {} of {} required keys held",
-                held.len(),
-                m
-            ));
+            return Err(format!("only {} of {} required keys held", held.len(), m));
         }
         Ok(())
     }
@@ -338,7 +348,11 @@ mod tests {
         let pks = three_keys();
         let redeem = redeem_script(2, &pks).unwrap();
         let addr = p2sh_address(&redeem);
-        assert!(addr.starts_with('C'), "P2SH address must start with C: {}", addr);
+        assert!(
+            addr.starts_with('C'),
+            "P2SH address must start with C: {}",
+            addr
+        );
         assert_eq!(addr, p2sh_address(&redeem), "same script → same address");
         // and it is the decodescript-style base58check of the script hash
         let payload = crate::address::address_to_payload(&addr).unwrap();
@@ -364,8 +378,14 @@ mod tests {
         let (m16, b16) = parse_multisig(&redeem_script(16, &all).unwrap()).unwrap();
         assert_eq!((m16, b16.len()), (16, 16));
         // non-multisig scripts are rejected
-        assert!(parse_multisig(&[0x00, 0x51, 0xae]).is_err(), "OP_0 m is not standard");
-        assert!(parse_multisig(&[0x52, 0x21, 0x02, 0x53]).is_err(), "missing CHECKMULTISIG");
+        assert!(
+            parse_multisig(&[0x00, 0x51, 0xae]).is_err(),
+            "OP_0 m is not standard"
+        );
+        assert!(
+            parse_multisig(&[0x52, 0x21, 0x02, 0x53]).is_err(),
+            "missing CHECKMULTISIG"
+        );
         assert!(parse_multisig(&[0x52, 0x53, 0xae]).is_err(), "no pubkeys");
         // wrong count: 2-of-3 shape but OP_2 tail
         let mut bad = vec![0x52u8];
@@ -374,10 +394,16 @@ mod tests {
             bad.extend_from_slice(pk);
         }
         bad.extend_from_slice(&[0x52, 0xae]); // OP_2 tail, 3 pushes
-        assert!(parse_multisig(&bad).is_err(), "declared n must match pushes");
+        assert!(
+            parse_multisig(&bad).is_err(),
+            "declared n must match pushes"
+        );
         // junk pubkey point
         let junk = vec![vec![0x02u8; 33], vec![0x03u8; 33], vec![0x05u8; 33]];
-        assert!(redeem_script(2, &junk).is_err(), "invalid point must be rejected");
+        assert!(
+            redeem_script(2, &junk).is_err(),
+            "invalid point must be rejected"
+        );
     }
 
     #[test]
@@ -433,9 +459,15 @@ mod tests {
                 .replace(char::is_whitespace, "")
         );
         assert_eq!(redeem23.len(), 105);
-        assert_eq!(p2sh_address(&redeem23), "CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1");
+        assert_eq!(
+            p2sh_address(&redeem23),
+            "CJU8gKtn4aNBBovbywqPqZo6mjA1B1pLD1"
+        );
 
         let redeem13 = redeem_script(1, &keys).unwrap();
-        assert_eq!(p2sh_address(&redeem13), "Cc7Jwy788GFxRiW8Xza64Ra6C9Qb78maFS");
+        assert_eq!(
+            p2sh_address(&redeem13),
+            "Cc7Jwy788GFxRiW8Xza64Ra6C9Qb78maFS"
+        );
     }
 }

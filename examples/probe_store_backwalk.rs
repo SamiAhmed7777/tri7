@@ -71,7 +71,11 @@ fn main() {
         let hit = match store.block_by_hash(&cur) {
             Ok(Some(h)) => h,
             Ok(None) => {
-                println!("STOP at h{}: hash {} NOT in the store", height, hash_hex(&cur));
+                println!(
+                    "STOP at h{}: hash {} NOT in the store",
+                    height,
+                    hash_hex(&cur)
+                );
                 break;
             }
             Err(e) => {

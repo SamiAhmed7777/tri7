@@ -397,7 +397,11 @@ impl GuiSync {
     pub fn label(&self) -> String {
         let pct = (self.fraction() * 100.0) as u32;
         let eta = if self.eta_secs >= 3600 {
-            format!("{}h {:02}m", self.eta_secs / 3600, (self.eta_secs % 3600) / 60)
+            format!(
+                "{}h {:02}m",
+                self.eta_secs / 3600,
+                (self.eta_secs % 3600) / 60
+            )
         } else if self.eta_secs >= 60 {
             format!("{}m {:02}s", self.eta_secs / 60, self.eta_secs % 60)
         } else {
@@ -405,11 +409,7 @@ impl GuiSync {
         };
         format!(
             "Syncing {} / {} ({}%) · {:.0} blk/s · ETA {}",
-            self.height,
-            self.target_height,
-            pct,
-            self.blocks_per_sec,
-            eta
+            self.height, self.target_height, pct, self.blocks_per_sec, eta
         )
     }
 }
@@ -747,8 +747,9 @@ impl AppState {
         // update work dir (written by the wrapper after rc != 0). Surface it
         // once: the operator must know "install and restart" did NOT complete,
         // instead of silently running the old build believing it updated.
-        let install_failed_marker =
-            Path::new(&cfg.profile_dir).join("update").join("install-failed.marker");
+        let install_failed_marker = Path::new(&cfg.profile_dir)
+            .join("update")
+            .join("install-failed.marker");
         let mut status_log: Vec<String> = Vec::new();
         if install_failed_marker.exists() {
             let note = std::fs::read_to_string(&install_failed_marker)
@@ -761,8 +762,7 @@ impl AppState {
         }
         #[cfg(target_os = "windows")]
         if let Ok(lad) = std::env::var("LOCALAPPDATA") {
-            updater.windows_install_root =
-                Some(std::path::PathBuf::from(lad).join("Tri7Wallet"));
+            updater.windows_install_root = Some(std::path::PathBuf::from(lad).join("Tri7Wallet"));
         }
         AppState {
             cfg,
@@ -849,11 +849,7 @@ impl AppState {
         if rows.is_empty() {
             return Err("history is empty — nothing to export".into());
         }
-        let tip = self
-            .debug_info
-            .as_ref()
-            .and_then(|d| d.blocks)
-            .unwrap_or(0) as u32;
+        let tip = self.debug_info.as_ref().and_then(|d| d.blocks).unwrap_or(0) as u32;
         let dir = std::path::Path::new(&self.cfg.wallet_path)
             .parent()
             .map(|p| p.to_path_buf())
@@ -874,7 +870,12 @@ impl AppState {
             let label = self
                 .wallet
                 .as_ref()
-                .and_then(|w| w.names.iter().find(|(a, _)| a == &r.address).map(|(_, l)| l.clone()))
+                .and_then(|w| {
+                    w.names
+                        .iter()
+                        .find(|(a, _)| a == &r.address)
+                        .map(|(_, l)| l.clone())
+                })
                 .unwrap_or_default();
             out.push_str(&crate::legacy_rows::csv_line(&lrow, &label));
             out.push('\n');
@@ -1229,8 +1230,7 @@ impl AppState {
             let inputs = self.sweep_source_candidates()?;
             let tip_height = self.tip.as_ref().map(|t| t.height as u32).unwrap_or(0);
             let now = Self::now_unix_u32();
-            let (Some(flow), Some(h)) = (self.sweep_flow.as_mut(), self.wallet_rw.as_mut())
-            else {
+            let (Some(flow), Some(h)) = (self.sweep_flow.as_mut(), self.wallet_rw.as_mut()) else {
                 return Err(
                     "wallet.dat is not writable this session — seed migration refuses to \
                      proceed without its write session"
@@ -1243,14 +1243,9 @@ impl AppState {
             Ok(()) => {
                 self.drain_wallet_journal();
                 if let Err(e) = self.reload_wallet_keys() {
-                    self.status_log
-                        .push(format!("reload after prepare: {}", e));
+                    self.status_log.push(format!("reload after prepare: {}", e));
                 }
-                if let Some(p) = self
-                    .sweep_flow
-                    .as_ref()
-                    .and_then(|f| f.plan.as_ref())
-                {
+                if let Some(p) = self.sweep_flow.as_ref().and_then(|f| f.plan.as_ref()) {
                     self.status_log.push(format!(
                         "sweep plan READY (signed, not broadcast): {} inputs {} TRI → {} \
                          outputs, fee {} TRI, txid {}",
@@ -1289,8 +1284,7 @@ impl AppState {
         };
         let Some(addr) = self.live_rpc_addr() else {
             if let Some(f) = self.sweep_flow.as_mut() {
-                f.error =
-                    Some("RPC disabled in config — point the GUI at your tri7d".into());
+                f.error = Some("RPC disabled in config — point the GUI at your tri7d".into());
             }
             return;
         };
@@ -1349,8 +1343,7 @@ impl AppState {
                     txid
                 ));
                 if let Err(e) = self.refresh_chain_action() {
-                    self.status_log
-                        .push(format!("refresh after sweep: {}", e));
+                    self.status_log.push(format!("refresh after sweep: {}", e));
                 }
             }
             Err(e) => {
@@ -1365,13 +1358,15 @@ impl AppState {
                     .and_then(|f| f.broadcast_txid.clone());
                 let same_plan = prior
                     .as_ref()
-                    .map(|txid| e.contains(txid) || e.to_lowercase().contains("already") || e.to_lowercase().contains("already known") || e.to_lowercase().contains("known"))
+                    .map(|txid| {
+                        e.contains(txid)
+                            || e.to_lowercase().contains("already")
+                            || e.to_lowercase().contains("already known")
+                            || e.to_lowercase().contains("known")
+                    })
                     .unwrap_or(false);
                 if let (Some(txid), true) = (prior, same_plan) {
-                    let marker = self
-                        .wallet_rw
-                        .as_mut()
-                        .map(|h| h.mark_seed_migrated());
+                    let marker = self.wallet_rw.as_mut().map(|h| h.mark_seed_migrated());
                     if let Some(Ok(())) = marker {
                         if let Some(f) = self.sweep_flow.as_mut() {
                             f.complete(txid.clone());
@@ -1383,8 +1378,7 @@ impl AppState {
                             txid
                         ));
                         if let Err(e2) = self.refresh_chain_action() {
-                            self.status_log
-                                .push(format!("refresh after sweep: {}", e2));
+                            self.status_log.push(format!("refresh after sweep: {}", e2));
                         }
                         return;
                     }
@@ -1571,8 +1565,7 @@ impl AppState {
     /// "Skip this version" — persisted; banner stays quiet for that version.
     pub fn updater_skip_action(&mut self) {
         self.updater.skip_version();
-        self.status_log
-            .push("update: version skipped".into());
+        self.status_log.push("update: version skipped".into());
     }
 
     /// Dismiss the banner without skipping (returns on the next check).
@@ -1629,7 +1622,11 @@ impl AppState {
 
     /// One-line banner text for the view layer (None = no banner).
     pub fn updater_banner_line(&self) -> Option<String> {
-        let ver = self.updater.release.as_ref().map(|r| r.version.to_string_short());
+        let ver = self
+            .updater
+            .release
+            .as_ref()
+            .map(|r| r.version.to_string_short());
         match &self.updater.phase {
             crate::updater::UpdatePhase::Available => {
                 ver.map(|v| format!("Cryptographic Triangles {v} available"))
@@ -1672,7 +1669,11 @@ impl AppState {
                 skipped
             ),
             crate::updater::UpdatePhase::UpToDate => {
-                format!("Up to date (v{}) — checked {}", crate::updater::current_version(), checked)
+                format!(
+                    "Up to date (v{}) — checked {}",
+                    crate::updater::current_version(),
+                    checked
+                )
             }
             _ => format!(
                 "Current version: v{} — checked {}{}",
@@ -1716,8 +1717,7 @@ impl AppState {
         // SKELETON for mkey/ckey stores — the passphrase prompt on the load
         // screen unlocks them via decrypt_wallet (old encrypted wallets
         // still work).
-        let (wallet, encrypted) =
-            load_wallet_allow_encrypted(Path::new(&self.cfg.wallet_path))?;
+        let (wallet, encrypted) = load_wallet_allow_encrypted(Path::new(&self.cfg.wallet_path))?;
         // ONE-FOLDER DESIGN (Sami): the chosen folder IS the wallet
         // environment - state files live beside wallet.dat automatically.
         // Only when the user did NOT pass --state-dir explicitly (power users
@@ -1838,9 +1838,14 @@ impl AppState {
                     .or_insert_with(|| e.label.clone());
             }
         }
-        let derived = derive_wallet(dump, payloads, &wallet.scripts, &self.cfg, &tip, &|a: &str| {
-            labels.get(a).cloned()
-        })?;
+        let derived = derive_wallet(
+            dump,
+            payloads,
+            &wallet.scripts,
+            &self.cfg,
+            &tip,
+            &|a: &str| labels.get(a).cloned(),
+        )?;
         let stake = {
             // stake status wants the FINAL utxo set
             let tip2 = tip.clone();
@@ -1905,7 +1910,11 @@ impl AppState {
                      {} labels, {} settings, {} keypool entries carried; the original was kept \
                      as a .bdb-* file beside it. Legacy transaction records are rebuilt from \
                      the chain ({} not copied).",
-                    r.keys, r.encrypted_keys, r.names, r.settings, r.pool,
+                    r.keys,
+                    r.encrypted_keys,
+                    r.names,
+                    r.settings,
+                    r.pool,
                     if r.not_copied.is_empty() {
                         "nothing".to_string()
                     } else {
@@ -2108,49 +2117,51 @@ impl AppState {
         };
         let keys = self.key_map();
         let tip_height = self.tip.as_ref().map(|t| t.height as u32).unwrap_or(0);
-        self.send_result = Some(match crate::gui::state::validate_send_form_with_fee(
-            &self.send,
-            &derived,
-            &keys,
-            self.live_paytxfee_sats(),
-        ) {
-            Ok(req) => {
-                // coin-control manual pool
-                let manual = if self.send.selected.is_empty() {
-                    None
-                } else {
-                    let pool: Vec<UtxoRec> = self
-                        .send
-                        .selected
-                        .iter()
-                        .filter_map(|i| derived.utxos.get(*i).cloned())
-                        .collect();
-                    Some(pool)
-                };
-                // multisig context: the wallet's redeem scripts + every key we
-                // can sign with (wallet keys + keystore entries)
-                let book = {
-                    let scripts: Vec<([u8; 20], Vec<u8>)> = self
-                        .wallet
-                        .as_ref()
-                        .map(|w| w.scripts.clone())
-                        .unwrap_or_default();
-                    let key_vec: Vec<([u8; 32], Vec<u8>)> =
-                        keys.values().map(|(pk, s)| (*s, pk.clone())).collect();
-                    crate::multisig::ScriptBook::from_scripts(&scripts, &key_vec)
-                };
-                build_signed_send_with_book(
-                    &req,
-                    &derived,
-                    &keys,
-                    manual.as_deref(),
-                    &book,
-                    now,
-                    tip_height,
-                )
-            }
-            Err(e) => Err(e),
-        });
+        self.send_result = Some(
+            match crate::gui::state::validate_send_form_with_fee(
+                &self.send,
+                &derived,
+                &keys,
+                self.live_paytxfee_sats(),
+            ) {
+                Ok(req) => {
+                    // coin-control manual pool
+                    let manual = if self.send.selected.is_empty() {
+                        None
+                    } else {
+                        let pool: Vec<UtxoRec> = self
+                            .send
+                            .selected
+                            .iter()
+                            .filter_map(|i| derived.utxos.get(*i).cloned())
+                            .collect();
+                        Some(pool)
+                    };
+                    // multisig context: the wallet's redeem scripts + every key we
+                    // can sign with (wallet keys + keystore entries)
+                    let book = {
+                        let scripts: Vec<([u8; 20], Vec<u8>)> = self
+                            .wallet
+                            .as_ref()
+                            .map(|w| w.scripts.clone())
+                            .unwrap_or_default();
+                        let key_vec: Vec<([u8; 32], Vec<u8>)> =
+                            keys.values().map(|(pk, s)| (*s, pk.clone())).collect();
+                        crate::multisig::ScriptBook::from_scripts(&scripts, &key_vec)
+                    };
+                    build_signed_send_with_book(
+                        &req,
+                        &derived,
+                        &keys,
+                        manual.as_deref(),
+                        &book,
+                        now,
+                        tip_height,
+                    )
+                }
+                Err(e) => Err(e),
+            },
+        );
     }
 
     pub fn save_tx_hex_action(&self, path: &str) -> Result<usize, String> {
@@ -2480,9 +2491,9 @@ impl AppState {
                 // 2026-11-09 incident: a pre-field row (stake_net None) must
                 // not render the re-staked principal as income — fall back to
                 // the session's live net resolution before showing gross
-                stake_net: h.stake_net.or_else(|| {
-                    self.stake_net_cache.get(&h.txid).copied().flatten()
-                }),
+                stake_net: h
+                    .stake_net
+                    .or_else(|| self.stake_net_cache.get(&h.txid).copied().flatten()),
             });
         }
         let mut seen: std::collections::HashSet<(String, i64)> = rows
@@ -2588,7 +2599,10 @@ impl AppState {
         use crate::legacy_rows::{LegacyKind, LegacyStatus};
         let type_ok = match type_filter {
             // 1 = "Received with" (the legacy receive kinds)
-            1 => matches!(view.kind, LegacyKind::RecvWithAddress | LegacyKind::RecvFromOther),
+            1 => matches!(
+                view.kind,
+                LegacyKind::RecvWithAddress | LegacyKind::RecvFromOther
+            ),
             // 2 = "Mined" — coinbase rows, NOT stakes
             2 => matches!(view.kind, LegacyKind::Generated) && !view.is_stake,
             // 3 = "Stake reward"
@@ -2763,7 +2777,12 @@ impl AppState {
             .debug_info
             .as_ref()
             .and_then(|d| d.daemon_utxos.clone())
-            .unwrap_or_else(|| self.derived.as_ref().map(|d| d.utxos.clone()).unwrap_or_default());
+            .unwrap_or_else(|| {
+                self.derived
+                    .as_ref()
+                    .map(|d| d.utxos.clone())
+                    .unwrap_or_default()
+            });
         for u in &live {
             if u.prev_kind != "coinstake" {
                 continue;
@@ -2778,7 +2797,12 @@ impl AppState {
             .debug_info
             .as_ref()
             .and_then(|d| d.daemon_utxos.clone())
-            .unwrap_or_else(|| self.derived.as_ref().map(|d| d.utxos.clone()).unwrap_or_default());
+            .unwrap_or_else(|| {
+                self.derived
+                    .as_ref()
+                    .map(|d| d.utxos.clone())
+                    .unwrap_or_default()
+            });
         for u in &rows {
             let depth = crate::legacy_rows::depth_of(u.height as u64, tip);
             let generated = u.prev_kind == "coinbase" || u.prev_kind == "coinstake";
@@ -2895,10 +2919,7 @@ impl AppState {
                 }
             }
         }
-        (
-            Vec::new(),
-            format!("no history.json in {}", dir.display()),
-        )
+        (Vec::new(), format!("no history.json in {}", dir.display()))
     }
 
     /// Called every frame; refreshes the node data at most every 5 s while a
@@ -2965,8 +2986,12 @@ impl AppState {
     /// status-bar fields. The heavyweight debug refresh stays on its slower
     /// cadence; a new block never waits for that work before appearing.
     pub fn refresh_sync_height_action(&mut self) {
-        let Some(addr) = self.cfg.rpc_addr.clone() else { return };
-        let Ok(v) = rpc_client::rpc_call(&addr, "getsyncinfo", &[]) else { return };
+        let Some(addr) = self.cfg.rpc_addr.clone() else {
+            return;
+        };
+        let Ok(v) = rpc_client::rpc_call(&addr, "getsyncinfo", &[]) else {
+            return;
+        };
         self.apply_sync_height_value(&v);
     }
 
@@ -2980,8 +3005,12 @@ impl AppState {
         let body = v.get("body").cloned().unwrap_or(serde_json::Value::Null);
         let (height, target_height) = if syncing {
             (
-                body.get("height").and_then(|x| x.as_u64()).unwrap_or(top_height),
-                body.get("target_height").and_then(|x| x.as_u64()).unwrap_or(0),
+                body.get("height")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(top_height),
+                body.get("target_height")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0),
             )
         } else {
             (top_height, network_height.unwrap_or(top_height))
@@ -2989,7 +3018,10 @@ impl AppState {
         let sync = GuiSync {
             height,
             target_height,
-            blocks_per_sec: body.get("blocks_per_sec").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            blocks_per_sec: body
+                .get("blocks_per_sec")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0),
             eta_secs: body.get("eta_secs").and_then(|x| x.as_u64()).unwrap_or(0),
             syncing,
             network_height,
@@ -3152,24 +3184,45 @@ impl AppState {
                         if let Some(rows) = vu.as_array() {
                             let mut out: Vec<crate::gui::state::UtxoRec> = Vec::new();
                             for r in rows {
-                                let Some(txid_hex) = r.get("txid").and_then(|x| x.as_str()) else { continue };
-                                if txid_hex.len() != 64 { continue; }
+                                let Some(txid_hex) = r.get("txid").and_then(|x| x.as_str()) else {
+                                    continue;
+                                };
+                                if txid_hex.len() != 64 {
+                                    continue;
+                                }
                                 let bytes: Vec<u8> = (0..32)
-                                    .filter_map(|i| u8::from_str_radix(&txid_hex[i * 2..i * 2 + 2], 16).ok())
+                                    .filter_map(|i| {
+                                        u8::from_str_radix(&txid_hex[i * 2..i * 2 + 2], 16).ok()
+                                    })
                                     .collect();
-                                if bytes.len() != 32 { continue; }
+                                if bytes.len() != 32 {
+                                    continue;
+                                }
                                 let mut h = [0u8; 32];
                                 h.copy_from_slice(&bytes);
                                 h.reverse(); // display order -> internal order
                                 out.push(crate::gui::state::UtxoRec {
                                     txid: h,
                                     n: r.get("vout").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                                    value_sats: r.get("amount_sats").and_then(|x| x.as_i64()).unwrap_or(0),
+                                    value_sats: r
+                                        .get("amount_sats")
+                                        .and_then(|x| x.as_i64())
+                                        .unwrap_or(0),
                                     script: Vec::new(),
-                                    address: r.get("address").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                                    height: r.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                                    tx_time: r.get("tx_time").and_then(|x| x.as_i64()).unwrap_or(0) as u32,
-                                    prev_kind: r.get("prev_kind").and_then(|x| x.as_str()).unwrap_or("regular").to_string(),
+                                    address: r
+                                        .get("address")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    height: r.get("height").and_then(|x| x.as_u64()).unwrap_or(0)
+                                        as u32,
+                                    tx_time: r.get("tx_time").and_then(|x| x.as_i64()).unwrap_or(0)
+                                        as u32,
+                                    prev_kind: r
+                                        .get("prev_kind")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("regular")
+                                        .to_string(),
                                     legacy_kind: String::new(),
                                     stake_net: None,
                                 });
@@ -3223,31 +3276,55 @@ impl AppState {
                     if history_due {
                         self.last_history_fetch = Some(std::time::Instant::now());
                         if let Ok(vh) = rpc_client::rpc_call(&addr, "listwallettx", &[]) {
-                        let rows = vh
-                            .get("rows")
-                            .and_then(|r| r.as_array())
-                            .cloned()
-                            .unwrap_or_default();
-                        let mut out: Vec<crate::history::HistoryRec> = Vec::new();
-                        for r in rows {
-                            let rec = crate::history::HistoryRec {
-                                txid: r.get("txid").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                                height: r.get("height").and_then(|x| x.as_u64()).unwrap_or(0),
-                                time: r.get("time").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                                value_sats: r.get("amount_sats").and_then(|x| x.as_i64()).unwrap_or(0),
-                                address: r.get("address").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                                direction: r.get("direction").and_then(|x| x.as_str()).unwrap_or("in").to_string(),
-                                kind: r.get("kind").and_then(|x| x.as_str()).unwrap_or("regular").to_string(),
-                                spent: r.get("spent").and_then(|x| x.as_bool()).unwrap_or(false),
-                                idx: 0,
-                                legacy_kind: String::new(),
-                                coinstake: r.get("kind").and_then(|x| x.as_str()) == Some("coinstake"),
-                                stake_principal: 0,
-                                input_addresses: Vec::new(),
-                                stake_net: r.get("stake_net").and_then(|x| x.as_i64()),
-                            };
-                            out.push(rec);
-                        }
+                            let rows = vh
+                                .get("rows")
+                                .and_then(|r| r.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let mut out: Vec<crate::history::HistoryRec> = Vec::new();
+                            for r in rows {
+                                let rec = crate::history::HistoryRec {
+                                    txid: r
+                                        .get("txid")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    height: r.get("height").and_then(|x| x.as_u64()).unwrap_or(0),
+                                    time: r.get("time").and_then(|x| x.as_u64()).unwrap_or(0)
+                                        as u32,
+                                    value_sats: r
+                                        .get("amount_sats")
+                                        .and_then(|x| x.as_i64())
+                                        .unwrap_or(0),
+                                    address: r
+                                        .get("address")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    direction: r
+                                        .get("direction")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("in")
+                                        .to_string(),
+                                    kind: r
+                                        .get("kind")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("regular")
+                                        .to_string(),
+                                    spent: r
+                                        .get("spent")
+                                        .and_then(|x| x.as_bool())
+                                        .unwrap_or(false),
+                                    idx: 0,
+                                    legacy_kind: String::new(),
+                                    coinstake: r.get("kind").and_then(|x| x.as_str())
+                                        == Some("coinstake"),
+                                    stake_principal: 0,
+                                    input_addresses: Vec::new(),
+                                    stake_net: r.get("stake_net").and_then(|x| x.as_i64()),
+                                };
+                                out.push(rec);
+                            }
                             if !out.is_empty() {
                                 info.wallet_history = Some(out);
                             }
@@ -3280,11 +3357,7 @@ impl AppState {
         // Fed by the getbalance snapshot (daemon_getbalance_sats): the
         // watcher samples a balance delta on its own call and is
         // deliberately independent of the card's atomic getwalletinfo figure.
-        let syncing = info
-            .sync
-            .as_ref()
-            .map(|s| s.syncing)
-            .unwrap_or(false);
+        let syncing = info.sync.as_ref().map(|s| s.syncing).unwrap_or(false);
         if let Some(bal) = info.daemon_getbalance_sats {
             let enabled = self.options.notifications;
             let syncing = syncing || !info.reachable;
@@ -3430,7 +3503,10 @@ impl AppState {
                         "Use at least 8 characters — this passphrase guards every key.".into(),
                     );
                 }
-                Ok(("encryptwallet".into(), vec![serde_json::json!(dlg.new_pass)]))
+                Ok((
+                    "encryptwallet".into(),
+                    vec![serde_json::json!(dlg.new_pass)],
+                ))
             }
             PassphraseMode::Change => {
                 if dlg.old_pass.is_empty() {
@@ -3469,7 +3545,10 @@ impl AppState {
                 if dlg.old_pass.is_empty() {
                     return Err("Enter the current passphrase.".into());
                 }
-                Ok(("decryptwallet".into(), vec![serde_json::json!(dlg.old_pass)]))
+                Ok((
+                    "decryptwallet".into(),
+                    vec![serde_json::json!(dlg.old_pass)],
+                ))
             }
         }
     }
@@ -3483,11 +3562,10 @@ impl AppState {
             .clone()
             .ok_or("no passphrase action pending")?;
         let (method, args) = self.passphrase_request()?;
-        let addr = self
-            .live_rpc_addr()
-            .ok_or("wallet encryption needs the node: set the RPC address (tri7d listens on loopback)")?;
-        let reply = crate::gui::rpc_client::rpc_call(&addr, &method, &args)
-            .map_err(|e| e)?;
+        let addr = self.live_rpc_addr().ok_or(
+            "wallet encryption needs the node: set the RPC address (tri7d listens on loopback)",
+        )?;
+        let reply = crate::gui::rpc_client::rpc_call(&addr, &method, &args).map_err(|e| e)?;
         self.dialogs.passphrase = None;
         // the daemon owns the wallet file: re-read it so the UI reflects the
         // new state immediately (and never pretends a failed write landed)
@@ -3500,8 +3578,7 @@ impl AppState {
         Ok(match dlg.mode {
             PassphraseMode::Encrypt => "Your wallet is now encrypted with your passphrase.".into(),
             PassphraseMode::Change => {
-                "Your passphrase was changed. Use the new one next time the wallet asks."
-                    .into()
+                "Your passphrase was changed. Use the new one next time the wallet asks.".into()
             }
             PassphraseMode::Unlock => {
                 "Wallet unlocked — staking and sending work until it locks again.".into()
@@ -3542,8 +3619,8 @@ impl AppState {
     /// node is a separate process (the GUI supervises it), so the same
     /// intent travels by RPC and persists to the daemon conf.
     fn push_reserve_to_node(&mut self) -> Result<(), String> {
-        let reserve = parse_tri(&self.options.reserve)
-            .map_err(|e| format!("Reserve is not valid: {e}"))?;
+        let reserve =
+            parse_tri(&self.options.reserve).map_err(|e| format!("Reserve is not valid: {e}"))?;
         if reserve < 0 {
             return Err("Reserve must not be negative".into());
         }
@@ -3611,8 +3688,10 @@ impl AppState {
                 self.fee_pushed_to_node = true;
                 self.pushed_fee_microtri = current;
                 self.options_fee_notice = None;
-                self.status_log
-                    .push(format!("fee: node paytxfee set to {}", self.options.pay_fee));
+                self.status_log.push(format!(
+                    "fee: node paytxfee set to {}",
+                    self.options.pay_fee
+                ));
             }
             Err(e) => {
                 // the node is not up yet (or refused): keep the value local and
@@ -3674,8 +3753,8 @@ impl AppState {
         parse_tri(&self.options.pay_fee)
             .map_err(|e| format!("Pay transaction fee invalid: {}", e))?;
         // the reserve is validated the same way BEFORE anything persists
-        let _reserve_sats = parse_tri(&self.options.reserve)
-            .map_err(|e| format!("Reserve invalid: {}", e))?;
+        let _reserve_sats =
+            parse_tri(&self.options.reserve).map_err(|e| format!("Reserve invalid: {}", e))?;
         // PERSIST EVERYTHING FIRST. The node-side fee push is a best-effort
         // sync, NOT a gate: it used to abort the whole apply, so a node that
         // refused the fee (or was unreachable) left the operator unable to
@@ -3695,8 +3774,10 @@ impl AppState {
                 // to do for THIS value
                 self.fee_pushed_to_node = true;
                 self.pushed_fee_microtri = parse_tri(&self.options.pay_fee).ok();
-                self.status_log
-                    .push(format!("fee: node paytxfee set to {}", self.options.pay_fee));
+                self.status_log.push(format!(
+                    "fee: node paytxfee set to {}",
+                    self.options.pay_fee
+                ));
             }
             Err(e) => {
                 // the options ARE saved; only the node-side fee did not take.
@@ -3706,7 +3787,8 @@ impl AppState {
                 // as the node is reachable again.
                 self.fee_pushed_to_node = false;
                 self.pushed_fee_microtri = None;
-                self.status_log.push(format!("fee (saved locally, node not yet): {e}"));
+                self.status_log
+                    .push(format!("fee (saved locally, node not yet): {e}"));
                 self.options_fee_notice = Some(e);
             }
         }
@@ -3803,7 +3885,10 @@ impl AppState {
         let path = self.cfg.balances_path.clone();
         if let Err(e) = self.explorer.load_rich_list_action(Path::new(&path), top) {
             self.explorer.last_error = Some(match live_err {
-                Some(le) => format!("live daemon richlist unavailable ({}); snapshot fallback: {}", le, e),
+                Some(le) => format!(
+                    "live daemon richlist unavailable ({}); snapshot fallback: {}",
+                    le, e
+                ),
                 None => e,
             });
         }

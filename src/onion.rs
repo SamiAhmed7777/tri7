@@ -35,7 +35,7 @@
 
 use crate::legacy::{sha256d, Hash};
 use crate::smsg::{recover_compact, sign_compact};
-use secp256k1::{PublicKey, SecretKey, Secp256k1};
+use secp256k1::{PublicKey, Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -166,7 +166,11 @@ pub fn rotation_gate(
 /// state: each announced address paired with whether a live control
 /// connection is holding it right now. The caller logs `SERVING`/
 /// `NOT SERVING` from this — never a bare "stays live" claim.
-pub fn serving_set(st: &OnionState, current_live: bool, previous_live: bool) -> Vec<(String, bool)> {
+pub fn serving_set(
+    st: &OnionState,
+    current_live: bool,
+    previous_live: bool,
+) -> Vec<(String, bool)> {
     let mut out = vec![(st.current.clone(), current_live)];
     if let Some(prev) = &st.previous {
         if !prev.is_empty() && prev != &st.current {
@@ -368,7 +372,10 @@ impl ControlConn {
                 return Err(format!("control: {} {}", code, rest));
             }
             if code != 250 {
-                return Err(format!("control: unexpected status {} for {:?}", code, line));
+                return Err(format!(
+                    "control: unexpected status {} for {:?}",
+                    code, line
+                ));
             }
             let _ = sep;
             data.push(rest.to_string());
@@ -444,10 +451,7 @@ pub fn auth_line(password: Option<&str>) -> String {
 
 /// The rotation request: a NEW ed25519 v3 service publishing our P2P port.
 pub fn add_onion_line(port: u16) -> String {
-    format!(
-        "ADD_ONION NEW:ED25519-V3 Port={},127.0.0.1:{}",
-        port, port
-    )
+    format!("ADD_ONION NEW:ED25519-V3 Port={},127.0.0.1:{}", port, port)
 }
 
 /// Re-establish an EXISTING service from its stored private key (hold mode:
@@ -629,11 +633,12 @@ pub fn retire_onion(
 /// persistent, torrc-managed alternative to an ADD_ONION reply). Returns the
 /// trimmed `label.onion`; errors on anything that is not a 56-char label.
 pub fn read_hostname_file(path: &Path) -> Result<String, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
     let addr = text.trim();
-    let label = addr.strip_suffix(".onion").ok_or_else(|| {
-        format!("{}: not a .onion address", path.display())
-    })?;
+    let label = addr
+        .strip_suffix(".onion")
+        .ok_or_else(|| format!("{}: not a .onion address", path.display()))?;
     if label.len() != 56 {
         return Err(format!(
             "{}: label is {} chars, want 56",
@@ -699,8 +704,7 @@ pub fn load_or_create_identity(state_dir: &Path) -> Result<([u8; 32], String), S
 fn new_secret() -> Result<[u8; 32], String> {
     loop {
         let mut sk_bytes = [0u8; 32];
-        getrandom::getrandom(&mut sk_bytes)
-            .map_err(|e| format!("CSPRNG: {}", e))?;
+        getrandom::getrandom(&mut sk_bytes).map_err(|e| format!("CSPRNG: {}", e))?;
         if SecretKey::from_slice(&sk_bytes).is_ok() {
             return Ok(sk_bytes);
         }
@@ -742,9 +746,7 @@ fn announcement_bytes(a: &RotationAnnouncement) -> Result<Vec<u8>, String> {
     if pub33.len() != 33 {
         return Err(format!("identity_pub is {} bytes, want 33", pub33.len()));
     }
-    let mut w = Vec::with_capacity(
-        ANNOUNCE_DOMAIN.len() + 33 + 2 * (2 + 62) + 24,
-    );
+    let mut w = Vec::with_capacity(ANNOUNCE_DOMAIN.len() + 33 + 2 * (2 + 62) + 24);
     w.extend_from_slice(ANNOUNCE_DOMAIN);
     w.extend_from_slice(&pub33);
     for host in [&a.old_onion, &a.new_onion] {
@@ -776,10 +778,7 @@ pub fn sign_announcement(secret: &[u8; 32], a: &mut RotationAnnouncement) -> Res
 /// Verify the signature AND that the signer is `identity_pub`; also reject
 /// an announcement outside its validity window at `now_secs` (None skips
 /// the window check for archival verification).
-pub fn verify_announcement(
-    a: &RotationAnnouncement,
-    now_secs: Option<u64>,
-) -> Result<(), String> {
+pub fn verify_announcement(a: &RotationAnnouncement, now_secs: Option<u64>) -> Result<(), String> {
     if a.old_onion.is_empty() || a.new_onion.is_empty() {
         return Err("announcement missing onion addresses".into());
     }
@@ -899,7 +898,11 @@ mod tests {
         // tamper identity_pub (a DIFFERENT signer must not pass) — flip the
         // compressed-key prefix deterministically (02 ↔ 03)
         let mut bad = a.clone();
-        let prefix = if bad.identity_pub.starts_with("02") { "03" } else { "02" };
+        let prefix = if bad.identity_pub.starts_with("02") {
+            "03"
+        } else {
+            "02"
+        };
         bad.identity_pub = format!("{}{}", prefix, &bad.identity_pub[2..]);
         assert_ne!(bad.identity_pub, a.identity_pub);
         assert!(verify_announcement(&bad, Some(1_700_050_000)).is_err());
@@ -919,7 +922,10 @@ mod tests {
             Some((250, '-', "ServiceID=abc"))
         );
         assert_eq!(split_reply_line("250 OK"), Some((250, ' ', "OK")));
-        assert_eq!(split_reply_line("510 Unauthenticated"), Some((510, ' ', "Unauthenticated")));
+        assert_eq!(
+            split_reply_line("510 Unauthenticated"),
+            Some((510, ' ', "Unauthenticated"))
+        );
         assert_eq!(split_reply_line("garbage"), None);
         assert_eq!(split_reply_line("25x bad"), None);
 
@@ -1177,7 +1183,10 @@ mod tests {
         // no previous at all → just the current
         let mut solo = st.clone();
         solo.previous = None;
-        assert_eq!(holder_serves(&solo, false), vec![("new.onion".to_string(), true)]);
+        assert_eq!(
+            holder_serves(&solo, false),
+            vec![("new.onion".to_string(), true)]
+        );
     }
 
     /// Round-3 defect 1 (the exact graded defect): rotating a state whose

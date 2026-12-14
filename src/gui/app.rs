@@ -18,18 +18,16 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::gui::app_state::AppState;
-use crate::gui::app_state::i18n;
-use crate::gui::explorer as ex;
 use crate::gui::app_state as ap;
+use crate::gui::app_state::i18n;
+use crate::gui::app_state::AppState;
+use crate::gui::explorer as ex;
 use crate::gui::state as s;
 use crate::gui::state::{Screen, UiConfig, UtxoRec};
 use crate::gui::theme as th;
 use crate::updater::UpdatePhase as UpdatePhaseKind;
 use eframe::egui;
-use egui::{
-    Color32, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
-};
+use egui::{Color32, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -314,7 +312,10 @@ impl Tri7App {
         let (w, h, px) = s::qr_pixels(&qr, 4);
         let img_data = egui::ColorImage::from_rgba_unmultiplied(
             [w, h],
-            px.iter().flat_map(|g| [*g, *g, *g, 0xff]).collect::<Vec<_>>().as_slice(),
+            px.iter()
+                .flat_map(|g| [*g, *g, *g, 0xff])
+                .collect::<Vec<_>>()
+                .as_slice(),
         );
         let handle = ctx.load_texture(key.clone(), img_data, TextureOptions::NEAREST);
         self.tex.insert(key, handle.clone());
@@ -409,9 +410,7 @@ impl Tri7App {
         // subtle 1 px BRAND_RED bottom rule at 35% opacity
         egui::TopBottomPanel::top("wHeaderRule")
             .exact_height(1.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgba_unmultiplied(
-                0xE6, 0x24, 0x0A, 89,
-            )))
+            .frame(egui::Frame::none().fill(Color32::from_rgba_unmultiplied(0xE6, 0x24, 0x0A, 89)))
             .show(ctx, |_ui| {});
     }
 
@@ -580,7 +579,8 @@ impl Tri7App {
                     egui::pos2(rect.right() - 1.0, rect.top()),
                     egui::pos2(rect.right(), rect.bottom()),
                 );
-                ui.painter().rect_filled(edge, Rounding::ZERO, th::BORDER_SUBTLE);
+                ui.painter()
+                    .rect_filled(edge, Rounding::ZERO, th::BORDER_SUBTLE);
             });
     }
 
@@ -590,7 +590,11 @@ impl Tri7App {
         let selected = self.st.screen == screen;
         let badge = if screen == Screen::Messages {
             let n = self.st.messages.unread_count();
-            if n > 0 { Some(n) } else { None }
+            if n > 0 {
+                Some(n)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1085,8 +1089,11 @@ impl Tri7App {
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         let lang = self.st.options.language;
-                        if th::primary_button(ui, i18n::tr(lang, crate::gui::plain_words::CREATE_WALLET))
-                            .clicked()
+                        if th::primary_button(
+                            ui,
+                            i18n::tr(lang, crate::gui::plain_words::CREATE_WALLET),
+                        )
+                        .clicked()
                         {
                             flow.begin_create();
                         }
@@ -1238,8 +1245,7 @@ impl Tri7App {
                     });
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Passphrase (optional):")
-                                .color(th::TEXT_SECONDARY),
+                            egui::RichText::new("Passphrase (optional):").color(th::TEXT_SECONDARY),
                         );
                         th::text_input(ui, 320.0, &mut flow.passphrase);
                     });
@@ -1404,8 +1410,7 @@ impl Tri7App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
-                        if th::primary_button(ui, "Create a new seed phrase (24 words)").clicked()
-                        {
+                        if th::primary_button(ui, "Create a new seed phrase (24 words)").clicked() {
                             flow.begin_create();
                         }
                         if ui.button("Use an existing seed phrase").clicked() {
@@ -1443,8 +1448,7 @@ impl Tri7App {
                             match arboard::Clipboard::new() {
                                 Ok(mut cb) => {
                                     if let Err(e) = cb.set_text(words.clone()) {
-                                        flow.error =
-                                            Some(format!("clipboard copy failed: {}", e));
+                                        flow.error = Some(format!("clipboard copy failed: {}", e));
                                     }
                                 }
                                 Err(e) => {
@@ -1543,8 +1547,7 @@ impl Tri7App {
                     });
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Passphrase (optional):")
-                                .color(th::TEXT_SECONDARY),
+                            egui::RichText::new("Passphrase (optional):").color(th::TEXT_SECONDARY),
                         );
                         th::text_input(ui, 320.0, &mut flow.passphrase);
                     });
@@ -1574,8 +1577,7 @@ impl Tri7App {
                          for YOUR review. Nothing is broadcast from this step.",
                     );
                     ui.add_space(10.0);
-                    if th::primary_button_large(ui, "Verify backup & build sweep plan").clicked()
-                    {
+                    if th::primary_button_large(ui, "Verify backup & build sweep plan").clicked() {
                         flow.error = None;
                         self.st.sweep_flow = Some(std::mem::take(&mut flow));
                         self.st.sweep_prepare_action();
@@ -1616,63 +1618,83 @@ impl Tri7App {
                                 .num_columns(2)
                                 .spacing([12.0, 6.0])
                                 .show(ui, |ui| {
-                                    ui.label(egui::RichText::new("Amount swept:")
-                                        .color(th::TEXT_SECONDARY));
-                                    ui.label(egui::RichText::new(format!(
-                                        "{} {}",
-                                        s::format_tri(plan.inputs_total),
-                                        s::TICKER
-                                    ))
-                                    .monospace()
-                                    .color(th::TEXT_PRIMARY));
+                                    ui.label(
+                                        egui::RichText::new("Amount swept:")
+                                            .color(th::TEXT_SECONDARY),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {}",
+                                            s::format_tri(plan.inputs_total),
+                                            s::TICKER
+                                        ))
+                                        .monospace()
+                                        .color(th::TEXT_PRIMARY),
+                                    );
                                     ui.end_row();
-                                    ui.label(egui::RichText::new("Fee:")
-                                        .color(th::TEXT_SECONDARY));
-                                    ui.label(egui::RichText::new(format!(
-                                        "{} {} ({} bytes)",
-                                        s::format_tri(plan.fee),
-                                        s::TICKER,
-                                        plan.n_bytes
-                                    ))
-                                    .monospace()
-                                    .color(th::TEXT_PRIMARY));
+                                    ui.label(egui::RichText::new("Fee:").color(th::TEXT_SECONDARY));
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {} ({} bytes)",
+                                            s::format_tri(plan.fee),
+                                            s::TICKER,
+                                            plan.n_bytes
+                                        ))
+                                        .monospace()
+                                        .color(th::TEXT_PRIMARY),
+                                    );
                                     ui.end_row();
-                                    ui.label(egui::RichText::new("You receive:")
-                                        .color(th::TEXT_SECONDARY));
-                                    ui.label(egui::RichText::new(format!(
-                                        "{} {} across {} seed addresses",
-                                        s::format_tri(plan.inputs_total - plan.fee),
-                                        s::TICKER,
-                                        plan.outputs.len()
-                                    ))
-                                    .monospace()
-                                    .color(th::TEXT_PRIMARY));
+                                    ui.label(
+                                        egui::RichText::new("You receive:")
+                                            .color(th::TEXT_SECONDARY),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {} across {} seed addresses",
+                                            s::format_tri(plan.inputs_total - plan.fee),
+                                            s::TICKER,
+                                            plan.outputs.len()
+                                        ))
+                                        .monospace()
+                                        .color(th::TEXT_PRIMARY),
+                                    );
                                     ui.end_row();
-                                    ui.label(egui::RichText::new("Paid from:")
-                                        .color(th::TEXT_SECONDARY));
-                                    ui.label(egui::RichText::new(format!(
-                                        "{} separate coin payments — the whole balance moves \
+                                    ui.label(
+                                        egui::RichText::new("Paid from:").color(th::TEXT_SECONDARY),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} separate coin payments — the whole balance moves \
                                          at once, nothing is left behind",
-                                        plan.inputs.len()
-                                    ))
-                                    .color(th::TEXT_PRIMARY));
+                                            plan.inputs.len()
+                                        ))
+                                        .color(th::TEXT_PRIMARY),
+                                    );
                                     ui.end_row();
-                                    ui.label(egui::RichText::new("Addresses prepared:")
-                                        .color(th::TEXT_SECONDARY));
-                                    ui.label(egui::RichText::new(format!(
-                                        "{} new + {} already in this wallet ({} ready to use)",
-                                        plan.keys_inserted,
-                                        plan.keys_already_present,
-                                        flow.addresses.len()
-                                    ))
-                                    .color(th::TEXT_PRIMARY));
+                                    ui.label(
+                                        egui::RichText::new("Addresses prepared:")
+                                            .color(th::TEXT_SECONDARY),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} new + {} already in this wallet ({} ready to use)",
+                                            plan.keys_inserted,
+                                            plan.keys_already_present,
+                                            flow.addresses.len()
+                                        ))
+                                        .color(th::TEXT_PRIMARY),
+                                    );
                                     ui.end_row();
-                                    ui.label(egui::RichText::new("Payment ID:")
-                                        .color(th::TEXT_SECONDARY));
+                                    ui.label(
+                                        egui::RichText::new("Payment ID:")
+                                            .color(th::TEXT_SECONDARY),
+                                    );
                                     ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(&plan.txid_display)
-                                            .monospace()
-                                            .color(th::TEXT_PRIMARY));
+                                        ui.label(
+                                            egui::RichText::new(&plan.txid_display)
+                                                .monospace()
+                                                .color(th::TEXT_PRIMARY),
+                                        );
                                         if th::ghost_button(ui, "Copy payment ID").clicked() {
                                             ui.output_mut(|o| {
                                                 o.copied_text = plan.txid_display.clone()
@@ -1696,55 +1718,84 @@ impl Tri7App {
                                     for (i, (addr, val)) in plan.outputs.iter().enumerate() {
                                         let row = i;
                                         th::table_row(ui, row, false, w, |rui| {
-                                            th::table_cell_text(rui, 0.0, cols[0].width, &format!("{}", i + 1), false, th::TEXT_SECONDARY, true);
-                                            th::table_cell_text(rui, 30.0, cols[1].width, addr, false, th::TEXT_PRIMARY, true);
-                                            th::table_cell_text(rui, w - 170.0, cols[2].width, &format!("{} {}", s::format_tri(*val), s::TICKER), true, th::TEXT_PRIMARY, true);
+                                            th::table_cell_text(
+                                                rui,
+                                                0.0,
+                                                cols[0].width,
+                                                &format!("{}", i + 1),
+                                                false,
+                                                th::TEXT_SECONDARY,
+                                                true,
+                                            );
+                                            th::table_cell_text(
+                                                rui,
+                                                30.0,
+                                                cols[1].width,
+                                                addr,
+                                                false,
+                                                th::TEXT_PRIMARY,
+                                                true,
+                                            );
+                                            th::table_cell_text(
+                                                rui,
+                                                w - 170.0,
+                                                cols[2].width,
+                                                &format!("{} {}", s::format_tri(*val), s::TICKER),
+                                                true,
+                                                th::TEXT_PRIMARY,
+                                                true,
+                                            );
                                         });
                                     }
                                 });
                             // inputs, collapsed by default
                             let inputs = plan.inputs.clone();
-                            egui::CollapsingHeader::new(format!(
-                                "Coins moved ({})",
-                                inputs.len()
-                            ))
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                for line in &inputs {
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(format!(
-                                            "{}:{}",
-                                            truncate_chars(&line.txid_display, 18),
-                                            line.n
-                                        ))
-                                        .monospace()
-                                        .color(th::TEXT_PRIMARY));
-                                        ui.label(egui::RichText::new(format!(
-                                            "{} {}",
-                                            s::format_tri(line.value_sats),
-                                            s::TICKER
-                                        ))
-                                        .monospace()
-                                        .color(th::TEXT_SECONDARY));
-                                        if !line.address.is_empty() {
-                                            ui.label(egui::RichText::new(&line.address)
-                                                .small()
-                                                .color(th::TEXT_SECONDARY));
-                                        }
-                                    });
-                                }
-                            });
+                            egui::CollapsingHeader::new(format!("Coins moved ({})", inputs.len()))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for line in &inputs {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}:{}",
+                                                    truncate_chars(&line.txid_display, 18),
+                                                    line.n
+                                                ))
+                                                .monospace()
+                                                .color(th::TEXT_PRIMARY),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} {}",
+                                                    s::format_tri(line.value_sats),
+                                                    s::TICKER
+                                                ))
+                                                .monospace()
+                                                .color(th::TEXT_SECONDARY),
+                                            );
+                                            if !line.address.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new(&line.address)
+                                                        .small()
+                                                        .color(th::TEXT_SECONDARY),
+                                                );
+                                            }
+                                        });
+                                    }
+                                });
                             let raw = plan.tx_hex.clone();
                             egui::CollapsingHeader::new("The payment as raw data (for support)")
                                 .default_open(false)
                                 .show(ui, |ui| {
-                                    ui.add(egui::Label::new(
-                                        egui::RichText::new(&raw)
-                                            .monospace()
-                                            .small()
-                                            .color(th::TEXT_SECONDARY),
-                                    )
-                                    .wrap());
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&raw)
+                                                .monospace()
+                                                .small()
+                                                .color(th::TEXT_SECONDARY),
+                                        )
+                                        .wrap(),
+                                    );
                                     if th::ghost_button(ui, "Copy the raw data").clicked() {
                                         ui.output_mut(|o| o.copied_text = raw.clone());
                                     }
@@ -1758,7 +1809,9 @@ impl Tri7App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let clicked = primary_button_enabled(ui, true, "Broadcast sweep").clicked();
+                                    let clicked =
+                                        primary_button_enabled(ui, true, "Broadcast sweep")
+                                            .clicked();
                                     if clicked {
                                         self.st.sweep_flow = Some(std::mem::take(&mut flow));
                                         self.st.sweep_broadcast_action();
@@ -1787,12 +1840,20 @@ impl Tri7App {
                         }
                         if let Some(e) = &flow.error {
                             ui.add_space(4.0);
-                            th::inline_notice(ui, th::Notice::Error, "The network did not take it", e);
+                            th::inline_notice(
+                                ui,
+                                th::Notice::Error,
+                                "The network did not take it",
+                                e,
+                            );
                         }
                     });
                 }
             }
-            Step::PhraseAdded { keys_inserted, keys_already_present } => {
+            Step::PhraseAdded {
+                keys_inserted,
+                keys_already_present,
+            } => {
                 ui.vertical_centered(|ui| {
                     th::inline_notice(
                         ui,
@@ -1816,7 +1877,9 @@ impl Tri7App {
                     if th::primary_button(ui, "Back to wallet").clicked() {
                         consumed = true;
                         if let Err(e) = self.st.refresh_chain_action() {
-                            self.st.status_log.push(format!("refresh after phrase add: {}", e));
+                            self.st
+                                .status_log
+                                .push(format!("refresh after phrase add: {}", e));
                         }
                     }
                 });
@@ -1884,16 +1947,12 @@ impl Tri7App {
         if let Some((ver, url, body)) = notes {
             if !body.is_empty() {
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(body).size(12.0).color(th::TEXT_MUTED),
-                    )
-                    .wrap(),
+                    egui::Label::new(egui::RichText::new(body).size(12.0).color(th::TEXT_MUTED))
+                        .wrap(),
                 );
             }
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("v{ver}")).color(th::TEXT_SECONDARY),
-                );
+                ui.label(egui::RichText::new(format!("v{ver}")).color(th::TEXT_SECONDARY));
                 if th::ghost_button(ui, "View release notes").clicked() {
                     self.st.updater_view_notes_action();
                 }
@@ -1901,50 +1960,48 @@ impl Tri7App {
             });
         }
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            match &phase {
-                UpdatePhaseKind::Available => {
-                    if th::primary_button(ui, "Download & Install").clicked() {
-                        if let Err(e) = self.st.updater_download_action() {
-                            self.st.status_log.push(format!("update: {e}"));
-                        }
-                    }
-                    if th::ghost_button(ui, "Skip this version").clicked() {
-                        self.st.updater_skip_action();
-                    }
-                    if th::ghost_button(ui, "Dismiss").clicked() {
-                        self.st.updater_dismiss_action();
+        ui.horizontal(|ui| match &phase {
+            UpdatePhaseKind::Available => {
+                if th::primary_button(ui, "Download & Install").clicked() {
+                    if let Err(e) = self.st.updater_download_action() {
+                        self.st.status_log.push(format!("update: {e}"));
                     }
                 }
-                UpdatePhaseKind::Downloading { .. } => {
-                    ui.label(
-                        egui::RichText::new("verifying checksum when done…")
-                            .size(12.0)
-                            .color(th::TEXT_MUTED),
-                    );
+                if th::ghost_button(ui, "Skip this version").clicked() {
+                    self.st.updater_skip_action();
                 }
-                UpdatePhaseKind::ReadyToInstall => {
-                    if th::primary_button(ui, "Install now & restart").clicked() {
-                        match self.st.updater_install_action() {
-                            Ok(desc) => self.st.status_log.push(format!("update: {desc}")),
-                            Err(e) => self.st.status_log.push(format!("update: {e}")),
-                        }
-                    }
-                    if th::ghost_button(ui, "Skip this version").clicked() {
-                        self.st.updater_skip_action();
-                    }
+                if th::ghost_button(ui, "Dismiss").clicked() {
+                    self.st.updater_dismiss_action();
                 }
-                UpdatePhaseKind::Failed(err) => {
-                    if th::secondary_button(ui, "Retry").clicked() {
-                        self.st.updater_retry_action();
-                    }
-                    if th::ghost_button(ui, "Dismiss").clicked() {
-                        self.st.updater_dismiss_action();
-                    }
-                    let _ = err;
-                }
-                _ => {}
             }
+            UpdatePhaseKind::Downloading { .. } => {
+                ui.label(
+                    egui::RichText::new("verifying checksum when done…")
+                        .size(12.0)
+                        .color(th::TEXT_MUTED),
+                );
+            }
+            UpdatePhaseKind::ReadyToInstall => {
+                if th::primary_button(ui, "Install now & restart").clicked() {
+                    match self.st.updater_install_action() {
+                        Ok(desc) => self.st.status_log.push(format!("update: {desc}")),
+                        Err(e) => self.st.status_log.push(format!("update: {e}")),
+                    }
+                }
+                if th::ghost_button(ui, "Skip this version").clicked() {
+                    self.st.updater_skip_action();
+                }
+            }
+            UpdatePhaseKind::Failed(err) => {
+                if th::secondary_button(ui, "Retry").clicked() {
+                    self.st.updater_retry_action();
+                }
+                if th::ghost_button(ui, "Dismiss").clicked() {
+                    self.st.updater_dismiss_action();
+                }
+                let _ = err;
+            }
+            _ => {}
         });
         ui.add_space(8.0);
     }
@@ -1990,35 +2047,34 @@ impl eframe::App for Tri7App {
             if self.st.force_quit {
                 self.st.force_quit = false;
             } else {
-            let decision = self.st.close_decision(self.tray.is_some());
-            if decision == crate::gui::app_state::CloseDecision::Minimize
-                || decision == crate::gui::app_state::CloseDecision::Tray
-            {
-                // Keep the WINDOW alive (CancelClose) and minimize it. The
-                // process - and the node it supervises - keep running, so the
-                // wallet stays reachable and staking continues.
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if decision == crate::gui::app_state::CloseDecision::Tray
-                    && self.tray.is_some()
+                let decision = self.st.close_decision(self.tray.is_some());
+                if decision == crate::gui::app_state::CloseDecision::Minimize
+                    || decision == crate::gui::app_state::CloseDecision::Tray
                 {
-                    // "Minimize to the tray instead of the taskbar": the
-                    // window disappears from the taskbar entirely and the
-                    // wallet is reachable from the tray icon.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    self.st.tray_hidden = true;
-                    self.st.status_log.push(
+                    // Keep the WINDOW alive (CancelClose) and minimize it. The
+                    // process - and the node it supervises - keep running, so the
+                    // wallet stays reachable and staking continues.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    if decision == crate::gui::app_state::CloseDecision::Tray && self.tray.is_some()
+                    {
+                        // "Minimize to the tray instead of the taskbar": the
+                        // window disappears from the taskbar entirely and the
+                        // wallet is reachable from the tray icon.
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.st.tray_hidden = true;
+                        self.st.status_log.push(
                         "Triangles is still running (node + staking). Reopen from the system tray."
                             .into(),
                     );
-                } else {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    self.st.status_log.push(
-                        "Triangles is still running (node + staking). Reopen from the taskbar."
-                            .into(),
-                    );
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        self.st.status_log.push(
+                            "Triangles is still running (node + staking). Reopen from the taskbar."
+                                .into(),
+                        );
+                    }
                 }
-            }
-            // both flags off -> the window closes for real (a real quit)
+                // both flags off -> the window closes for real (a real quit)
             }
         }
 
@@ -2160,7 +2216,9 @@ impl eframe::App for Tri7App {
                         .map(|l| !l.contains(&e))
                         .unwrap_or(true)
                     {
-                        self.st.status_log.push(format!("starting the wallet's network: {}", e));
+                        self.st
+                            .status_log
+                            .push(format!("starting the wallet's network: {}", e));
                     }
                 }
                 // explorer/rich-list read the node's snapshots, not the
@@ -2248,7 +2306,6 @@ impl eframe::App for Tri7App {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Panels / pages (spec §10)
 // ---------------------------------------------------------------------------
@@ -2304,9 +2361,8 @@ impl Tri7App {
                 // 1. create — the common case, primary
                 if th::primary_button(ui, i18n::tr(lang, doors[0].label)).clicked() {
                     self.st.first_run_welcome = false;
-                    let mut flow = crate::gui::seed_flow::SeedFlow::new(
-                        self.st.cfg.wallet_path.clone(),
-                    );
+                    let mut flow =
+                        crate::gui::seed_flow::SeedFlow::new(self.st.cfg.wallet_path.clone());
                     flow.first_run = true;
                     flow.begin_create();
                     self.st.seed_flow = Some(flow);
@@ -2316,9 +2372,8 @@ impl Tri7App {
                 // 2. restore
                 if th::secondary_button(ui, i18n::tr(lang, doors[1].label)).clicked() {
                     self.st.first_run_welcome = false;
-                    let mut flow = crate::gui::seed_flow::SeedFlow::new(
-                        self.st.cfg.wallet_path.clone(),
-                    );
+                    let mut flow =
+                        crate::gui::seed_flow::SeedFlow::new(self.st.cfg.wallet_path.clone());
                     flow.first_run = true;
                     flow.begin_restore();
                     self.st.seed_flow = Some(flow);
@@ -2496,9 +2551,13 @@ impl Tri7App {
     // -----------------------------------------------------------------------
     // §10.1 Overview
     // -----------------------------------------------------------------------
-fn page_overview(&mut self, ui: &mut egui::Ui) {
+    fn page_overview(&mut self, ui: &mut egui::Ui) {
         let lang = self.st.options.language;
-        th::page_header(ui, i18n::tr(lang, "Overview"), "Wallet balance and network status");
+        th::page_header(
+            ui,
+            i18n::tr(lang, "Overview"),
+            "Wallet balance and network status",
+        );
         // The Options dialog can be closed with OK while the node-side fee
         // push still failed. The options were applied, but the operator must
         // still be told - the notice lives here because the dialog is gone.
@@ -2562,14 +2621,20 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
             .and_then(|d| d.daemon_balance_sats);
         th::card_titled(ui, "Wallet", |ui| {
             let Some(derived) = st.derived.clone() else {
-                th::empty_state(ui, None, "No wallet open yet", "Open or create one to see balances");
+                th::empty_state(
+                    ui,
+                    None,
+                    "No wallet open yet",
+                    "Open or create one to see balances",
+                );
                 return;
             };
             // UX pass 2: an empty wallet used to show five zero rows and
             // nothing else — true, and useless. Say what "no coins" means and
             // where coins come from. The rule is plain_words' (unit-tested).
             let (_sp0, _stake0, _unc0, _imm0, total0, _tip0) = st.balance_split();
-            if let Some((title, body)) = crate::gui::plain_words::empty_balance_notice(true, total0) {
+            if let Some((title, body)) = crate::gui::plain_words::empty_balance_notice(true, total0)
+            {
                 th::inline_notice(
                     ui,
                     th::Notice::Info,
@@ -2657,11 +2722,15 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr(lang, "Total:")).color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new(i18n::tr(lang, "Total:")).color(th::TEXT_SECONDARY),
+                    );
                     ui.add_space(6.0);
                     let total_tip = match &cov_label {
                         Some(lbl) => lbl.as_str(),
-                        None => "The node's whole balance (proven current by the node's coverage rule)",
+                        None => {
+                            "The node's whole balance (proven current by the node's coverage rule)"
+                        }
                     };
                     ui.label(
                         egui::RichText::new(format!("{} {}", tri, s::TICKER))
@@ -2697,8 +2766,7 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
             }
             // legacy split comes from ONE place (AppState::balance_split) so the
             // page and the headless probe can never disagree again
-            let (spendable, stake, unconfirmed, immature, total, tip_used) =
-                st.balance_split();
+            let (spendable, stake, unconfirmed, immature, total, tip_used) = st.balance_split();
             let _ = tip_used;
             let total = spendable + stake + unconfirmed + immature;
             // daemon agreement check: the daemon's total (now the atomic
@@ -2706,10 +2774,9 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
             // otherwise one side is wrong and the user deserves to know
             // which number is which
             let daemon_note = match daemon_sats {
-                Some(ds) if (ds - total).abs() > 2_000 => format!(
-                    " · node reports {} TRI",
-                    s::format_tri(ds)
-                ),
+                Some(ds) if (ds - total).abs() > 2_000 => {
+                    format!(" · node reports {} TRI", s::format_tri(ds))
+                }
                 _ => String::new(),
             };
             let _ = daemon_sats;
@@ -2790,9 +2857,18 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                             s::TICKER,
                             derived.balances.total_sats,
                             derived.utxos.len(),
-                            derived.balances.per_address.iter().filter(|a| a.sats > 0).count(),
+                            derived
+                                .balances
+                                .per_address
+                                .iter()
+                                .filter(|a| a.sats > 0)
+                                .count(),
                             derived.coverage_height,
-                            if derived.reconcile.enabled { ", live-tail reconciled" } else { ", snapshot" }
+                            if derived.reconcile.enabled {
+                                ", live-tail reconciled"
+                            } else {
+                                ", snapshot"
+                            }
                         ),
                     );
                     if !derived.reconcile.note.is_empty() {
@@ -2802,14 +2878,11 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
         }
     }
 
-
     /// Wallet actions card (backup) — spec §10.1.
     fn overview_wallet_actions(&mut self, ui: &mut egui::Ui) {
         th::card_titled(ui, "Wallet actions", |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Back up wallet to:").color(th::TEXT_SECONDARY),
-                );
+                ui.label(egui::RichText::new("Back up wallet to:").color(th::TEXT_SECONDARY));
                 th::text_input(ui, 380.0, &mut self.st.dialogs.backup_path);
                 if th::secondary_button(ui, "Back up wallet").clicked()
                     && !self.st.dialogs.backup_path.is_empty()
@@ -2948,7 +3021,11 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 let active = *st_ == step;
                 let done = *st_ < step;
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                let fill = if active || done { th::BRAND_RED } else { th::INPUT_BG };
+                let fill = if active || done {
+                    th::BRAND_RED
+                } else {
+                    th::INPUT_BG
+                };
                 ui.painter().rect_filled(rect, Rounding::same(12.0), fill);
                 let galley = ui.painter().layout_no_wrap(
                     (*num).to_string(),
@@ -2987,7 +3064,11 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
             i18n::tr(lang, "Send Coins"),
             "Choose who to pay and how much. Nothing reaches the network until you send.",
         );
-        let step = match (&self.st.send_result, &self.st.broadcast.result, self.send_step) {
+        let step = match (
+            &self.st.send_result,
+            &self.st.broadcast.result,
+            self.send_step,
+        ) {
             (_, Some(_), _) if self.send_step == SendStep::Broadcast => SendStep::Broadcast,
             (Some(Ok(_)), _, SendStep::Broadcast) => SendStep::Broadcast,
             (Some(Ok(_)), _, _) => SendStep::Review,
@@ -3015,9 +3096,7 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 .num_columns(2)
                 .spacing([12.0, 12.0])
                 .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("Send from:").color(th::TEXT_SECONDARY),
-                    );
+                    ui.label(egui::RichText::new("Send from:").color(th::TEXT_SECONDARY));
                     let funded = st.funded_addresses();
                     let from = &mut st.send.from;
                     let sel = if from.is_empty() {
@@ -3109,10 +3188,8 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                     );
                     ui.horizontal(|ui| {
                         th::text_input(ui, 180.0, &mut st.send.amount);
-                        ui.label(
-                            egui::RichText::new(s::TICKER).color(th::TEXT_SECONDARY),
-                        )
-                        .on_hover_text(i18n::tr(lang, crate::gui::plain_words::AMOUNT_HINT));
+                        ui.label(egui::RichText::new(s::TICKER).color(th::TEXT_SECONDARY))
+                            .on_hover_text(i18n::tr(lang, crate::gui::plain_words::AMOUNT_HINT));
                     });
                     ui.end_row();
                     ui.label("");
@@ -3131,11 +3208,10 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let resp = ui
-                    .add_enabled(
-                        false,
-                        egui::Button::new(egui::RichText::new("Add recipient")),
-                    );
+                let resp = ui.add_enabled(
+                    false,
+                    egui::Button::new(egui::RichText::new("Add recipient")),
+                );
                 resp.on_disabled_hover_text(
                     "Sending to several addresses at once is not available yet — send one at a \
                      time.",
@@ -3241,12 +3317,9 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 ui.add(img(&tex, Vec2::splat(16.0)));
             }
             ui.label(
-                egui::RichText::new(i18n::tr(
-                    lang,
-                    crate::gui::plain_words::LOCAL_SIGNING_LINE,
-                ))
-                .size(12.0)
-                .color(th::TEXT_SECONDARY),
+                egui::RichText::new(i18n::tr(lang, crate::gui::plain_words::LOCAL_SIGNING_LINE))
+                    .size(12.0)
+                    .color(th::TEXT_SECONDARY),
             )
             .on_hover_text(
                 "Technically: the payment is signed with your keys on this computer, then handed \
@@ -3288,19 +3361,25 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 let Some(derived) = st.derived.clone() else {
                     return;
                 };
-                ui.label(egui::RichText::new(if st.send.selected.is_empty() {
-                    "Inputs... automatically selected"
-                } else {
-                    "Inputs... manually selected"
-                })
-                .color(th::TEXT_SECONDARY));
+                ui.label(
+                    egui::RichText::new(if st.send.selected.is_empty() {
+                        "Inputs... automatically selected"
+                    } else {
+                        "Inputs... manually selected"
+                    })
+                    .color(th::TEXT_SECONDARY),
+                );
                 let mut qty = 0usize;
                 let mut amt = 0i64;
                 let w = ui.available_width();
                 let cols = [
                     th::TableCol::new("", 28.0, false),
                     th::TableCol::new("Transaction/Output", 220.0, false),
-                    th::TableCol::new("Address/Label", (w - 28.0 - 220.0 - 120.0 - 120.0).max(120.0), false),
+                    th::TableCol::new(
+                        "Address/Label",
+                        (w - 28.0 - 220.0 - 120.0 - 120.0).max(120.0),
+                        false,
+                    ),
                     th::TableCol::new("Amount", 120.0, true),
                     th::TableCol::new("Height", 120.0, true),
                 ];
@@ -3339,21 +3418,41 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                                     }
                                 });
                                 th::table_cell_text(
-                                    rui, 28.0, cols[1].width, &out_label,
-                                    false, th::TEXT_PRIMARY, true,
+                                    rui,
+                                    28.0,
+                                    cols[1].width,
+                                    &out_label,
+                                    false,
+                                    th::TEXT_PRIMARY,
+                                    true,
                                 );
                                 th::table_cell_text(
-                                    rui, 248.0, cols[2].width, &addr,
-                                    false, th::TEXT_SECONDARY, true,
+                                    rui,
+                                    248.0,
+                                    cols[2].width,
+                                    &addr,
+                                    false,
+                                    th::TEXT_SECONDARY,
+                                    true,
                                 );
                                 let x_amt = 248.0 + cols[2].width;
                                 th::table_cell_text(
-                                    rui, x_amt, cols[3].width, &amt_str,
-                                    true, th::TEXT_PRIMARY, true,
+                                    rui,
+                                    x_amt,
+                                    cols[3].width,
+                                    &amt_str,
+                                    true,
+                                    th::TEXT_PRIMARY,
+                                    true,
                                 );
                                 th::table_cell_text(
-                                    rui, x_amt + 120.0, cols[4].width, &height,
-                                    true, th::TEXT_SECONDARY, true,
+                                    rui,
+                                    x_amt + 120.0,
+                                    cols[4].width,
+                                    &height,
+                                    true,
+                                    th::TEXT_SECONDARY,
+                                    true,
                                 );
                             });
                         }
@@ -3366,20 +3465,42 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 };
                 let summary = [
                     ("Quantity", qty.to_string()),
-                    ("Bytes", built.as_ref().map(|b| b.n_bytes.to_string()).unwrap_or_else(|| "—".into())),
+                    (
+                        "Bytes",
+                        built
+                            .as_ref()
+                            .map(|b| b.n_bytes.to_string())
+                            .unwrap_or_else(|| "—".into()),
+                    ),
                     ("Amount", format!("{} {}", s::format_tri(amt), s::TICKER)),
                     ("Priority", "—".to_string()),
-                    ("Fee", built.as_ref().map(|b| format!("{} {}", s::format_tri(b.fee_sats), s::TICKER)).unwrap_or_else(|| "—".into())),
+                    (
+                        "Fee",
+                        built
+                            .as_ref()
+                            .map(|b| format!("{} {}", s::format_tri(b.fee_sats), s::TICKER))
+                            .unwrap_or_else(|| "—".into()),
+                    ),
                     ("Low Output", "—".to_string()),
-                    ("After Fee", built.as_ref().map(|b| format!("{} {}", s::format_tri(amt - b.fee_sats), s::TICKER)).unwrap_or_else(|| "—".into())),
-                    ("Change", built.as_ref().map(|b| format!("{} {}", s::format_tri(b.change_sats), s::TICKER)).unwrap_or_else(|| "—".into())),
+                    (
+                        "After Fee",
+                        built
+                            .as_ref()
+                            .map(|b| format!("{} {}", s::format_tri(amt - b.fee_sats), s::TICKER))
+                            .unwrap_or_else(|| "—".into()),
+                    ),
+                    (
+                        "Change",
+                        built
+                            .as_ref()
+                            .map(|b| format!("{} {}", s::format_tri(b.change_sats), s::TICKER))
+                            .unwrap_or_else(|| "—".into()),
+                    ),
                 ];
                 ui.horizontal_wrapped(|ui| {
                     for (k, v) in summary {
                         ui.label(egui::RichText::new(format!("{}:", k)).color(th::TEXT_SECONDARY));
-                        ui.label(
-                            egui::RichText::new(v).monospace().color(th::TEXT_PRIMARY),
-                        );
+                        ui.label(egui::RichText::new(v).monospace().color(th::TEXT_PRIMARY));
                         ui.separator();
                     }
                 });
@@ -3406,7 +3527,9 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                             .color(th::TEXT_SECONDARY),
                     );
                     ui.label(
-                        egui::RichText::new(&st.send.dest).monospace().color(th::TEXT_PRIMARY),
+                        egui::RichText::new(&st.send.dest)
+                            .monospace()
+                            .color(th::TEXT_PRIMARY),
                     );
                     ui.end_row();
                     ui.label(egui::RichText::new("They receive:").color(th::TEXT_SECONDARY));
@@ -3422,9 +3545,7 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                         .color(th::TEXT_PRIMARY),
                     );
                     ui.end_row();
-                    ui.label(
-                        egui::RichText::new("Change back to you:").color(th::TEXT_SECONDARY),
-                    );
+                    ui.label(egui::RichText::new("Change back to you:").color(th::TEXT_SECONDARY));
                     ui.label(
                         egui::RichText::new(format!(
                             "{} {}",
@@ -3437,12 +3558,9 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                     ui.end_row();
                     ui.label(egui::RichText::new("Paid from:").color(th::TEXT_SECONDARY));
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} of your addresses",
-                            b.inputs.len()
-                        ))
-                        .monospace()
-                        .color(th::TEXT_PRIMARY),
+                        egui::RichText::new(format!("{} of your addresses", b.inputs.len()))
+                            .monospace()
+                            .color(th::TEXT_PRIMARY),
                     );
                     ui.end_row();
                     ui.label(egui::RichText::new("Size:").color(th::TEXT_SECONDARY));
@@ -3475,7 +3593,10 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&raw).monospace().small().color(th::TEXT_SECONDARY),
+                            egui::RichText::new(&raw)
+                                .monospace()
+                                .small()
+                                .color(th::TEXT_SECONDARY),
                         )
                         .wrap(),
                     );
@@ -3511,8 +3632,7 @@ fn page_overview(&mut self, ui: &mut egui::Ui) {
                     // signed tx stays loaded - a second click would resubmit
                     // it. Disable + relabel on success, and the stale green
                     // notice no longer sits next to the NEXT send's review.
-                    let already_broadcast =
-                        matches!(&st.broadcast.result, Some(Ok(_)));
+                    let already_broadcast = matches!(&st.broadcast.result, Some(Ok(_)));
                     let broadcast_clicked = primary_button_enabled(
                         ui,
                         !busy && !already_broadcast,
@@ -3580,8 +3700,7 @@ fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, label: &str) -> egui
         v.active.fg_stroke = Stroke::new(1.0, Color32::BLACK);
         ui.add_enabled(
             enabled,
-            egui::Button::new(egui::RichText::new(label))
-                .min_size(Vec2::new(0.0, 36.0)),
+            egui::Button::new(egui::RichText::new(label)).min_size(Vec2::new(0.0, 36.0)),
         )
     })
     .inner
@@ -3605,8 +3724,7 @@ fn secondary_button_enabled(ui: &mut egui::Ui, enabled: bool, label: &str) -> eg
         v.active.fg_stroke = Stroke::new(1.0, th::TEXT_PRIMARY);
         ui.add_enabled(
             enabled,
-            egui::Button::new(egui::RichText::new(label))
-                .min_size(Vec2::new(0.0, 36.0)),
+            egui::Button::new(egui::RichText::new(label)).min_size(Vec2::new(0.0, 36.0)),
         )
     })
     .inner
@@ -3648,8 +3766,16 @@ impl Tri7App {
             ui.add_space(4.0);
         } else {
             let hd_line = match (
-                self.st.wallet.as_ref().map(|w| w.hd_mnemonic.clone()).unwrap_or(None),
-                self.st.wallet.as_ref().map(|w| w.hd_chain_index).unwrap_or(0),
+                self.st
+                    .wallet
+                    .as_ref()
+                    .map(|w| w.hd_mnemonic.clone())
+                    .unwrap_or(None),
+                self.st
+                    .wallet
+                    .as_ref()
+                    .map(|w| w.hd_chain_index)
+                    .unwrap_or(0),
             ) {
                 (Some(_), next) => Some(format!(
                     "{} Any coins still on this wallet's original random keys can be moved to \
@@ -3732,8 +3858,7 @@ impl Tri7App {
             // toolbar
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Name this address (optional):")
-                        .color(th::TEXT_SECONDARY),
+                    egui::RichText::new("Name this address (optional):").color(th::TEXT_SECONDARY),
                 );
                 th::text_input(ui, 220.0, &mut self.st.receive.new_address_label);
                 if th::primary_button(ui, i18n::tr(lang, pw::NEW_ADDRESS)).clicked() {
@@ -3804,13 +3929,33 @@ impl Tri7App {
                         let src2 = *source;
                         let ir = th::table_row(ui, i, selected, w, |rui| {
                             let resp = th::row_click(rui, 38.0);
-                            th::table_cell_text(rui, 0.0, cols[0].width, &lab2, false, th::TEXT_PRIMARY, false);
-                            th::table_cell_text(rui, label_w, cols[1].width, &addr2, false, th::TEXT_SECONDARY, true);
+                            th::table_cell_text(
+                                rui,
+                                0.0,
+                                cols[0].width,
+                                &lab2,
+                                false,
+                                th::TEXT_PRIMARY,
+                                false,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                label_w,
+                                cols[1].width,
+                                &addr2,
+                                false,
+                                th::TEXT_SECONDARY,
+                                true,
+                            );
                             th::table_cell_text(
                                 rui,
                                 label_w + cols[1].width,
                                 cols[2].width,
-                                if src2 == "keystore" { "GUI keystore" } else { "wallet.dat" },
+                                if src2 == "keystore" {
+                                    "GUI keystore"
+                                } else {
+                                    "wallet.dat"
+                                },
                                 false,
                                 th::TEXT_MUTED,
                                 false,
@@ -3869,10 +4014,7 @@ impl Tri7App {
                     ui.label(egui::RichText::new("Amount:").color(th::TEXT_SECONDARY));
                     ui.horizontal(|ui| {
                         th::text_input(ui, 160.0, &mut st.receive.amount);
-                        ui.checkbox(
-                            &mut st.receive.require_payment,
-                            "Request a specific amount",
-                        );
+                        ui.checkbox(&mut st.receive.require_payment, "Request a specific amount");
                     });
                     ui.end_row();
                 });
@@ -3971,9 +4113,7 @@ impl Tri7App {
                             ui.selectable_value(&mut self.ab_source_filter, i, *srcx);
                         }
                     });
-                ui.label(
-                    egui::RichText::new("New address label:").color(th::TEXT_SECONDARY),
-                );
+                ui.label(egui::RichText::new("New address label:").color(th::TEXT_SECONDARY));
                 th::text_input(ui, 180.0, &mut self.ab_new_label);
                 if th::primary_button(ui, "New address").clicked() {
                     let label = self.ab_new_label.clone();
@@ -4039,9 +4179,33 @@ impl Tri7App {
                     };
                     let ir = th::table_row(ui, i, selected, w, |rui| {
                         let resp = th::row_click(rui, 38.0);
-                        th::table_cell_text(rui, 0.0, cols[0].width, &lab, false, th::TEXT_PRIMARY, false);
-                        th::table_cell_text(rui, label_w, cols[1].width, &addr_s, false, th::TEXT_SECONDARY, true);
-                        th::table_cell_text(rui, label_w + addr_w, cols[2].width, src_name, false, th::TEXT_MUTED, false);
+                        th::table_cell_text(
+                            rui,
+                            0.0,
+                            cols[0].width,
+                            &lab,
+                            false,
+                            th::TEXT_PRIMARY,
+                            false,
+                        );
+                        th::table_cell_text(
+                            rui,
+                            label_w,
+                            cols[1].width,
+                            &addr_s,
+                            false,
+                            th::TEXT_SECONDARY,
+                            true,
+                        );
+                        th::table_cell_text(
+                            rui,
+                            label_w + addr_w,
+                            cols[2].width,
+                            src_name,
+                            false,
+                            th::TEXT_MUTED,
+                            false,
+                        );
                         (resp.clicked(), resp.double_clicked())
                     });
                     let (clicked, double_clicked) = ir.inner;
@@ -4223,7 +4387,10 @@ impl Tri7App {
                 .inner_margin(egui::Margin::same(20.0))
                 .show(ui, |ui| {
                     th::text_section(ui, "Delete address book entry?");
-                    th::text_meta(ui, &format!("{} will be removed from the GUI address book", addr));
+                    th::text_meta(
+                        ui,
+                        &format!("{} will be removed from the GUI address book", addr),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if th::secondary_button(ui, "Cancel").clicked() {
@@ -4296,7 +4463,12 @@ impl Tri7App {
                             ui.selectable_value(&mut self.tx_status_filter, i, *stx);
                         }
                     });
-                th::text_input_h(ui, 110.0, &mut self.tx_min_amount, Some(i18n::tr(lang, "Min amount (TRI)")));
+                th::text_input_h(
+                    ui,
+                    110.0,
+                    &mut self.tx_min_amount,
+                    Some(i18n::tr(lang, "Min amount (TRI)")),
+                );
                 th::text_input_h(
                     ui,
                     220.0,
@@ -4441,10 +4613,7 @@ impl Tri7App {
             hdr_cols[1] = th::TableCol::new(date_hdr, 170.0, false);
             // capture the header strip's rect from the cursor before drawing
             let hdr_top_left = ui.cursor().min;
-            let hdr_rect = egui::Rect::from_min_size(
-                hdr_top_left,
-                Vec2::new(w, 38.0),
-            );
+            let hdr_rect = egui::Rect::from_min_size(hdr_top_left, Vec2::new(w, 38.0));
             th::table_header(ui, &hdr_cols, w);
             // the Date cell sits after the 24px marker column
             let date_rect = egui::Rect::from_min_size(
@@ -4482,60 +4651,97 @@ impl Tri7App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for i in range {
                         let (orig_idx, u) = &rows[i];
-                // ONE shared render computation (page == CSV == probe)
-                let view = self.st.tx_row_view(u, tip);
-                let glyph = glyph_for(view.glyph_key);
-                let tex = glyph.as_ref();
-                // colour follows the glyph ladder (grey unconfirmed, amber
-                // confirming, green confirmed) — but OUTGOING amounts keep
-                // the red family (palette rule: received deep green vs red)
-                let color = if view.negative {
-                    th::ERROR
-                } else {
-                    match view.status {
-                        crate::legacy_rows::LegacyStatus::Confirmed => th::TX_IN_GREEN_BRIGHT,
-                        crate::legacy_rows::LegacyStatus::Confirming
-                        | crate::legacy_rows::LegacyStatus::Immature => th::TEXT_PRIMARY,
-                        crate::legacy_rows::LegacyStatus::Conflicted => th::ERROR,
-                        _ => th::TEXT_SECONDARY,
-                    }
-                };
-                let type_label = view.type_label.clone();
-                let address_cell = view.address_cell.clone();
-                let amt = view.amount_text.clone();
-                // tooltip = legacy formatTooltip (status / type / address)
-                let conf_label = view.tooltip.clone();
-                let date = fmt_unix(u.tx_time);
-                let selected = sel_idx == Some(*orig_idx);
-                let ir = th::table_row(ui, i, selected, w, |rui| {
-                    let resp = th::row_click(rui, 38.0);
-                    // the ONE status glyph: leading column, vertically centred,
-                    // with the legacy status sentence as its hover text
-                    if let Some(t) = tex {
-                        let icon_rect = egui::Rect::from_min_size(
-                            egui::pos2(rui.max_rect().left() + 4.0, rui.max_rect().top() + 11.0),
-                            Vec2::splat(16.0),
-                        );
-                        egui::Image::from_texture(egui::load::SizedTexture::new(
-                            t.id(),
-                            Vec2::splat(16.0),
-                        ))
-                        .paint_at(rui, icon_rect);
-                        // tooltip is attached to the row response below (see
-                        // resp.on_hover_text) - a separate interact() inside
-                        // the row loses the hit test to the row itself
-                        let _ = icon_rect;
-                    }
-                    th::table_cell_text(rui, 24.0, cols[1].width, &date, false, th::TEXT_SECONDARY, false);
-                    th::table_cell_text(rui, 164.0, cols[2].width, &type_label, false, th::TEXT_PRIMARY, false);
-                    th::table_cell_text(rui, 284.0, cols[3].width, &address_cell, false, th::TEXT_PRIMARY, true);
-                    th::table_cell_text(rui, 284.0 + addr_w, cols[4].width, &amt, true, color, true);
-                    resp.clone().on_hover_text(conf_label.clone());
-                    resp.clicked()
-                });
-                if ir.inner {
-                    self.tx_selected = Some(*orig_idx);
-                }
+                        // ONE shared render computation (page == CSV == probe)
+                        let view = self.st.tx_row_view(u, tip);
+                        let glyph = glyph_for(view.glyph_key);
+                        let tex = glyph.as_ref();
+                        // colour follows the glyph ladder (grey unconfirmed, amber
+                        // confirming, green confirmed) — but OUTGOING amounts keep
+                        // the red family (palette rule: received deep green vs red)
+                        let color = if view.negative {
+                            th::ERROR
+                        } else {
+                            match view.status {
+                                crate::legacy_rows::LegacyStatus::Confirmed => {
+                                    th::TX_IN_GREEN_BRIGHT
+                                }
+                                crate::legacy_rows::LegacyStatus::Confirming
+                                | crate::legacy_rows::LegacyStatus::Immature => th::TEXT_PRIMARY,
+                                crate::legacy_rows::LegacyStatus::Conflicted => th::ERROR,
+                                _ => th::TEXT_SECONDARY,
+                            }
+                        };
+                        let type_label = view.type_label.clone();
+                        let address_cell = view.address_cell.clone();
+                        let amt = view.amount_text.clone();
+                        // tooltip = legacy formatTooltip (status / type / address)
+                        let conf_label = view.tooltip.clone();
+                        let date = fmt_unix(u.tx_time);
+                        let selected = sel_idx == Some(*orig_idx);
+                        let ir = th::table_row(ui, i, selected, w, |rui| {
+                            let resp = th::row_click(rui, 38.0);
+                            // the ONE status glyph: leading column, vertically centred,
+                            // with the legacy status sentence as its hover text
+                            if let Some(t) = tex {
+                                let icon_rect = egui::Rect::from_min_size(
+                                    egui::pos2(
+                                        rui.max_rect().left() + 4.0,
+                                        rui.max_rect().top() + 11.0,
+                                    ),
+                                    Vec2::splat(16.0),
+                                );
+                                egui::Image::from_texture(egui::load::SizedTexture::new(
+                                    t.id(),
+                                    Vec2::splat(16.0),
+                                ))
+                                .paint_at(rui, icon_rect);
+                                // tooltip is attached to the row response below (see
+                                // resp.on_hover_text) - a separate interact() inside
+                                // the row loses the hit test to the row itself
+                                let _ = icon_rect;
+                            }
+                            th::table_cell_text(
+                                rui,
+                                24.0,
+                                cols[1].width,
+                                &date,
+                                false,
+                                th::TEXT_SECONDARY,
+                                false,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                164.0,
+                                cols[2].width,
+                                &type_label,
+                                false,
+                                th::TEXT_PRIMARY,
+                                false,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                284.0,
+                                cols[3].width,
+                                &address_cell,
+                                false,
+                                th::TEXT_PRIMARY,
+                                true,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                284.0 + addr_w,
+                                cols[4].width,
+                                &amt,
+                                true,
+                                color,
+                                true,
+                            );
+                            resp.clone().on_hover_text(conf_label.clone());
+                            resp.clicked()
+                        });
+                        if ir.inner {
+                            self.tx_selected = Some(*orig_idx);
+                        }
                     }
                 });
         });
@@ -4596,13 +4802,18 @@ impl Tri7App {
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("TxID:").color(th::TEXT_SECONDARY));
-                    ui.label(egui::RichText::new(&txid).monospace().color(th::TEXT_PRIMARY));
+                    ui.label(
+                        egui::RichText::new(&txid)
+                            .monospace()
+                            .color(th::TEXT_PRIMARY),
+                    );
                     ui.end_row();
                     ui.label(egui::RichText::new("Status:").color(th::TEXT_SECONDARY));
-                    ui.label(
-                        egui::RichText::new(&status_sentence)
-                            .color(if confirmed { th::SUCCESS } else { th::WARNING }),
-                    );
+                    ui.label(egui::RichText::new(&status_sentence).color(if confirmed {
+                        th::SUCCESS
+                    } else {
+                        th::WARNING
+                    }));
                     ui.end_row();
                     ui.label(egui::RichText::new("Confirmations:").color(th::TEXT_SECONDARY));
                     ui.label(egui::RichText::new(depth.to_string()).monospace());
@@ -4625,7 +4836,11 @@ impl Tri7App {
                     ui.label(
                         egui::RichText::new(&amount_text)
                             .monospace()
-                            .color(if amount_neg { th::ERROR } else { th::TX_IN_GREEN_BRIGHT }),
+                            .color(if amount_neg {
+                                th::ERROR
+                            } else {
+                                th::TX_IN_GREEN_BRIGHT
+                            }),
                     );
                     ui.end_row();
                 });
@@ -4656,7 +4871,11 @@ impl Tri7App {
     // -----------------------------------------------------------------------
     fn page_staking(&mut self, ui: &mut egui::Ui) {
         let lang = self.st.options.language;
-        th::page_header(ui, i18n::tr(lang, "Staking"), "Proof-of-stake status and wallet weight");
+        th::page_header(
+            ui,
+            i18n::tr(lang, "Staking"),
+            "Proof-of-stake status and wallet weight",
+        );
         let big_icon = self.tex(ui.ctx(), "icons/staking_off");
         let on_icon = self.tex(ui.ctx(), "icons/staking_on");
         let st = &mut self.st;
@@ -4666,7 +4885,11 @@ impl Tri7App {
         // ---- top status card ----
         th::card(ui, |ui| {
             ui.horizontal(|ui| {
-                let tex = if staking_on { on_icon.as_ref() } else { big_icon.as_ref() };
+                let tex = if staking_on {
+                    on_icon.as_ref()
+                } else {
+                    big_icon.as_ref()
+                };
                 if let Some(t) = tex {
                     ui.add(img(t, Vec2::splat(48.0)));
                 }
@@ -4802,11 +5025,7 @@ impl Tri7App {
             metric(
                 ui,
                 "Held value",
-                &format!(
-                    "{} {}",
-                    s::format_tri(spendable),
-                    s::TICKER
-                ),
+                &format!("{} {}", s::format_tri(spendable), s::TICKER),
             );
             // the live staking reserve from the node (GUI-POLISH): the
             // getstakinginfo tri7 extension carries "reservebalance"; an
@@ -4875,7 +5094,9 @@ impl Tri7App {
                         .color(th::TEXT_PRIMARY),
                     );
                     ui.end_row();
-                    ui.label(egui::RichText::new("PoS difficulty / target:").color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("PoS difficulty / target:").color(th::TEXT_SECONDARY),
+                    );
                     ui.label(
                         egui::RichText::new(format!(
                             "{} / {}",
@@ -4886,12 +5107,18 @@ impl Tri7App {
                         .color(th::TEXT_PRIMARY),
                     );
                     ui.end_row();
-                    ui.label(egui::RichText::new("Stake modifier (tip):").color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Stake modifier (tip):").color(th::TEXT_SECONDARY),
+                    );
                     ui.label(
                         egui::RichText::new(format!(
                             "{}{}",
                             live.field("modifier"),
-                            if stake.modifier_generated { " (generated)" } else { "" }
+                            if stake.modifier_generated {
+                                " (generated)"
+                            } else {
+                                ""
+                            }
                         ))
                         .monospace()
                         .color(th::TEXT_PRIMARY),
@@ -4972,7 +5199,10 @@ impl Tri7App {
                         .unwrap_or_else(|| "—".into());
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(raw).monospace().small().color(th::TEXT_SECONDARY),
+                            egui::RichText::new(raw)
+                                .monospace()
+                                .small()
+                                .color(th::TEXT_SECONDARY),
                         )
                         .wrap(),
                     );
@@ -4997,7 +5227,17 @@ impl Tri7App {
         let unread = self.st.messages.unread_count();
         ui.horizontal(|ui| {
             let tabs = [
-                (MsgTab::Inbox, format!("Inbox{}", if unread > 0 { format!(" ({})", unread) } else { String::new() })),
+                (
+                    MsgTab::Inbox,
+                    format!(
+                        "Inbox{}",
+                        if unread > 0 {
+                            format!(" ({})", unread)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                ),
                 (MsgTab::Sent, "Sent".to_string()),
                 (MsgTab::Compose, "Compose".to_string()),
             ];
@@ -5008,16 +5248,21 @@ impl Tri7App {
                 // always won and clicks never switched (Sami: "clicking
                 // inbox sent or compose nothing happens")
                 let btn = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(&label)
-                            .size(12.0)
-                            .strong()
-                            .color(if selected { th::TEXT_PRIMARY } else { th::TEXT_SECONDARY }),
-                    )
+                    egui::Button::new(egui::RichText::new(&label).size(12.0).strong().color(
+                        if selected {
+                            th::TEXT_PRIMARY
+                        } else {
+                            th::TEXT_SECONDARY
+                        },
+                    ))
                     .fill(if selected { th::DEEP_RED } else { th::PANEL_BG })
                     .stroke(egui::Stroke::new(
                         1.0,
-                        if selected { th::BRAND_RED } else { th::BORDER_SUBTLE },
+                        if selected {
+                            th::BRAND_RED
+                        } else {
+                            th::BORDER_SUBTLE
+                        },
                     )),
                 );
                 if btn.clicked() {
@@ -5125,11 +5370,34 @@ impl Tri7App {
                                             ),
                                             Vec2::splat(8.0),
                                         );
-                                        rui.painter()
-                                            .circle_filled(rect.center(), 4.0, th::BRAND_RED);
+                                        rui.painter().circle_filled(
+                                            rect.center(),
+                                            4.0,
+                                            th::BRAND_RED,
+                                        );
                                     }
-                                    th::table_cell_text(rui, 24.0, cols[1].width, &from, false, if unread { th::TEXT_PRIMARY } else { th::TEXT_SECONDARY }, true);
-                                    th::table_cell_text(rui, 284.0, cols[2].width, &preview, false, th::TEXT_PRIMARY, false);
+                                    th::table_cell_text(
+                                        rui,
+                                        24.0,
+                                        cols[1].width,
+                                        &from,
+                                        false,
+                                        if unread {
+                                            th::TEXT_PRIMARY
+                                        } else {
+                                            th::TEXT_SECONDARY
+                                        },
+                                        true,
+                                    );
+                                    th::table_cell_text(
+                                        rui,
+                                        284.0,
+                                        cols[2].width,
+                                        &preview,
+                                        false,
+                                        th::TEXT_PRIMARY,
+                                        false,
+                                    );
                                     th::table_cell_text(
                                         rui,
                                         284.0 + preview_w,
@@ -5218,8 +5486,24 @@ impl Tri7App {
                                 let selected = sel == Some(i);
                                 let ir = th::table_row(ui, i, selected, w, |rui| {
                                     let resp = th::row_click(rui, 38.0);
-                                    th::table_cell_text(rui, 24.0, cols[1].width, &to, false, th::TEXT_PRIMARY, true);
-                                    th::table_cell_text(rui, 284.0, cols[2].width, &preview, false, th::TEXT_PRIMARY, false);
+                                    th::table_cell_text(
+                                        rui,
+                                        24.0,
+                                        cols[1].width,
+                                        &to,
+                                        false,
+                                        th::TEXT_PRIMARY,
+                                        true,
+                                    );
+                                    th::table_cell_text(
+                                        rui,
+                                        284.0,
+                                        cols[2].width,
+                                        &preview,
+                                        false,
+                                        th::TEXT_PRIMARY,
+                                        false,
+                                    );
                                     th::table_cell_text(
                                         rui,
                                         284.0 + preview_w,
@@ -5251,7 +5535,12 @@ impl Tri7App {
             }
             _ => {
                 th::card(ui, |ui| {
-                    th::empty_state(ui, None, "No sent messages yet", "Sent messages will appear here");
+                    th::empty_state(
+                        ui,
+                        None,
+                        "No sent messages yet",
+                        "Sent messages will appear here",
+                    );
                 });
             }
         }
@@ -5270,7 +5559,11 @@ impl Tri7App {
         th::card_titled(ui, "Message", |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("From:").color(th::TEXT_SECONDARY));
-                ui.label(egui::RichText::new(from).monospace().color(th::TEXT_PRIMARY));
+                ui.label(
+                    egui::RichText::new(from)
+                        .monospace()
+                        .color(th::TEXT_PRIMARY),
+                );
                 ui.label(egui::RichText::new("To:").color(th::TEXT_SECONDARY));
                 ui.label(egui::RichText::new(to).monospace().color(th::TEXT_PRIMARY));
                 ui.label(egui::RichText::new(meta).small().color(th::TEXT_MUTED));
@@ -5283,10 +5576,7 @@ impl Tri7App {
                 .inner_margin(egui::Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(body).color(th::TEXT_PRIMARY),
-                        )
-                        .wrap(),
+                        egui::Label::new(egui::RichText::new(body).color(th::TEXT_PRIMARY)).wrap(),
                     );
                 });
             ui.add_space(6.0);
@@ -5567,17 +5857,22 @@ impl Tri7App {
                 // won every time and no click ever switched (Sami: "none of
                 // the tabs in options work").
                 let btn = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(*label)
-                            .size(12.0)
-                            .strong()
-                            .color(if selected { th::TEXT_PRIMARY } else { th::TEXT_SECONDARY }),
-                    )
+                    egui::Button::new(egui::RichText::new(*label).size(12.0).strong().color(
+                        if selected {
+                            th::TEXT_PRIMARY
+                        } else {
+                            th::TEXT_SECONDARY
+                        },
+                    ))
                     .min_size(Vec2::new(120.0, 30.0))
                     .fill(if selected { th::DEEP_RED } else { th::PANEL_BG })
                     .stroke(egui::Stroke::new(
                         1.0,
-                        if selected { th::BRAND_RED } else { th::BORDER_SUBTLE },
+                        if selected {
+                            th::BRAND_RED
+                        } else {
+                            th::BORDER_SUBTLE
+                        },
                     )),
                 );
                 if btn.clicked() {
@@ -5593,7 +5888,11 @@ impl Tri7App {
 
     fn page_options(&mut self, ui: &mut egui::Ui) {
         let lang = self.st.options.language;
-        th::page_header(ui, i18n::tr(lang, "Options"), "Wallet and interface preferences");
+        th::page_header(
+            ui,
+            i18n::tr(lang, "Options"),
+            "Wallet and interface preferences",
+        );
         self.options_tabs(ui);
         th::card(ui, |ui| match self.options_tab {
             0 => {
@@ -5602,10 +5901,7 @@ impl Tri7App {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("Transaction fee:")
-                                .color(th::TEXT_SECONDARY),
-                        );
+                        ui.label(egui::RichText::new("Transaction fee:").color(th::TEXT_SECONDARY));
                         ui.horizontal(|ui| {
                             th::text_input(ui, 140.0, &mut self.st.options.pay_fee);
                             ui.label(egui::RichText::new(s::TICKER).color(th::TEXT_MUTED));
@@ -5629,13 +5925,10 @@ impl Tri7App {
                         // supports the registration; an honest stub where it
                         // does not (never a checkbox that does nothing).
                         if super::autostart::supported() {
-                            ui.checkbox(
-                                &mut self.st.options.start_on_login,
-                                "yes",
-                            )
-                            .on_hover_text(
-                                "Registers the wallet to start (minimized) when you log in",
-                            );
+                            ui.checkbox(&mut self.st.options.start_on_login, "yes")
+                                .on_hover_text(
+                                    "Registers the wallet to start (minimized) when you log in",
+                                );
                         } else {
                             th::disabled_input(
                                 ui,
@@ -5675,9 +5968,7 @@ impl Tri7App {
                     if th::secondary_button(ui, "Check for updates").clicked() {
                         self.st.updater_manual_check_action();
                     }
-                    if th::ghost_button(ui, "Restore previous version")
-                        .clicked()
-                    {
+                    if th::ghost_button(ui, "Restore previous version").clicked() {
                         match self.st.updater_restore_previous_action() {
                             Ok(desc) => self.st.status_log.push(format!("update: {desc}")),
                             Err(e) => self.st.status_log.push(format!("update: {e}")),
@@ -5713,7 +6004,10 @@ impl Tri7App {
                     th::disabled_input(ui, 90.0, "—", "Not supported by this desktop shell");
                     th::disabled_input(ui, 90.0, "—", "Not supported by this desktop shell");
                 });
-                th::text_meta(ui, "Proxy enable/IP/port/version require daemon integration.");
+                th::text_meta(
+                    ui,
+                    "Proxy enable/IP/port/version require daemon integration.",
+                );
             }
             2 => {
                 // Window
@@ -5727,11 +6021,13 @@ impl Tri7App {
                 let has_tray = crate::gui::tray::platform_has_tray();
                 ui.horizontal(|ui| {
                     let mut tray = self.st.options.tray_on_close;
-                    let mut tray_edit = ui
-                        .add_enabled(
-                            has_tray,
-                            egui::Checkbox::new(&mut tray, "Minimize to the tray instead of the taskbar"),
-                        );
+                    let mut tray_edit = ui.add_enabled(
+                        has_tray,
+                        egui::Checkbox::new(
+                            &mut tray,
+                            "Minimize to the tray instead of the taskbar",
+                        ),
+                    );
                     if !has_tray {
                         tray_edit = tray_edit.on_disabled_hover_text(
                             "This build has no system tray on this platform",
@@ -5767,8 +6063,14 @@ impl Tri7App {
                         self.sync_tray_icon();
                     }
                 });
-                ui.add_enabled(false, egui::Checkbox::new(&mut { false }, "Show only a tray icon after minimizing the window"))
-                    .on_disabled_hover_text("Not supported by this desktop shell");
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(
+                        &mut { false },
+                        "Show only a tray icon after minimizing the window",
+                    ),
+                )
+                .on_disabled_hover_text("Not supported by this desktop shell");
                 th::text_meta(
                     ui,
                     "Closing the window keeps Triangles running: the node and staking continue, and the wallet is reopened from the taskbar or the system tray.",
@@ -5789,7 +6091,9 @@ impl Tri7App {
                     "Notify when coins are received (system notification)",
                 );
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(i18n::tr(lang, "Language:")).color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new(i18n::tr(lang, "Language:")).color(th::TEXT_SECONDARY),
+                    );
                     // REAL language selector (phase 1): egui dropdown over the
                     // 12-language starter set, persisted to options.json as a
                     // short code on Apply (OptionsState.language).
@@ -5823,8 +6127,7 @@ impl Tri7App {
                 // anyway. A legacy options.json may still carry tray_on_close;
                 // it is honoured (the window is minimized and the node keeps
                 // running) but it is no longer offered as a separate choice.
-                let mut quit = !self.st.options.minimize_on_close
-                    && !self.st.options.tray_on_close;
+                let mut quit = !self.st.options.minimize_on_close && !self.st.options.tray_on_close;
                 let mut minimize = !quit;
                 if ui
                     .radio(minimize, "Minimize to the taskbar on close (keep running)")
@@ -5966,7 +6269,11 @@ impl Tri7App {
                         120.0,
                         label,
                         false,
-                        if selected { th::TEXT_PRIMARY } else { th::TEXT_SECONDARY },
+                        if selected {
+                            th::TEXT_PRIMARY
+                        } else {
+                            th::TEXT_SECONDARY
+                        },
                         false,
                     );
                     true
@@ -6035,12 +6342,7 @@ impl Tri7App {
                     self.explorer_tx_view(ui);
                 } else {
                     th::card(ui, |ui| {
-                        th::empty_state(
-                            ui,
-                            None,
-                            "No transaction open",
-                            "Search a txid above",
-                        );
+                        th::empty_state(ui, None, "No transaction open", "Search a txid above");
                     });
                 }
             }
@@ -6049,12 +6351,7 @@ impl Tri7App {
                     self.explorer_address_view(ui);
                 } else {
                     th::card(ui, |ui| {
-                        th::empty_state(
-                            ui,
-                            None,
-                            "No address open",
-                            "Search an address above",
-                        );
+                        th::empty_state(ui, None, "No address open", "Search an address above");
                     });
                 }
             }
@@ -6175,10 +6472,42 @@ impl Tri7App {
                 let txid_full = hit.txid.clone();
                 let ir = th::table_row(ui, i, false, w, |rui| {
                     let resp = th::row_click(rui, 38.0);
-                    th::table_cell_text(rui, 0.0, cols[0].width, &format!("h{}", h), false, th::TEXT_SECONDARY, true);
-                    th::table_cell_text(rui, 90.0, cols[1].width, dir, false, th::TEXT_PRIMARY, false);
-                    th::table_cell_text(rui, 180.0, cols[2].width, &txid_short, false, th::TEXT_PRIMARY, true);
-                    th::table_cell_text(rui, 180.0 + txid_w, cols[3].width, &amt, true, color, true);
+                    th::table_cell_text(
+                        rui,
+                        0.0,
+                        cols[0].width,
+                        &format!("h{}", h),
+                        false,
+                        th::TEXT_SECONDARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        90.0,
+                        cols[1].width,
+                        dir,
+                        false,
+                        th::TEXT_PRIMARY,
+                        false,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        180.0,
+                        cols[2].width,
+                        &txid_short,
+                        false,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        180.0 + txid_w,
+                        cols[3].width,
+                        &amt,
+                        true,
+                        color,
+                        true,
+                    );
                     resp.clicked()
                 });
                 if ir.inner {
@@ -6232,7 +6561,9 @@ impl Tri7App {
         th::card_titled(ui, "Transaction", |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(&txid).monospace().color(th::TEXT_PRIMARY),
+                    egui::RichText::new(&txid)
+                        .monospace()
+                        .color(th::TEXT_PRIMARY),
                 );
                 if th::ghost_button(ui, "Copy payment ID").clicked() {
                     ui.output_mut(|o| o.copied_text = txid.clone());
@@ -6312,16 +6643,28 @@ impl Tri7App {
             for (i, vin) in tx.vin.iter().enumerate() {
                 match (&vin.prev_txid, vin.prev_n) {
                     (Some(pt), n) => {
-                        let short = format!(
-                            "{}:{}",
-                            truncate_chars(pt, 24),
-                            n.unwrap_or(0)
-                        );
+                        let short = format!("{}:{}", truncate_chars(pt, 24), n.unwrap_or(0));
                         let pt2 = pt.clone();
                         let ir = th::table_row(ui, i, false, w, |rui| {
                             let resp = th::row_click(rui, 38.0);
-                            th::table_cell_text(rui, 0.0, cols[0].width, &short, false, th::TEXT_PRIMARY, true);
-                            th::table_cell_text(rui, prev_w, cols[1].width, "spent prevout", false, th::TEXT_SECONDARY, false);
+                            th::table_cell_text(
+                                rui,
+                                0.0,
+                                cols[0].width,
+                                &short,
+                                false,
+                                th::TEXT_PRIMARY,
+                                true,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                prev_w,
+                                cols[1].width,
+                                "spent prevout",
+                                false,
+                                th::TEXT_SECONDARY,
+                                false,
+                            );
                             resp.clicked()
                         });
                         if ir.inner {
@@ -6334,8 +6677,24 @@ impl Tri7App {
                     (None, _) => {
                         let cb = vin.coinbase.clone().unwrap_or_default();
                         th::table_row(ui, i, false, w, |rui| {
-                            th::table_cell_text(rui, 0.0, cols[0].width, "coinbase", false, th::TEXT_SECONDARY, false);
-                            th::table_cell_text(rui, prev_w, cols[1].width, &cb, false, th::TEXT_MUTED, true);
+                            th::table_cell_text(
+                                rui,
+                                0.0,
+                                cols[0].width,
+                                "coinbase",
+                                false,
+                                th::TEXT_SECONDARY,
+                                false,
+                            );
+                            th::table_cell_text(
+                                rui,
+                                prev_w,
+                                cols[1].width,
+                                &cb,
+                                false,
+                                th::TEXT_MUTED,
+                                true,
+                            );
                         });
                     }
                 }
@@ -6360,16 +6719,52 @@ impl Tri7App {
                 let addr2 = addr.clone();
                 let ir = th::table_row(ui, i, false, w, |rui| {
                     let resp = th::row_click(rui, 38.0).on_hover_text("open address");
-                    th::table_cell_text(rui, 0.0, cols[0].width, &n, false, th::TEXT_SECONDARY, true);
-                    th::table_cell_text(rui, 60.0, cols[1].width, &val, true, th::TEXT_PRIMARY, true);
-                    th::table_cell_text(rui, 200.0, cols[2].width, &stype, false, th::TEXT_SECONDARY, false);
-                    th::table_cell_text(rui, 360.0, cols[3].width, &addr, false, th::TEXT_PRIMARY, true);
+                    th::table_cell_text(
+                        rui,
+                        0.0,
+                        cols[0].width,
+                        &n,
+                        false,
+                        th::TEXT_SECONDARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        60.0,
+                        cols[1].width,
+                        &val,
+                        true,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        200.0,
+                        cols[2].width,
+                        &stype,
+                        false,
+                        th::TEXT_SECONDARY,
+                        false,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        360.0,
+                        cols[3].width,
+                        &addr,
+                        false,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
                     resp.clicked()
                 });
                 if ir.inner && addr2 != "—" {
                     if st.explorer.open_address_action(&addr2).is_ok() {
                         st.explorer_attach_snapshot(&addr2);
-                        if st.explorer.scan_address_more(&addr2, st.explorer.scan_budget_blocks).is_ok() {
+                        if st
+                            .explorer
+                            .scan_address_more(&addr2, st.explorer.scan_budget_blocks)
+                            .is_ok()
+                        {
                             st.explorer.view = ex::ExplorerView::Address;
                             self.ex_tab = ExTab::Address;
                         }
@@ -6419,7 +6814,10 @@ impl Tri7App {
                     );
                 } else {
                     ui.label(
-                        egui::RichText::new("PoW").size(11.0).strong().color(th::TEXT_MUTED),
+                        egui::RichText::new("PoW")
+                            .size(11.0)
+                            .strong()
+                            .color(th::TEXT_MUTED),
                     );
                 }
             });
@@ -6428,7 +6826,11 @@ impl Tri7App {
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("Hash:").color(th::TEXT_SECONDARY));
-                    ui.label(egui::RichText::new(&b.hash).monospace().color(th::TEXT_PRIMARY));
+                    ui.label(
+                        egui::RichText::new(&b.hash)
+                            .monospace()
+                            .color(th::TEXT_PRIMARY),
+                    );
                     ui.end_row();
                     ui.label(egui::RichText::new("Timestamp:").color(th::TEXT_SECONDARY));
                     ui.label(fmt_unix(b.time));
@@ -6440,22 +6842,36 @@ impl Tri7App {
                     ui.label(b.difficulty.to_string());
                     ui.end_row();
                     ui.label(egui::RichText::new("Type:").color(th::TEXT_SECONDARY));
-                    ui.label(if b.pos { "proof-of-stake" } else { "proof-of-work" });
+                    ui.label(if b.pos {
+                        "proof-of-stake"
+                    } else {
+                        "proof-of-work"
+                    });
                     ui.end_row();
                     ui.label(egui::RichText::new("Stake modifier:").color(th::TEXT_SECONDARY));
                     ui.label(format!(
                         "{}{}",
                         b.modifier.clone().unwrap_or_else(|| "n/a".into()),
-                        if b.stake_modifier_generated { " (generated)" } else { "" }
+                        if b.stake_modifier_generated {
+                            " (generated)"
+                        } else {
+                            ""
+                        }
                     ));
                     ui.end_row();
                     ui.label(egui::RichText::new("Modifier checksum:").color(th::TEXT_SECONDARY));
                     ui.label(b.modifierchecksum.clone().unwrap_or_else(|| "n/a".into()));
                     ui.end_row();
                     ui.label(egui::RichText::new("Entropy bit:").color(th::TEXT_SECONDARY));
-                    ui.label(b.entropybit.map(|x| x.to_string()).unwrap_or_else(|| "n/a".into()));
+                    ui.label(
+                        b.entropybit
+                            .map(|x| x.to_string())
+                            .unwrap_or_else(|| "n/a".into()),
+                    );
                     ui.end_row();
-                    ui.label(egui::RichText::new("Size / Version / Nonce:").color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Size / Version / Nonce:").color(th::TEXT_SECONDARY),
+                    );
                     ui.label(format!("{} B / v{} / {}", b.size, b.version, b.nonce));
                     ui.end_row();
                     ui.label(egui::RichText::new("Confirmations:").color(th::TEXT_SECONDARY));
@@ -6477,7 +6893,15 @@ impl Tri7App {
                         let txid2 = txid.clone();
                         let ir = th::table_row(ui, i, false, 480.0, |rui| {
                             let resp = th::row_click(rui, 26.0);
-                            th::table_cell_text(rui, 0.0, 480.0, &short, false, th::TEXT_PRIMARY, true);
+                            th::table_cell_text(
+                                rui,
+                                0.0,
+                                480.0,
+                                &short,
+                                false,
+                                th::TEXT_PRIMARY,
+                                true,
+                            );
                             resp.clicked()
                         });
                         if ir.inner {
@@ -6551,7 +6975,9 @@ impl Tri7App {
                     ui.label(egui::RichText::new("Tip height:").color(th::TEXT_SECONDARY));
                     ui.label(g("blocks").to_string());
                     ui.end_row();
-                    ui.label(egui::RichText::new("Difficulty (PoS / PoW):").color(th::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Difficulty (PoS / PoW):").color(th::TEXT_SECONDARY),
+                    );
                     ui.label(format!(
                         "{} / {}",
                         stats
@@ -6585,7 +7011,12 @@ impl Tri7App {
             ];
             th::table_header(ui, &cols, w);
             if self.st.explorer.latest.is_empty() {
-                th::empty_state(ui, None, "No blocks listed", "Refresh stats to load recent blocks");
+                th::empty_state(
+                    ui,
+                    None,
+                    "No blocks listed",
+                    "Refresh stats to load recent blocks",
+                );
             }
             let latest = self.st.explorer.latest.clone();
             for (i, b) in latest.iter().enumerate() {
@@ -6596,12 +7027,52 @@ impl Tri7App {
                 let height = b.height;
                 let ir = th::table_row(ui, i, false, w, |rui| {
                     let resp = th::row_click(rui, 38.0);
-                    th::table_cell_text(rui, 0.0, cols[0].width, &format!("h{}", height), false, th::TEXT_PRIMARY, true);
+                    th::table_cell_text(
+                        rui,
+                        0.0,
+                        cols[0].width,
+                        &format!("h{}", height),
+                        false,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
                     let badge_color = if b.pos { th::BRAND_RED } else { th::TEXT_MUTED };
-                    th::table_cell_text(rui, 90.0, cols[1].width, pos_label, false, badge_color, false);
-                    th::table_cell_text(rui, 150.0, cols[2].width, &hash_short, false, th::TEXT_PRIMARY, true);
-                    th::table_cell_text(rui, 150.0 + hash_w, cols[3].width, &time, false, th::TEXT_SECONDARY, false);
-                    th::table_cell_text(rui, 150.0 + hash_w + 150.0, cols[4].width, kind, false, th::TEXT_MUTED, false);
+                    th::table_cell_text(
+                        rui,
+                        90.0,
+                        cols[1].width,
+                        pos_label,
+                        false,
+                        badge_color,
+                        false,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        150.0,
+                        cols[2].width,
+                        &hash_short,
+                        false,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        150.0 + hash_w,
+                        cols[3].width,
+                        &time,
+                        false,
+                        th::TEXT_SECONDARY,
+                        false,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        150.0 + hash_w + 150.0,
+                        cols[4].width,
+                        kind,
+                        false,
+                        th::TEXT_MUTED,
+                        false,
+                    );
                     resp.clicked()
                 });
                 if ir.inner {
@@ -6658,10 +7129,42 @@ impl Tri7App {
                 let addr2 = addr.clone();
                 let ir = th::table_row(ui, i, false, w, |rui| {
                     let resp = th::row_click(rui, 38.0);
-                    th::table_cell_text(rui, 0.0, cols[0].width, &rank, false, th::TEXT_SECONDARY, false);
-                    th::table_cell_text(rui, 60.0, cols[1].width, &addr2, false, th::TEXT_PRIMARY, true);
-                    th::table_cell_text(rui, 60.0 + addr_w, cols[2].width, &bal, true, th::TX_IN_GREEN_BRIGHT, true);
-                    th::table_cell_text(rui, 60.0 + addr_w + 200.0, cols[3].width, &pct, true, th::TEXT_SECONDARY, true);
+                    th::table_cell_text(
+                        rui,
+                        0.0,
+                        cols[0].width,
+                        &rank,
+                        false,
+                        th::TEXT_SECONDARY,
+                        false,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        60.0,
+                        cols[1].width,
+                        &addr2,
+                        false,
+                        th::TEXT_PRIMARY,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        60.0 + addr_w,
+                        cols[2].width,
+                        &bal,
+                        true,
+                        th::TX_IN_GREEN_BRIGHT,
+                        true,
+                    );
+                    th::table_cell_text(
+                        rui,
+                        60.0 + addr_w + 200.0,
+                        cols[3].width,
+                        &pct,
+                        true,
+                        th::TEXT_SECONDARY,
+                        true,
+                    );
                     resp.clicked()
                 });
                 if ir.inner {
@@ -6869,20 +7372,18 @@ impl Tri7App {
                     .clone()
                     .map(|d| d.mode.title().to_string());
                 match self.st.apply_passphrase_action() {
-                        Ok(msg) => {
-                            self.st.status_log.push(msg.clone());
-                            self.st.dialogs.encrypt = Some((
-                                mode_title.unwrap_or_else(|| "Passphrase".to_string()),
-                                msg,
-                            ));
+                    Ok(msg) => {
+                        self.st.status_log.push(msg.clone());
+                        self.st.dialogs.encrypt =
+                            Some((mode_title.unwrap_or_else(|| "Passphrase".to_string()), msg));
+                    }
+                    Err(e) => {
+                        if let Some(mut stay) = self.st.dialogs.passphrase.take() {
+                            stay.error = Some(e.clone());
+                            self.st.dialogs.passphrase = Some(stay);
                         }
-                        Err(e) => {
-                            if let Some(mut stay) = self.st.dialogs.passphrase.take() {
-                                stay.error = Some(e.clone());
-                                self.st.dialogs.passphrase = Some(stay);
-                            }
-                            self.st.status_log.push(format!("passphrase: {e}"));
-                        }
+                        self.st.status_log.push(format!("passphrase: {e}"));
+                    }
                 }
             } else if cancel || !open {
                 self.st.dialogs.passphrase = None;
@@ -6949,9 +7450,7 @@ impl Tri7App {
                                     .st
                                     .status_log
                                     .push(format!("QR PNG saved to {} ({} bytes)", p, n)),
-                                Err(e) => {
-                                    self.st.status_log.push(format!("QR save failed: {}", e))
-                                }
+                                Err(e) => self.st.status_log.push(format!("QR save failed: {}", e)),
                             }
                         }
                     });

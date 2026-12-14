@@ -194,7 +194,11 @@ pub fn dump_wallet(wallet_path: &Path) -> Result<(Vec<DumpRow>, usize), String> 
 /// Render the legacy dumpwallet comment header + rows to a writer.
 /// `best_block` is (height, hash) when the caller has chain state (tri7d
 /// tools do; a bare export passes None and the header omits the line).
-pub fn write_dump<W: Write>(w: &mut W, rows: &[DumpRow], best_block: Option<(u64, &str)>) -> std::io::Result<()> {
+pub fn write_dump<W: Write>(
+    w: &mut W,
+    rows: &[DumpRow],
+    best_block: Option<(u64, &str)>,
+) -> std::io::Result<()> {
     writeln!(w, "# Wallet dump created by Triangles 7.0.0 (tri7)")?;
     writeln!(w, "# * Created on {}", chrono_epoch())?;
     if let Some((h, hash)) = best_block {
@@ -346,7 +350,8 @@ pub fn parse_dump_lines<R: BufRead>(r: R) -> Result<Vec<(String, i64, Option<Str
 /// written label/name row choice. Rewriting keymeta would require touching
 /// wallet.rs, which a sibling task owns.
 pub fn import_wallet(wallet_path: &Path, dump_path: &Path) -> Result<ImportReport, String> {
-    let file = std::fs::File::open(dump_path).map_err(|e| format!("open {}: {}", dump_path.display(), e))?;
+    let file = std::fs::File::open(dump_path)
+        .map_err(|e| format!("open {}: {}", dump_path.display(), e))?;
     let entries = parse_dump_lines(std::io::BufReader::new(file))?;
     let mut rep = ImportReport {
         imported: 0,
@@ -367,7 +372,8 @@ pub fn import_wallet(wallet_path: &Path, dump_path: &Path) -> Result<ImportRepor
             Ok(v) => v,
             Err(e) => {
                 rep.failed += 1;
-                rep.errors.push(format!("skip {}: {}", &wif[..wif.len().min(12)], e));
+                rep.errors
+                    .push(format!("skip {}: {}", &wif[..wif.len().min(12)], e));
                 continue;
             }
         };
@@ -540,7 +546,10 @@ mod tests {
         data.extend_from_slice(&secret);
         data.push(1);
         let btc_wif = base58check(&data);
-        assert!(wif_decode(&btc_wif).is_err(), "bitcoin-flavor WIF must be rejected");
+        assert!(
+            wif_decode(&btc_wif).is_err(),
+            "bitcoin-flavor WIF must be rejected"
+        );
     }
 
     #[test]
@@ -548,7 +557,10 @@ mod tests {
         assert_eq!(encode_dump_string("plain-text_1"), "plain-text_1");
         assert_eq!(encode_dump_string("a\\b"), "a\\\\b");
         assert_eq!(encode_dump_string("x\u{00e9}y"), "x\\xc3\\xa9y");
-        assert_eq!(decode_dump_string(&encode_dump_string("a\\b\"c\u{00e9}\u{0001}")), "a\\b\"c\u{00e9}\u{0001}");
+        assert_eq!(
+            decode_dump_string(&encode_dump_string("a\\b\"c\u{00e9}\u{0001}")),
+            "a\\b\"c\u{00e9}\u{0001}"
+        );
         assert_eq!(decode_dump_string("plain"), "plain");
     }
 
@@ -595,8 +607,14 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
     #[test]
     fn iso8601_utc_known_vectors_and_rejections() {
         assert_eq!(parse_iso8601_utc("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso8601_utc("2021-02-17T23:26:09Z"), Some(1_613_604_369));
-        assert_eq!(parse_iso8601_utc("2026-11-06T23:26:09Z"), Some(1_794_007_569));
+        assert_eq!(
+            parse_iso8601_utc("2021-02-17T23:26:09Z"),
+            Some(1_613_604_369)
+        );
+        assert_eq!(
+            parse_iso8601_utc("2026-11-06T23:26:09Z"),
+            Some(1_794_007_569)
+        );
         // date -> days -> date identity across a leap-year boundary
         let (y, m, d) = civil_from_days(days_from_civil(2000, 2, 29));
         assert_eq!((y, m, d), (2000, 2, 29));
@@ -605,9 +623,20 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
         // (keymeta is stamped at import anyway), so an impossible calendar
         // day like Feb 30 normalizes harmlessly in the epoch arithmetic
         // instead of being a parse error.
-        assert_eq!(parse_iso8601_utc("2021-02-30T00:00:00Z"), Some(1_614_643_200));
-        assert_eq!(parse_iso8601_utc("2021-02-17 23:26:09"), None, "missing T/Z separators");
-        assert_eq!(parse_iso8601_utc("1700000000"), None, "epoch is not ISO; the epoch branch handles it");
+        assert_eq!(
+            parse_iso8601_utc("2021-02-30T00:00:00Z"),
+            Some(1_614_643_200)
+        );
+        assert_eq!(
+            parse_iso8601_utc("2021-02-17 23:26:09"),
+            None,
+            "missing T/Z separators"
+        );
+        assert_eq!(
+            parse_iso8601_utc("1700000000"),
+            None,
+            "epoch is not ISO; the epoch branch handles it"
+        );
     }
 
     /// Build a synthetic wallet file through the REAL write path (same
@@ -681,7 +710,10 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
             labels.get(&addr_b)
         );
         // legacy-parity observable: the unlabeled key exported as change=1
-        let row_b = rows.iter().find(|r| r.address == addr_b).expect("row for b");
+        let row_b = rows
+            .iter()
+            .find(|r| r.address == addr_b)
+            .expect("row for b");
         assert_eq!(row_b.tag, "change=1");
         // funds identical: same secrets landed
         assert!(wk.keys.iter().any(|k| k.secret == sec_a));
@@ -701,7 +733,10 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
             write_dump(&mut f, &rows, None).unwrap();
         }
         let rep = import_wallet(&wallet, &dump_path).expect("import into same wallet");
-        assert_eq!(rep.imported, 0, "existing key is skipped, never overwritten");
+        assert_eq!(
+            rep.imported, 0,
+            "existing key is skipped, never overwritten"
+        );
         assert_eq!(rep.skipped, 1);
         // re-import into the same wallet keeps exactly one copy
         let wk = read_wallet(&wallet).unwrap();
@@ -753,7 +788,10 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
         let dump_path = dir.join("u.txt");
         std::fs::write(
             &dump_path,
-            format!("{} 1700000000 change=1 # addr=uncompressed\n", wif_encode(&secret, false)),
+            format!(
+                "{} 1700000000 change=1 # addr=uncompressed\n",
+                wif_encode(&secret, false)
+            ),
         )
         .unwrap();
         let rep = import_wallet(&p, &dump_path).expect("container opens");
@@ -785,9 +823,16 @@ Vbad2 not-a-timestamp label=nope # addr=TNotARealAddress
             )
             .unwrap();
         }
-        assert!(read_wallet(&p).is_err(), "loader refuses the encrypted container outright");
+        assert!(
+            read_wallet(&p).is_err(),
+            "loader refuses the encrypted container outright"
+        );
         let err = dump_wallet(&p).expect_err("dump must refuse encrypted wallets");
-        assert!(err.contains("encrypted"), "refusal names the policy: {}", err);
+        assert!(
+            err.contains("encrypted"),
+            "refusal names the policy: {}",
+            err
+        );
         let err2 = dump_privkey(&p, "Tx").expect_err("dumpprivkey must refuse");
         assert!(err2.contains("encrypted"));
         // import path: open_readwrite refuses encrypted containers outright

@@ -119,7 +119,11 @@ impl addrindex::CanonicalChain for ChainView<'_> {
         // where the threading gives heights to chained frames only)
         for hit in self.store.tx_frames_by_id(txid)? {
             if let Some(h) = hit.block_height {
-                if self.hash_at(h).map(|want| want == hit.block_hash).unwrap_or(true) {
+                if self
+                    .hash_at(h)
+                    .map(|want| want == hit.block_hash)
+                    .unwrap_or(true)
+                {
                     return Ok(Some(h));
                 }
             }
@@ -195,9 +199,12 @@ mod tests {
         quarantine_index_db(&db).expect("quarantine must succeed on a normal directory");
         // ALL three must be gone (or zero-length): a surviving WAL can
         // resurrect the index on the next open.
-        for f in [db.clone(), dir.join("addressindex.db-wal"), dir.join("addressindex.db-shm")] {
-            let gone = !f.exists()
-                || f.metadata().map(|m| m.len() == 0).unwrap_or(true);
+        for f in [
+            db.clone(),
+            dir.join("addressindex.db-wal"),
+            dir.join("addressindex.db-shm"),
+        ] {
+            let gone = !f.exists() || f.metadata().map(|m| m.len() == 0).unwrap_or(true);
             assert!(gone, "{} must not survive quarantine", f.display());
         }
         // NOTE: the rename/truncate fallback arms cannot be force-activated in
@@ -210,16 +217,27 @@ mod tests {
     /// flag must not turn what was meant as a dry run into something else.
     #[test]
     fn deep_flags_parse_strictly() {
-        let p = |s: &[&str]| {
-            parse_deep_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
-        };
-        let dry = (DeepArgs { on: true, apply: false, from: 0 }, None);
+        let p = |s: &[&str]| parse_deep_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let dry = (
+            DeepArgs {
+                on: true,
+                apply: false,
+                from: 0,
+            },
+            None,
+        );
         assert_eq!(p(&["--deep-wallet-repair"]).unwrap(), dry);
         assert_eq!(p(&["--deep-wallet-repair=dry"]).unwrap(), dry);
         assert_eq!(p(&[]).unwrap(), (DeepArgs::default(), None));
         assert_eq!(
-            p(&["--deep-wallet-repair=apply", "--deep-from", "12", "--deep-wallet", "w.dat"])
-                .unwrap(),
+            p(&[
+                "--deep-wallet-repair=apply",
+                "--deep-from",
+                "12",
+                "--deep-wallet",
+                "w.dat"
+            ])
+            .unwrap(),
             (
                 DeepArgs {
                     on: true,
@@ -514,17 +532,10 @@ fn main() {
         let intact = || {
             let now: std::collections::HashMap<u64, String> =
                 tipstate_entries(&state_dir).into_iter().collect();
-            expected
-                .iter()
-                .all(|(h, hex)| now.get(h) == Some(hex))
+            expected.iter().all(|(h, hex)| now.get(h) == Some(hex))
         };
         let report = match addrindex::deep_wallet_repair(
-            &mut conn,
-            &view,
-            &addrs,
-            deep_from,
-            deep_apply,
-            &intact,
+            &mut conn, &view, &addrs, deep_from, deep_apply, &intact,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -532,9 +543,7 @@ fn main() {
                 std::process::exit(3);
             }
         };
-        let tri = |v: i64| {
-            format!("{}.{:06}", v / 1_000_000, v.rem_euclid(1_000_000))
-        };
+        let tri = |v: i64| format!("{}.{:06}", v / 1_000_000, v.rem_euclid(1_000_000));
         println!(
             "deep wallet repair {} — {} address(es), walked h{}..h{} in {:.1}s",
             if report.applied {
@@ -714,49 +723,49 @@ fn main() {
         let real_height = match oracle_height {
             Some(h) => h, // authoritative: tipstate knows this block's height
             None => match store.block_by_hash(&hash) {
-            Ok(Some(hit)) => match hit.height {
-                Some(h) if h <= tip => h,
-                _ => {
-                    // The store returned the frame but no usable height. This
-                    // whole arm is the ORACLE-MISS path: the frame's hash is
-                    // NOT the tipstate's hash at any window height, and the
-                    // hash-first build assigns heights only to oracle frames
-                    // and positionally-chained frames — so this is a stale
-                    // fork leftover (indexed as a frame, height-less by
-                    // design). Not canonical: skipping is CORRECT, the same
-                    // skip-by-design as the Ok(None) arm below. The old
-                    // fail-closed treatment dates from the oracle-less build,
-                    // where heights were unreliable and a canonical block
-                    // could genuinely hide here — live 2026-11-11 on DNS2:
-                    // after the threading fix, exactly 1 such leftover in the
-                    // fork-war tail failed every walk ("FAIL: 1 canonical
-                    // frame(s) skipped") and the index could never complete
-                    // in the reorg world. Lookup ERRORS (below) and anything
-                    // the oracle DOES claim stay fail-closed via `unresolved`.
-                    if stale_skipped == 0 {
-                        println!(
+                Ok(Some(hit)) => match hit.height {
+                    Some(h) if h <= tip => h,
+                    _ => {
+                        // The store returned the frame but no usable height. This
+                        // whole arm is the ORACLE-MISS path: the frame's hash is
+                        // NOT the tipstate's hash at any window height, and the
+                        // hash-first build assigns heights only to oracle frames
+                        // and positionally-chained frames — so this is a stale
+                        // fork leftover (indexed as a frame, height-less by
+                        // design). Not canonical: skipping is CORRECT, the same
+                        // skip-by-design as the Ok(None) arm below. The old
+                        // fail-closed treatment dates from the oracle-less build,
+                        // where heights were unreliable and a canonical block
+                        // could genuinely hide here — live 2026-11-11 on DNS2:
+                        // after the threading fix, exactly 1 such leftover in the
+                        // fork-war tail failed every walk ("FAIL: 1 canonical
+                        // frame(s) skipped") and the index could never complete
+                        // in the reorg world. Lookup ERRORS (below) and anything
+                        // the oracle DOES claim stay fail-closed via `unresolved`.
+                        if stale_skipped == 0 {
+                            println!(
                             "walk: stale fork leftover at offset {pos} (hash {display} not in the tipstate window) — skipping non-canonical frames by design"
                         );
+                        }
+                        stale_skipped += 1;
+                        pos += (8 + blen) as u64;
+                        continue;
                     }
-                    stale_skipped += 1;
+                },
+                Ok(None) => {
+                    // The store knows nothing of this frame: a reorg leftover /
+                    // not a canonical block. Skipped by design.
                     pos += (8 + blen) as u64;
                     continue;
                 }
-            },
-            Ok(None) => {
-                // The store knows nothing of this frame: a reorg leftover /
-                // not a canonical block. Skipped by design.
-                pos += (8 + blen) as u64;
-                continue;
-            }
-            Err(e) => {
-                // A lookup ERROR is not evidence the block is absent — treat
-                // it as unresolved so the run refuses to stamp completion.
-                unresolved += 1;
-                lookup_err = Some(format!("{}: {}", display, e));
-                pos += (8 + blen) as u64;
-                continue;
-            }
+                Err(e) => {
+                    // A lookup ERROR is not evidence the block is absent — treat
+                    // it as unresolved so the run refuses to stamp completion.
+                    unresolved += 1;
+                    lookup_err = Some(format!("{}: {}", display, e));
+                    pos += (8 + blen) as u64;
+                    continue;
+                }
             },
         };
 

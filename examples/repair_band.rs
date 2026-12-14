@@ -38,9 +38,11 @@ fn post_json(host: &str, port: u16, body: &str) -> Result<String, String> {
         body.len(),
         body
     );
-    s.write_all(req.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
     let mut out = String::new();
-    s.read_to_string(&mut out).map_err(|e| format!("read: {e}"))?;
+    s.read_to_string(&mut out)
+        .map_err(|e| format!("read: {e}"))?;
     Ok(out)
 }
 
@@ -62,9 +64,7 @@ fn get_block(host: &str, port: u16, hash: &str) -> Result<serde_json::Value, Str
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 5 {
-        eprintln!(
-            "usage: repair_band <state_dir> <peer_host:port> <anchor_hash> <base_height>"
-        );
+        eprintln!("usage: repair_band <state_dir> <peer_host:port> <anchor_hash> <base_height>");
         std::process::exit(2);
     }
     let state_dir = PathBuf::from(&args[1]);
@@ -115,7 +115,10 @@ fn main() {
         let h = b["hash"].as_str().unwrap_or("").to_string();
         chain.push(h.clone());
         if prev == base_hash {
-            println!("walk reached the live store's tip after {} blocks", chain.len());
+            println!(
+                "walk reached the live store's tip after {} blocks",
+                chain.len()
+            );
             break;
         }
         if chain.len() > 20_000 {
@@ -164,7 +167,11 @@ fn main() {
             }
         }
     }
-    println!("appended {appended} canonical blocks (h{}..h{})", base_height + 1, height - 1);
+    println!(
+        "appended {appended} canonical blocks (h{}..h{})",
+        base_height + 1,
+        height - 1
+    );
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {

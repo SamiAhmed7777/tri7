@@ -99,7 +99,11 @@ pub fn begin(state_dir: &Path) -> Result<(Connection, u64), String> {
     let c = open(&db_path(state_dir))?;
     create_schema(&c)?;
     let last: u64 = c
-        .query_row("SELECT COALESCE(MAX(CAST(v AS INTEGER)),0) FROM meta WHERE k='height'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(CAST(v AS INTEGER)),0) FROM meta WHERE k='height'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(0);
     Ok((c, last))
 }
@@ -261,9 +265,11 @@ pub enum Applied {
 /// recorded one there (heights indexed before the index kept this table).
 pub fn block_at(c: &Connection, height: u64) -> Result<Option<[u8; 32]>, String> {
     let got: Option<Vec<u8>> = c
-        .query_row("SELECT hash FROM blk WHERE height=?1", [height as i64], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT hash FROM blk WHERE height=?1",
+            [height as i64],
+            |r| r.get(0),
+        )
         .map(Some)
         .or_else(|e| {
             if e == rusqlite::Error::QueryReturnedNoRows {
@@ -581,9 +587,7 @@ fn reconcile_scan(
         if s < from as i64 || s > to as i64 {
             continue;
         }
-        let want = canonical_spend
-            .get(&(txid.clone(), *n as u32))
-            .copied();
+        let want = canonical_spend.get(&(txid.clone(), *n as u32)).copied();
         if want == Some(s as u64) {
             continue;
         }
@@ -840,17 +844,19 @@ pub fn deep_wallet_repair(
     rep.to = to;
     // The scope's rows as they stand, from ONE read snapshot. Read
     // transactions only, in either mode: the dry run leaves no trace.
-    c.execute_batch("BEGIN").map_err(|e| format!("deep repair begin: {e}"))?;
+    c.execute_batch("BEGIN")
+        .map_err(|e| format!("deep repair begin: {e}"))?;
     let got = scope_rows(c, &scope_addrs);
-    let ended = c.execute_batch("ROLLBACK").map_err(|e| format!("deep repair end read: {e}"));
+    let ended = c
+        .execute_batch("ROLLBACK")
+        .map_err(|e| format!("deep repair end read: {e}"));
     let (rows, hist_rows) = got?;
     ended?;
     // `from` 0: the wallet's oldest row is where its coins begin — nothing
     // below it can be one of theirs
     let asked_for = from != 0;
     let from = if from == 0 {
-        rows
-            .iter()
+        rows.iter()
             .map(|r| r.height)
             .chain(hist_rows.iter().map(|h| h.height))
             .filter(|h| *h > 0)
@@ -1150,7 +1156,9 @@ pub fn deep_wallet_repair(
     // ONE transaction, and every write conditional on the row still being
     // what the snapshot saw: a row the live chain moved meanwhile is left
     // to the window repair, never overwritten.
-    let tx = c.transaction().map_err(|e| format!("deep repair write begin: {e}"))?;
+    let tx = c
+        .transaction()
+        .map_err(|e| format!("deep repair write begin: {e}"))?;
     for (rowid, old_height, old_spent) in &drops {
         let changed = tx
             .execute(
@@ -1212,7 +1220,8 @@ pub fn deep_wallet_repair(
         )
         .map_err(|e| format!("deep repair history insert: {e}"))?;
     }
-    tx.commit().map_err(|e| format!("deep repair commit: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("deep repair commit: {e}"))?;
     rep.unspent_after = spendable_set(c, &scope_addrs)?;
     Ok(rep)
 }
@@ -1236,7 +1245,10 @@ struct ScopeHistory {
     height: i64,
 }
 
-fn scope_rows(c: &Connection, addrs: &[&str]) -> Result<(Vec<ScopeRow>, Vec<ScopeHistory>), String> {
+fn scope_rows(
+    c: &Connection,
+    addrs: &[&str],
+) -> Result<(Vec<ScopeRow>, Vec<ScopeHistory>), String> {
     let mut rows: Vec<ScopeRow> = Vec::new();
     let mut hist: Vec<ScopeHistory> = Vec::new();
     for a in addrs {
@@ -1436,9 +1448,7 @@ impl LiveIndex {
         // a writer (and vice versa). WAL is persistent in the DB file; the
         // builder already creates the DB in WAL (create_schema), so this only
         // re-asserts it and sets the per-connection sync level.
-        if let Err(e) = conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-        ) {
+        if let Err(e) = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;") {
             // not fatal: the index still serves reads; WAL is the concurrency
             // optimization, not a correctness requirement
             eprintln!("[addrindex] live pragmas not applied (wal/normal): {e}");
@@ -1453,11 +1463,7 @@ impl LiveIndex {
 
     /// The authority verdict for this index against the chain's own tip
     /// (facts are read from the open connection; see `authority`).
-    pub fn authority_at(
-        &self,
-        chain_height: u64,
-        chain_hash: Option<[u8; 32]>,
-    ) -> Authority {
+    pub fn authority_at(&self, chain_height: u64, chain_hash: Option<[u8; 32]>) -> Authority {
         authority(facts(&self.conn), chain_height, chain_hash)
     }
 
@@ -1653,10 +1659,7 @@ impl LiveIndex {
         // this point - a failed output insert, a failed meta write, a failed
         // height update - rolls the whole block back. The index never keeps
         // half of a block.
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|e| format!("begin: {e}"))?;
+        let tx = self.conn.transaction().map_err(|e| format!("begin: {e}"))?;
         match apply_block(&tx, height, block_hash, txs)? {
             (Applied::Applied, _, _) => {}
             (Applied::AlreadyApplied, _, _) => {
@@ -2175,7 +2178,10 @@ enum Appendable {
     Held([u8; 32]),
     /// the block just below is not this block's parent: an orphan the
     /// catch-up builder has not rewound yet
-    Orphaned { at: u64, held: [u8; 32] },
+    Orphaned {
+        at: u64,
+        held: [u8; 32],
+    },
 }
 
 /// (item 54 B-iii) Why an in-order write did not happen. Three shapes are
@@ -2416,11 +2422,7 @@ pub fn wallet_view(
 /// The hash the index recorded for the last block it applied.
 pub fn index_tip_hash(c: &Connection) -> Option<[u8; 32]> {
     let hex: String = c
-        .query_row(
-            "SELECT v FROM meta WHERE k='tip_hash'",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT v FROM meta WHERE k='tip_hash'", [], |r| r.get(0))
         .ok()?;
     let bytes = crate::p2p::hex_decode(&hex).ok()?;
     if bytes.len() != 32 {
@@ -2545,23 +2547,53 @@ mod tests {
         // h2213922 (start-of-walk chain tip h2213928 is IRRELEVANT to the
         // honest pair — that is the bug)
         let s = eof_stamp(466, Some((2_213_929, h29)), None, 2_213_922);
-        assert_eq!(s.height, 2_213_929, "coverage must be the last accepted block's height, not the start-of-walk chain tip");
-        assert_eq!(s.tip_hash, Some(h29), "the proof hash must be the hash OF the coverage height");
+        assert_eq!(
+            s.height, 2_213_929,
+            "coverage must be the last accepted block's height, not the start-of-walk chain tip"
+        );
+        assert_eq!(
+            s.tip_hash,
+            Some(h29),
+            "the proof hash must be the hash OF the coverage height"
+        );
         // the OLD formula's output, pinned as the thing that must never
         // come back: max(start tip, prev coverage) next to a newer hash
         let old_height = 2_213_928u64.max(2_213_922);
         assert_ne!((old_height, Some(h29)), (s.height, s.tip_hash));
         // and the old pair genuinely fails the verdict while the new one
         // passes (chain hash AT height vs recorded hash)
-        let facts_old = IndexFacts { coverage_height: old_height, index_tip_hash: Some(h29), complete: true };
-        let facts_new = IndexFacts { coverage_height: s.height, index_tip_hash: s.tip_hash, complete: true };
-        let chain_hash_at = |h: u64| -> Option<[u8; 32]> {
-            match h { 2_213_928 => Some(h28), 2_213_929 => Some(h29), _ => None }
+        let facts_old = IndexFacts {
+            coverage_height: old_height,
+            index_tip_hash: Some(h29),
+            complete: true,
         };
-        assert!(!authority_with_lag(facts_old, 2_213_930, chain_hash_at(old_height), MAX_INDEX_LAG).authoritative,
-            "the old mis-paired stamp must refuse");
-        assert!(authority_with_lag(facts_new, 2_213_930, chain_hash_at(s.height), MAX_INDEX_LAG).authoritative,
-            "the corrected stamp must serve within the lag bound");
+        let facts_new = IndexFacts {
+            coverage_height: s.height,
+            index_tip_hash: s.tip_hash,
+            complete: true,
+        };
+        let chain_hash_at = |h: u64| -> Option<[u8; 32]> {
+            match h {
+                2_213_928 => Some(h28),
+                2_213_929 => Some(h29),
+                _ => None,
+            }
+        };
+        assert!(
+            !authority_with_lag(
+                facts_old,
+                2_213_930,
+                chain_hash_at(old_height),
+                MAX_INDEX_LAG
+            )
+            .authoritative,
+            "the old mis-paired stamp must refuse"
+        );
+        assert!(
+            authority_with_lag(facts_new, 2_213_930, chain_hash_at(s.height), MAX_INDEX_LAG)
+                .authoritative,
+            "the corrected stamp must serve within the lag bound"
+        );
     }
 
     /// A slice commit followed by a tail beyond it: the pair still comes
@@ -2570,7 +2602,12 @@ mod tests {
     fn eof_stamp_prefers_the_accepted_tail_over_the_last_slice() {
         let h1 = [0xA1u8; 32];
         let h29 = [0x29u8; 32];
-        let s = eof_stamp(700, Some((2_213_929, h29)), Some((2_213_900, h1)), 2_213_899);
+        let s = eof_stamp(
+            700,
+            Some((2_213_929, h29)),
+            Some((2_213_900, h1)),
+            2_213_899,
+        );
         assert_eq!(s.height, 2_213_929);
         assert_eq!(s.tip_hash, Some(h29));
     }
@@ -2580,8 +2617,14 @@ mod tests {
     #[test]
     fn eof_stamp_keeps_the_previous_pair_when_nothing_was_accepted() {
         let s = eof_stamp(0, None, None, 2_213_922);
-        assert_eq!(s.height, 2_213_922, "the height must not chase a tip the content does not cover");
-        assert_eq!(s.tip_hash, None, "no new hash — the caller keeps the stamped one");
+        assert_eq!(
+            s.height, 2_213_922,
+            "the height must not chase a tip the content does not cover"
+        );
+        assert_eq!(
+            s.tip_hash, None,
+            "no new hash — the caller keeps the stamped one"
+        );
         // the fallback when only the slice-committed pair exists
         let h1 = [0xA1u8; 32];
         let s2 = eof_stamp(0, None, Some((2_213_900, h1)), 2_213_899);
@@ -2636,7 +2679,11 @@ mod tests {
         insert_block(
             &c,
             2,
-            &[(txid_b.to_vec(), vec![(0, 4_900_000, p2pkh(8))], vec![(txid_a.to_vec(), 0)])],
+            &[(
+                txid_b.to_vec(),
+                vec![(0, 4_900_000, p2pkh(8))],
+                vec![(txid_a.to_vec(), 0)],
+            )],
         )
         .unwrap();
         finish(&c, 2).unwrap();
@@ -2670,8 +2717,10 @@ mod tests {
         assert!(!authority(facts, 106, Some(tip_h)).authoritative);
         assert!(authority_with_lag(facts, 106, Some(tip_h), MAX_INDEX_LAG).authoritative);
         // lag at the bound passes, one past it refuses
-        assert!(authority_with_lag(facts, 100 + MAX_INDEX_LAG, Some(tip_h), MAX_INDEX_LAG)
-            .authoritative);
+        assert!(
+            authority_with_lag(facts, 100 + MAX_INDEX_LAG, Some(tip_h), MAX_INDEX_LAG)
+                .authoritative
+        );
         assert!(
             !authority_with_lag(facts, 100 + MAX_INDEX_LAG + 1, Some(tip_h), MAX_INDEX_LAG)
                 .authoritative
@@ -2715,7 +2764,11 @@ mod tests {
             self.blocks[(h - self.base) as usize] = Some((hash, txs));
         }
         fn txs(&self, h: u64) -> BlockTxs {
-            self.blocks[(h - self.base) as usize].as_ref().unwrap().1.clone()
+            self.blocks[(h - self.base) as usize]
+                .as_ref()
+                .unwrap()
+                .1
+                .clone()
         }
     }
 
@@ -2793,7 +2846,11 @@ mod tests {
         let coin5 = ([5u8; 32], 0u32);
         let mint = vec![stake_tx(0xC1, &[600, 420], vec![coin5])];
         chain.set(11, hash_of(11), vec![stake_tx(0xD0, &[500], vec![])]);
-        chain.set(12, hash_of(12), vec![stake_tx(0xD1, &[600, 420], vec![coin5])]);
+        chain.set(
+            12,
+            hash_of(12),
+            vec![stake_tx(0xD1, &[600, 420], vec![coin5])],
+        );
         chain.set(13, hash_of(13), vec![stake_tx(0xD2, &[500], vec![])]);
         (chain, mint)
     }
@@ -2838,11 +2895,20 @@ mod tests {
         // the repair
         let report = verify_and_repair(&mut c, &chain).expect("verify");
         assert_eq!(
-            (report.clean, report.checked_from, report.checked_to, report.bad_from),
+            (
+                report.clean,
+                report.checked_from,
+                report.checked_to,
+                report.bad_from
+            ),
             (false, 1, 13, 1)
         );
         assert_eq!(
-            (report.phantom_outputs, report.markings_fixed, report.tx_rows_removed),
+            (
+                report.phantom_outputs,
+                report.markings_fixed,
+                report.tx_rows_removed
+            ),
             (2, 1, 1)
         );
         assert_eq!(spendable(&mut c), (13, TRUTH));
@@ -2902,7 +2968,10 @@ mod tests {
         assert_eq!(rows.iter().map(|u| u.value).sum::<i64>(), DOUBLE);
         // the audit reads the whole vouchable window, h1..h13
         let report = verify_and_repair(&mut c, &chain).expect("verify");
-        assert_eq!((report.checked_from, report.checked_to, report.bad_from), (1, 13, 1));
+        assert_eq!(
+            (report.checked_from, report.checked_to, report.bad_from),
+            (1, 13, 1)
+        );
         assert_eq!(report.phantom_outputs, 2);
         assert_eq!(spendable(&mut c), (13, TRUTH));
         for h in 1..=13 {
@@ -2942,7 +3011,13 @@ mod tests {
         assert_eq!(spendable(&mut c), (15, DOUBLE));
         let report = verify_and_repair(&mut c, &chain).unwrap();
         assert_eq!(
-            (report.clean, report.bad_from, report.phantom_outputs, report.markings_fixed, report.tx_rows_removed),
+            (
+                report.clean,
+                report.bad_from,
+                report.phantom_outputs,
+                report.markings_fixed,
+                report.tx_rows_removed
+            ),
             (false, 11, 2, 1, 1)
         );
         // h11's canonical rows were missing under the orphan; h12, h13 were never recorded
@@ -2985,13 +3060,21 @@ mod tests {
         }
         finish(&c, 12).unwrap();
         let row: i64 = c
-            .query_row("SELECT height FROM out WHERE txid=?1 AND n=0", [[0xE7u8; 32].to_vec()], |r| r.get(0))
+            .query_row(
+                "SELECT height FROM out WHERE txid=?1 AND n=0",
+                [[0xE7u8; 32].to_vec()],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(row, 11);
         let report = verify_and_repair(&mut c, &chain).unwrap();
         assert_eq!((report.phantom_outputs, report.reheighted), (0, 2));
         let row: i64 = c
-            .query_row("SELECT height FROM out WHERE txid=?1 AND n=0", [[0xE7u8; 32].to_vec()], |r| r.get(0))
+            .query_row(
+                "SELECT height FROM out WHERE txid=?1 AND n=0",
+                [[0xE7u8; 32].to_vec()],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(row, 12);
         assert_eq!(spendable(&mut c), (13, 10 * 1000 + 500 + 1000));
@@ -3084,13 +3167,24 @@ mod tests {
         // eighteen rows stand, three of them spent; the orphans' four go
         assert_eq!((dry.rows_before, dry.rows_after), (18, 14));
         assert_eq!(
-            (dry.history_removed, dry.missing_outputs, dry.left_alone, dry.raced),
+            (
+                dry.history_removed,
+                dry.missing_outputs,
+                dry.left_alone,
+                dry.raced
+            ),
             (2, 0, 0, 0)
         );
         assert_eq!(spendable(&mut c), DEEP_LEGACY, "a dry run writes nothing");
 
         let done = deep_wallet_repair(&mut c, &chain, &[staker()], 1, true, &intact).unwrap();
-        assert_eq!(done, DeepReport { applied: true, ..dry });
+        assert_eq!(
+            done,
+            DeepReport {
+                applied: true,
+                ..dry
+            }
+        );
         assert_eq!(spendable(&mut c), DEEP_TRUTH);
         // every row stands where a canonical block created it, and coin 5
         // is spent where the chain spends it
@@ -3159,7 +3253,12 @@ mod tests {
         let intact = || true;
         let r = deep_wallet_repair(&mut c, &chain, &[staker()], 1, true, &intact).unwrap();
         assert_eq!(
-            (r.missing_outputs, r.missing_value, r.markings_set, r.history_added),
+            (
+                r.missing_outputs,
+                r.missing_value,
+                r.markings_set,
+                r.history_added
+            ),
             (1, 1_000, 1, 1)
         );
         assert_eq!(spendable(&mut c), DEEP_TRUTH);
@@ -3190,7 +3289,12 @@ mod tests {
         // stay. Left alone counts the ten coins and their ten history rows.
         let r = deep_wallet_repair(&mut c, &chain, &[staker()], 11, true, &intact).unwrap();
         assert_eq!(
-            (r.phantom_outputs, r.markings_cleared, r.markings_moved, r.left_alone),
+            (
+                r.phantom_outputs,
+                r.markings_cleared,
+                r.markings_moved,
+                r.left_alone
+            ),
             (4, 0, 0, 20)
         );
         // the seven coins still listed, and the winner's 2020
@@ -3249,7 +3353,10 @@ mod tests {
         // history rows of their transactions are left alone.
         let r = deep_wallet_repair(&mut c, &chain, &[staker()], 7, true, &intact).unwrap();
         assert_eq!((r.from, r.to), (7, 13));
-        assert_eq!((r.reheighted, r.markings_moved, r.markings_cleared), (2, 1, 0));
+        assert_eq!(
+            (r.reheighted, r.markings_moved, r.markings_cleared),
+            (2, 1, 0)
+        );
         assert_eq!((r.phantom_outputs, r.left_alone), (4, 10));
         for (tag, want) in [(3u8, (3, None)), (5u8, (5, Some(12)))] {
             let got: (i64, Option<i64>) = c
@@ -3280,7 +3387,10 @@ mod tests {
         // an index that holds nothing of the wallet's: nothing to walk for
         let empty =
             deep_wallet_repair(&mut c, &chain, &["nobody".to_string()], 0, true, &intact).unwrap();
-        assert_eq!((empty.addresses, empty.rows_before, empty.phantom_outputs), (1, 0, 0));
+        assert_eq!(
+            (empty.addresses, empty.rows_before, empty.phantom_outputs),
+            (1, 0, 0)
+        );
     }
 
     fn real_block(
@@ -3373,10 +3483,12 @@ mod tests {
 
         let mut live = LiveIndex::open_if_built(&dir).expect("live index");
         for (i, b) in blocks.iter().enumerate() {
-            live.apply(b, i as u64 + 1).expect("the daemon appends in order");
+            live.apply(b, i as u64 + 1)
+                .expect("the daemon appends in order");
         }
         assert_eq!(spendable(&mut c), (10, 10_000));
-        live.apply(&mint, 11).expect("the node's own mint is the tip: indexed");
+        live.apply(&mint, 11)
+            .expect("the node's own mint is the tip: indexed");
         assert_eq!(spendable(&mut c), (11, 9 * 1000 + 1020));
 
         // the heavier branch
@@ -3384,7 +3496,9 @@ mod tests {
         chain.set(12, c12.hash(), real_txs(&c12));
         chain.set(13, c13.hash(), real_txs(&c13));
         // h11 holds the mint, which is not h12's parent: refused, nothing written
-        let err = live.apply(&c12, 12).expect_err("must refuse to write above an orphan");
+        let err = live
+            .apply(&c12, 12)
+            .expect_err("must refuse to write above an orphan");
         assert!(err.contains("orphaned"), "{err}");
         assert_eq!(index_height(&c), 11);
         assert_eq!(block_at(&c, 12).unwrap(), None);
@@ -3398,11 +3512,13 @@ mod tests {
         assert_eq!(spendable(&mut c), (11, 10 * 1000 + 500));
         // a fresh handle appends on the repaired index
         let mut live = LiveIndex::open_if_built(&dir).expect("live index");
-        live.apply(&c12, 12).expect("h11 is the chain's block now, and this block's parent");
+        live.apply(&c12, 12)
+            .expect("h11 is the chain's block now, and this block's parent");
         assert_eq!(spendable(&mut c), (12, 9 * 1000 + 500 + 1020));
         // the builder got h13 first: the daemon's write is a no-op, not a copy
         apply_block(&c, 13, &c13.hash(), &real_txs(&c13)).unwrap();
-        live.apply(&c13, 13).expect("this very block already holds the height");
+        live.apply(&c13, 13)
+            .expect("this very block already holds the height");
         assert_eq!(spendable(&mut c), (13, TRUTH));
     }
 
@@ -3443,7 +3559,8 @@ mod tests {
         chain.extend([c11, c12, c13, c14]);
         let mut live = LiveIndex::open_if_built(dir.path()).expect("live index");
         for (i, b) in chain.iter().take(10).enumerate() {
-            live.apply(b, i as u64 + 1).expect("the daemon appends in order");
+            live.apply(b, i as u64 + 1)
+                .expect("the daemon appends in order");
         }
         assert_eq!(spendable(&mut c), (10, 10_000));
         LagScene {
@@ -3497,7 +3614,10 @@ mod tests {
     fn assert_fully_indexed(s: &mut LagScene) {
         assert_eq!(index_height(&s.c), 14);
         for h in 11..=14 {
-            assert_eq!(block_at(&s.c, h).unwrap(), Some(s.chain[(h - 1) as usize].hash()));
+            assert_eq!(
+                block_at(&s.c, h).unwrap(),
+                Some(s.chain[(h - 1) as usize].hash())
+            );
         }
         assert_eq!(spendable(&mut s.c), LAG_TRUTH);
     }
@@ -3516,7 +3636,11 @@ mod tests {
         assert_eq!(index_height(&s.c), 13);
         {
             let g = s.cell.lock().unwrap();
-            assert_eq!(g.as_ref().unwrap().next_height, 11, "the handle still believes h11 is next");
+            assert_eq!(
+                g.as_ref().unwrap().next_height,
+                11,
+                "the handle still believes h11 is next"
+            );
         }
         let (caught_up, r) = daemon_write(&s, 14, None);
         r.expect("the next block is written, not refused");
@@ -3543,15 +3667,18 @@ mod tests {
         r.expect("gap + block are written");
         assert_eq!(caught_up, 3);
         assert_fully_indexed(&mut s);
-        let c: (i64, Option<i64>) = s
-            .c
-            .query_row(
+        let c: (i64, Option<i64>) =
+            s.c.query_row(
                 "SELECT height, spent_height FROM out WHERE txid=?1 AND n=0",
                 [s.chain[4].vtx[0].hash().to_vec()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(c, (5, Some(12)), "coin 5 is marked spent by the catch-up's h12");
+        assert_eq!(
+            c,
+            (5, Some(12)),
+            "coin 5 is marked spent by the catch-up's h12"
+        );
     }
 
     /// A gap is climbed only with every body in hand: one missing refuses
@@ -3570,10 +3697,17 @@ mod tests {
         };
         let (caught_up, r) = daemon_write(&s, 14, Some(&by_height));
         let e = r.expect_err("a gap is not climbed on a missing body");
-        assert!(e.contains("h12") && e.contains("builder will catch up"), "{e}");
+        assert!(
+            e.contains("h12") && e.contains("builder will catch up"),
+            "{e}"
+        );
         assert_eq!(caught_up, 0);
         assert_eq!(index_height(&s.c), 10);
-        assert_eq!(block_at(&s.c, 11).unwrap(), None, "h11 was in hand and still not written");
+        assert_eq!(
+            block_at(&s.c, 11).unwrap(),
+            None,
+            "h11 was in hand and still not written"
+        );
         assert_eq!(spendable(&mut s.c), (10, 10_000));
     }
 
@@ -3625,7 +3759,11 @@ mod tests {
         let (caught_up, r) = apply_live_block(&lock, &s.chain[13], 14, Some(&by_height));
         r.expect("written");
         assert_eq!(caught_up, 3);
-        assert_eq!(locks.load(std::sync::atomic::Ordering::SeqCst), 2, "two lock windows");
+        assert_eq!(
+            locks.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "two lock windows"
+        );
         assert!(
             !read_under_lock.load(std::sync::atomic::Ordering::SeqCst),
             "the store was read under the index lock"
@@ -3666,8 +3804,12 @@ mod tests {
         // accepted at h268 is LIVE_CATCHUP_MAX of them — climbed
         let at = 10 + LIVE_CATCHUP_MAX + 1;
         let (_d, c, cell) = scene("lag-bound-climbed");
-        let (caught_up, r) =
-            apply_live_block(&|| cell.lock().ok(), &chain[(at - 1) as usize], at, Some(&by_height));
+        let (caught_up, r) = apply_live_block(
+            &|| cell.lock().ok(),
+            &chain[(at - 1) as usize],
+            at,
+            Some(&by_height),
+        );
         r.expect("a gap at the bound is climbed");
         assert_eq!((caught_up as u64, index_height(&c)), (LIVE_CATCHUP_MAX, at));
         // one missing block more
@@ -3718,7 +3860,11 @@ mod tests {
         );
         assert_eq!(caught_up, 0);
         assert_eq!(index_height(&s.c), 11);
-        assert_eq!(block_at(&s.c, 12).unwrap(), None, "nothing written above the orphan");
+        assert_eq!(
+            block_at(&s.c, 12).unwrap(),
+            None,
+            "nothing written above the orphan"
+        );
         assert_eq!(spendable(&mut s.c), (11, 9 * 1000 + 1020));
         assert_eq!(
             index_tip_hash(&s.c),
@@ -3742,7 +3888,10 @@ mod tests {
         let by_height = store_of(s.chain.clone());
         let (caught_up, r) = daemon_write(&s, 14, Some(&by_height));
         r.expect("the repaired index is appended to by the old handle");
-        assert_eq!(caught_up, 2, "h12 and h13: the repair had already written h11");
+        assert_eq!(
+            caught_up, 2,
+            "h12 and h13: the repair had already written h11"
+        );
         assert_fully_indexed(&mut s);
     }
 

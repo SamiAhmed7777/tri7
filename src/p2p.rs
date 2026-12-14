@@ -335,10 +335,7 @@ impl WireAddr {
     pub fn from_onion_label(label: &str, port: u16, services: u64) -> Result<WireAddr, String> {
         let label = label.strip_suffix(".onion").unwrap_or(label);
         if label.len() != 56 {
-            return Err(format!(
-                "onion label must be 56 chars, got {}",
-                label.len()
-            ));
+            return Err(format!("onion label must be 56 chars, got {}", label.len()));
         }
         let raw = Self::base32_decode_rfc4648(label)
             .ok_or_else(|| format!("onion label has non-base32 chars"))?;
@@ -1221,9 +1218,13 @@ mod tests {
     fn build_inv_roundtrips_through_parse_inv() {
         let inv = vec![
             (MSG_BLOCK, [0x11u8; 32]),
-            (MSG_BLOCK, display_to_internal(
-                "0f67543090749ba77cebc918241e1e25553d10bd4ea7da395df8aabbada14a3f",
-            ).unwrap()),
+            (
+                MSG_BLOCK,
+                display_to_internal(
+                    "0f67543090749ba77cebc918241e1e25553d10bd4ea7da395df8aabbada14a3f",
+                )
+                .unwrap(),
+            ),
         ];
         let payload = build_inv(&inv);
         assert_eq!(parse_inv(&payload).unwrap(), inv);
@@ -1309,7 +1310,11 @@ mod tests {
 
     fn live_seed_addr() -> WireAddr {
         let mut key = [0u8; 32];
-        for (i, b) in hex_decode(LIVE_SEED_KEY_HEX).unwrap().into_iter().enumerate() {
+        for (i, b) in hex_decode(LIVE_SEED_KEY_HEX)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
             key[i] = b;
         }
         WireAddr::onion_v3(key, 24113, NODE_NETWORK)
@@ -1623,10 +1628,8 @@ mod tests {
             );
         }
         // the live seed's 35 bytes encode to exactly its 56-char label
-        let raw = WireAddr::base32_decode_rfc4648(
-            LIVE_SEED_ONION.strip_suffix(".onion").unwrap(),
-        )
-        .unwrap();
+        let raw = WireAddr::base32_decode_rfc4648(LIVE_SEED_ONION.strip_suffix(".onion").unwrap())
+            .unwrap();
         assert_eq!(raw.len(), 35);
         assert_eq!(
             WireAddr::base32_encode_rfc4648(&raw),
@@ -1656,10 +1659,7 @@ mod tests {
         // and the free-function label form agrees (56 chars, no suffix)
         let label = onion_v3_label(&a.tor_key);
         assert_eq!(label.len(), 56);
-        assert_eq!(
-            format!("{}.onion", label),
-            LIVE_SEED_ONION
-        );
+        assert_eq!(format!("{}.onion", label), LIVE_SEED_ONION);
         // non-v3 addresses have no hostname
         assert_eq!(WireAddr::ipv4(10, 0, 0, 1, 24113, 1).onion_hostname(), None);
     }
@@ -1779,8 +1779,8 @@ mod tests {
         );
         assert_eq!(
             i2p_b32_label(&[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27, 28, 29, 30, 31
             ]),
             "aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq"
         );
@@ -1838,11 +1838,13 @@ mod tests {
         addr.encode_service(&mut lw);
         let mut lr = Reader::new(&lw);
         let leg = WireAddr::decode_no_time(&mut lr).expect("legacy decode");
-        assert!(leg.is_i2p, "GarliCat prefix implies i2p on the legacy shape");
+        assert!(
+            leg.is_i2p,
+            "GarliCat prefix implies i2p on the legacy shape"
+        );
 
         // reject non-hash forms: DNS-style .i2p names, uppercase, short labels
-        assert!(WireAddr::from_i2p_label("example.i2p", 24113, 0)
-            .is_err());
+        assert!(WireAddr::from_i2p_label("example.i2p", 24113, 0).is_err());
         assert!(WireAddr::from_i2p_label(&label.to_uppercase(), 24113, 0).is_err());
         assert!(WireAddr::from_i2p_label("abc", 24113, 0).is_err());
     }

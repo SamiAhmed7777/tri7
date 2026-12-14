@@ -261,8 +261,8 @@ pub fn build_balances_snapshot(
     // ---- wallet: every address derivable from the live keys ----------------
     let (wallet_payloads, wall_key_count) = match opts.wallet {
         Some(wp_path) => {
-            let wall = wallet::read_wallet(wp_path)
-                .map_err(|e| format!("wallet read failed: {}", e))?;
+            let wall =
+                wallet::read_wallet(wp_path).map_err(|e| format!("wallet read failed: {}", e))?;
             if wall.keys.is_empty() {
                 return Err("wallet has zero keys".to_string());
             }
@@ -512,9 +512,11 @@ pub fn build_balances_snapshot(
     // snapshot that stopped short of it (check_coverage), so a snapshot
     // whose height equals this target is a whole-chain figure; one whose
     // height is lower was capped by a hole in the store.
-    let replay_target = opts
-        .replay_target
-        .or(if opts.end_height > 0 { Some(opts.end_height) } else { None });
+    let replay_target = opts.replay_target.or(if opts.end_height > 0 {
+        Some(opts.end_height)
+    } else {
+        None
+    });
     if let Some(t) = replay_target {
         j.push_str(&format!("  \"replay_target_height\": {},\n", t));
     }
@@ -624,8 +626,10 @@ pub fn build_balances_snapshot(
     let mut utxos_count = 0usize;
     let mut utxos_total_sats = 0i64;
     if let Some(dump_path) = opts.utxos_out {
-        let mut rows: Vec<(crate::legacy::Hash, u32, &WalletUtxo)> =
-            wallet_utxo_set.iter().map(|((t, n), u)| (*t, *n, u)).collect();
+        let mut rows: Vec<(crate::legacy::Hash, u32, &WalletUtxo)> = wallet_utxo_set
+            .iter()
+            .map(|((t, n), u)| (*t, *n, u))
+            .collect();
         rows.sort_by(|a, b| {
             (a.2.height, crate::legacy::hash_to_display(&a.0), a.1).cmp(&(
                 b.2.height,
@@ -706,7 +710,11 @@ pub fn build_balances_snapshot(
         utxos_out_path: opts.utxos_out.map(|p| p.to_path_buf()),
         utxos_count,
         utxos_total_sats,
-        replay_order: if opts.canonical.is_some() { "index" } else { "file" },
+        replay_order: if opts.canonical.is_some() {
+            "index"
+        } else {
+            "file"
+        },
         cap_note,
     })
 }
@@ -838,7 +846,12 @@ mod tests {
         crate::testsupport::test_dir(&format!("tri7-balances-build-{name}"))
     }
 
-    fn run_build(dir: &Path, blocks: &[Block], end_height: usize, allow_stale: bool) -> BalancesBuildReport {
+    fn run_build(
+        dir: &Path,
+        blocks: &[Block],
+        end_height: usize,
+        allow_stale: bool,
+    ) -> BalancesBuildReport {
         let blk = dir.join("blk0001.dat");
         write_blk_file(&blk, blocks);
         let out = dir.join("balances.json");
@@ -850,7 +863,11 @@ mod tests {
             wallet: None,
             utxos_out: None,
             end_height,
-            replay_target: if end_height > 0 { Some(end_height) } else { None },
+            replay_target: if end_height > 0 {
+                Some(end_height)
+            } else {
+                None
+            },
             allow_stale,
         };
         let mut progress = |_: usize, _: usize| {};
@@ -876,7 +893,10 @@ mod tests {
         // regular-tx receipts: C 40, A change 60; coinbase-only B never counts
         let recv = v["received_regular"].as_object().unwrap();
         let total_recv: i64 = recv.values().map(|x| x.as_i64().unwrap()).sum();
-        assert_eq!(total_recv, 100, "40 to C + 60 change to A; coinbase excluded");
+        assert_eq!(
+            total_recv, 100,
+            "40 to C + 60 change to A; coinbase excluded"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -926,7 +946,7 @@ mod tests {
                 wallet: None,
                 utxos_out: None,
                 end_height: 1,
-            replay_target: Some(1), // unreachable with only h0 present
+                replay_target: Some(1), // unreachable with only h0 present
                 allow_stale: false,
             };
             let mut progress = |_: usize, _: usize| {};
@@ -977,11 +997,8 @@ mod tests {
         k.push(7u8);
         k.extend_from_slice(b"version");
         let kv = CLIENT_VERSION.to_le_bytes().to_vec();
-        conn.execute(
-            "INSERT INTO main (key, value) VALUES (?1, ?2)",
-            [&k, &kv],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO main (key, value) VALUES (?1, ?2)", [&k, &kv])
+            .unwrap();
         let mut bk: Vec<u8> = Vec::new();
         bk.push(9u8);
         bk.extend_from_slice(b"bestblock");
@@ -989,22 +1006,16 @@ mod tests {
         bv.extend_from_slice(&CLIENT_VERSION.to_le_bytes());
         bv.push(1u8);
         bv.extend_from_slice(&[0u8; 32]);
-        conn.execute(
-            "INSERT INTO main (key, value) VALUES (?1, ?2)",
-            [&bk, &bv],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO main (key, value) VALUES (?1, ?2)", [&bk, &bv])
+            .unwrap();
         let secp = secp256k1::Secp256k1::signing_only();
         let sk = secp256k1::SecretKey::from_slice(&secret).unwrap();
         let pk33 = secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize();
         let der = tri7_core::wallet::encode_der_privkey(&secret, &pk33).unwrap();
         let kb = tri7_core::wallet::encode_key_keyblob(&pk33);
         let kvv = tri7_core::wallet::encode_key_value(&der);
-        conn.execute(
-            "INSERT INTO main (key, value) VALUES (?1, ?2)",
-            [&kb, &kvv],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO main (key, value) VALUES (?1, ?2)", [&kb, &kvv])
+            .unwrap();
         wpath
     }
 
@@ -1083,10 +1094,7 @@ mod tests {
 
         // h1: T1 spends A -> 40 to non-wallet C (coin Y) + 60 back to the
         // wallet (coin Z). (A itself is spent cleanly — control removal.)
-        let t1 = pay_tx(
-            vec![(a_hash, 0)],
-            vec![(c20, 40), (w20, 60)],
-        );
+        let t1 = pay_tx(vec![(a_hash, 0)], vec![(c20, 40), (w20, 60)]);
         let b1 = block(genesis.hash(), vec![coinbase(c20, 1), t1], 600);
         let y_hash = b1.vtx[1].hash(); // coin Y = (T1, 0) — spent below twice
         let z_key = (b1.vtx[1].hash(), 1u32);
@@ -1099,10 +1107,7 @@ mod tests {
         // At h3 the global set no longer holds Y (removed at h2), so the
         // historical gate saw a missing vin and vetoed the WHOLE tx: Z
         // stayed in the dump as a ghost. Z's canonical truth is SPENT.
-        let t2b = pay_tx(
-            vec![(z_key.0, z_key.1), (y_hash, 0)],
-            vec![(c20, 100)],
-        );
+        let t2b = pay_tx(vec![(z_key.0, z_key.1), (y_hash, 0)], vec![(c20, 100)]);
         let b3 = block(b2.hash(), vec![coinbase(c20, 3), t2b], 1200);
 
         let blk = dir.join("blk0001.dat");
@@ -1381,8 +1386,7 @@ mod tests {
         }
         // the dump is non-trivial (the wallet holds coins at the end)
         assert_eq!(
-            by_index.utxos_count,
-            2,
+            by_index.utxos_count, 2,
             "wallet holds the 60-sat change from b1 and the 5-sat coinbase"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1417,7 +1421,11 @@ mod tests {
             "{note}"
         );
         let doc = read_doc(&rep.out_path);
-        assert_eq!(bal(&doc, FORK_WINNER), 0, "h3 is served by the store but sits above the hole");
+        assert_eq!(
+            bal(&doc, FORK_WINNER),
+            0,
+            "h3 is served by the store but sits above the hole"
+        );
     }
 
     /// An index row that does not chain onto the row before it is REFUSED —
@@ -1437,9 +1445,16 @@ mod tests {
         let rep = build_into(&dir, "splice", Some(&map), true).expect("build stops at h3");
         assert_eq!(rep.covered_to, 2);
         let note = rep.cap_note.as_deref().expect("the refusal is explained");
-        assert!(note.contains("does not chain onto the block it served at h2"), "{note}");
+        assert!(
+            note.contains("does not chain onto the block it served at h2"),
+            "{note}"
+        );
         let doc = read_doc(&rep.out_path);
-        assert_eq!(bal(&doc, FORK_LOSER), 0, "neither the loser nor its child is applied");
+        assert_eq!(
+            bal(&doc, FORK_LOSER),
+            0,
+            "neither the loser nor its child is applied"
+        );
         assert_eq!(bal(&doc, FORK_WINNER), 9);
     }
 
@@ -1460,10 +1475,7 @@ mod tests {
         }));
         let mut waited = 0;
         while waited < 400
-            && !matches!(
-                store.status(),
-                crate::blockindex::StoreStatus::Ready { .. }
-            )
+            && !matches!(store.status(), crate::blockindex::StoreStatus::Ready { .. })
         {
             std::thread::sleep(std::time::Duration::from_millis(25));
             waited += 1;
@@ -1520,10 +1532,7 @@ mod tests {
         let raced = block(f.chain[3].hash(), vec![coinbase(FORK_LOSER, 99)], 1500);
         let mut rows: Vec<Option<Block>> = f.chain.iter().cloned().map(Some).collect();
         rows.push(Some(raced)); // on disk, above the registered tip h3
-        let map = ChainMap {
-            rows,
-            top: Some(3),
-        };
+        let map = ChainMap { rows, top: Some(3) };
         let rep = build_into(&dir, "raced", Some(&map), true)
             .expect("the build ends at the registered tip");
         assert_eq!(rep.covered_to, 3, "the registered tip");

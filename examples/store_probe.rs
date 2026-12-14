@@ -1,9 +1,9 @@
 //! THROWAWAY diagnostic (not part of the deliverable): prove the from-zero
 //! store paths — (1) an EMPTY file builds Ready, (2) a MID-CHAIN file (first
 //! frame is not genesis) anchors via the oracle window and threads heights.
+use std::time::Duration;
 use tri7_core::blockindex::{BlockStore, BuildOracle, StoreStatus};
 use tri7_core::legacy::hash9;
-use std::time::Duration;
 
 fn oracle(base: u64, hashes: Vec<[u8; 32]>, tip: u64) -> BuildOracle {
     BuildOracle { base, hashes, tip }
@@ -39,12 +39,21 @@ fn main() {
 
     // --- case 1: empty file (from-zero fresh start) ---
     std::fs::File::create(&blk).unwrap();
-    let store = BlockStore::new(Some(blk.clone().into()), Some(format!("{}/index", dir).into()));
+    let store = BlockStore::new(
+        Some(blk.clone().into()),
+        Some(format!("{}/index", dir).into()),
+    );
     store.spawn_build(Some(oracle(0, vec![[0u8; 32]], 0)));
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(300));
-        if let StoreStatus::Ready { frames, heights_ok, .. } = store.status() {
-            println!("case1 empty file: Ready frames={} heights_ok={}", frames, heights_ok);
+        if let StoreStatus::Ready {
+            frames, heights_ok, ..
+        } = store.status()
+        {
+            println!(
+                "case1 empty file: Ready frames={} heights_ok={}",
+                frames, heights_ok
+            );
             break;
         }
     }
@@ -73,15 +82,23 @@ fn main() {
             f.write_all(fr).unwrap();
         }
     }
-    let store = BlockStore::new(Some(blk.clone().into()), Some(format!("{}/index2", dir).into()));
+    let store = BlockStore::new(
+        Some(blk.clone().into()),
+        Some(format!("{}/index2", dir).into()),
+    );
     store.spawn_build(Some(oracle(100, real_hashes, 102)));
     let mut last = StoreStatus::Building { frames_done: 0 };
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(300));
         last = store.status();
         match &last {
-            StoreStatus::Ready { frames, heights_ok, .. } => {
-                println!("case2 mid-chain file: Ready frames={} heights_ok={}", frames, heights_ok);
+            StoreStatus::Ready {
+                frames, heights_ok, ..
+            } => {
+                println!(
+                    "case2 mid-chain file: Ready frames={} heights_ok={}",
+                    frames, heights_ok
+                );
                 break;
             }
             StoreStatus::Failed(e) => {

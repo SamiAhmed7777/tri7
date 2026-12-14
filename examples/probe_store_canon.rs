@@ -129,7 +129,10 @@ fn main() {
     }
     println!("canonical chain walked back: {depth} blocks from the window base");
     if let Some(l) = lowest {
-        println!("lowest reachable hash on that chain: {}", internal_to_display(&l));
+        println!(
+            "lowest reachable hash on that chain: {}",
+            internal_to_display(&l)
+        );
         // is the lowest one genesis? genesis has an all-zero prev
         let p = prev_of.get(&l).copied().unwrap_or([0u8; 32]);
         println!(
@@ -137,7 +140,10 @@ fn main() {
             if p == [0u8; 32] { "ZERO" } else { "non-zero" }
         );
     }
-    println!("frames NOT on the canonical chain: {}", by_hash.len() - on_chain.len());
+    println!(
+        "frames NOT on the canonical chain: {}",
+        by_hash.len() - on_chain.len()
+    );
 
     // ---- is the DAEMON's current tip physically in the file?
     let tip_hex = st["blockhash"].as_str().unwrap_or("").to_string();
@@ -166,10 +172,15 @@ fn main() {
         on_chain.insert(*c);
         cur = *c;
         up += 1;
-        if up > 5_000_000 { break; }
+        if up > 5_000_000 {
+            break;
+        }
     }
     println!("canonical chain reachable FORWARD from genesis: {up} blocks");
-    println!("highest canonical hash in file: {}", internal_to_display(&cur));
+    println!(
+        "highest canonical hash in file: {}",
+        internal_to_display(&cur)
+    );
     println!("frames still off-chain: {}", by_hash.len() - on_chain.len());
     let _ = display_to_internal;
 }

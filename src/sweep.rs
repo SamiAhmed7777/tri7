@@ -29,9 +29,7 @@
 //!     the GUI's existing sendrawtransaction path (same as Send).
 
 use crate::legacy::{Tx, Vin, Vout};
-use crate::spend::{
-    self, SpendInput, DEFAULT_TRANSACTION_FEE, MAX_BLOCK_SIZE_GEN, MAX_MONEY,
-};
+use crate::spend::{self, SpendInput, DEFAULT_TRANSACTION_FEE, MAX_BLOCK_SIZE_GEN, MAX_MONEY};
 
 /// How many seed-derived addresses the sweep consolidates into (indices
 /// 0..9 at m/44'/2222'/0'/0/i).
@@ -49,8 +47,8 @@ const MAX_FEE_ITERATIONS: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepDest {
     pub address: String,
-    pub pubkey: Vec<u8>,       // 33-byte compressed
-    pub payload: [u8; 21],     // hash160(pubkey) + version — P2PKH script body
+    pub pubkey: Vec<u8>,   // 33-byte compressed
+    pub payload: [u8; 21], // hash160(pubkey) + version — P2PKH script body
 }
 
 /// Derive the sweep destination set from a mnemonic — exactly the wallet's
@@ -121,8 +119,7 @@ pub fn split_residue_skip(
 /// Destination matching is payload-based (hash160 of the destination pubkey
 /// vs the prevout's P2PKH/P2PK body) — no string round-trip.
 pub fn sweep_source_inputs<'a>(inputs: &'a [SpendInput], dests: &[SweepDest]) -> Vec<SpendInput> {
-    let payloads: std::collections::HashSet<[u8; 21]> =
-        dests.iter().map(|d| d.payload).collect();
+    let payloads: std::collections::HashSet<[u8; 21]> = dests.iter().map(|d| d.payload).collect();
     inputs
         .iter()
         .filter(|i| match crate::address::script_to_dest(&i.script_pubkey) {
@@ -432,7 +429,10 @@ mod tests {
                 &secp256k1::SecretKey::from_slice(&secret).unwrap(),
             );
             assert_eq!(dest.pubkey, pk.serialize().to_vec());
-            assert_eq!(dest.payload, crate::address::pubkey_payload(&pk.serialize()));
+            assert_eq!(
+                dest.payload,
+                crate::address::pubkey_payload(&pk.serialize())
+            );
         }
         // a different mnemonic (or passphrase) derives a different set
         let d24 = derive_sweep_destinations(MN24, "").unwrap();
@@ -449,13 +449,8 @@ mod tests {
         let direct = dests();
         let dir = crate::testsupport::test_dir("tri7_sweep_roundtrip_test");
         let path = dir.join("wallet.dat");
-        let out = crate::wallet::restore_wallet_from_seed(
-            &path,
-            MN12,
-            "",
-            SWEEP_ADDR_COUNT,
-        )
-        .unwrap();
+        let out =
+            crate::wallet::restore_wallet_from_seed(&path, MN12, "", SWEEP_ADDR_COUNT).unwrap();
         let restored: Vec<String> = out.keys.iter().map(|k| k.address.clone()).collect();
         assert_eq!(
             restored,
@@ -471,7 +466,11 @@ mod tests {
         assert!(sweep_spendable("regular", 995, tip)); // depth 5, regular OK
         assert!(!sweep_spendable("coinbase", 995, tip)); // depth 5 < 7
         assert!(!sweep_spendable("coinstake", 995, tip)); // depth 5 < 7
-        assert!(sweep_spendable("coinbase", 1000 - COINBASE_MATURITY as u32, tip));
+        assert!(sweep_spendable(
+            "coinbase",
+            1000 - COINBASE_MATURITY as u32,
+            tip
+        ));
         assert!(sweep_spendable("coinstake", 993, tip)); // depth 7
     }
 
@@ -498,8 +497,14 @@ mod tests {
             p2pkh_utxo("d", 2, 1, 103, 1_400_000_003),
         ];
         let (keep, residue) = split_residue_skip(inputs, SWEEP_MIN_RESIDUE_SATS);
-        assert_eq!(keep.iter().map(|i| i.value).collect::<Vec<_>>(), vec![5_001, 5_000]);
-        assert_eq!(residue.iter().map(|i| i.value).collect::<Vec<_>>(), vec![4_999, 1]);
+        assert_eq!(
+            keep.iter().map(|i| i.value).collect::<Vec<_>>(),
+            vec![5_001, 5_000]
+        );
+        assert_eq!(
+            residue.iter().map(|i| i.value).collect::<Vec<_>>(),
+            vec![4_999, 1]
+        );
         // floor 0 (or negative) sweeps everything — nothing becomes unspendable
         let inputs = vec![p2pkh_utxo("a", 0, 1, 100, 1_400_000_000)];
         let (keep, residue) = split_residue_skip(inputs, 0);

@@ -38,8 +38,8 @@ struct Rpc {
 
 impl Rpc {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-            .to_string();
+        let body =
+            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
         use std::io::{Read, Write};
         let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port))
             .map_err(|e| format!("rpc connect: {}", e))?;
@@ -87,7 +87,9 @@ fn main() {
     let amount: i64 = arg(&args, "--amount")
         .and_then(|s| s.parse().ok())
         .unwrap_or(1_000_000); // 1 TRI — "small amount to self"
-    let fee: i64 = arg(&args, "--fee").and_then(|s| s.parse().ok()).unwrap_or(100); // fee floor
+    let fee: i64 = arg(&args, "--fee")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100); // fee floor
     let out_path = arg(&args, "--out").unwrap_or_else(|| "/root/tri7/spend_live.json".into());
     let rpc = Rpc { port: rpc_port };
 
@@ -138,7 +140,12 @@ fn main() {
     // main.cpp IsEmpty) — refuse to spend from anything that doesn't match
     // (spend_live assumes the coinstake layout; a wrong guess here would
     // target an output we may not own).
-    if stake_tx.vout.first().map(|v| v.value == 0 && v.script_pubkey.is_empty()) != Some(true) {
+    if stake_tx
+        .vout
+        .first()
+        .map(|v| v.value == 0 && v.script_pubkey.is_empty())
+        != Some(true)
+    {
         die("tx does not look like a coinstake (vout[0] is not the empty marker)");
     }
     if stake_tx.vin.len() != 1 || stake_tx.vin[0].prev_hash == [0u8; 32] {

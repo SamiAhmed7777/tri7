@@ -14,7 +14,9 @@ use tri7_core::wallet::WalletHandle;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 4 {
-        eprintln!("usage: wallet_import_seed <existing-wallet.dat> --mnemonic \"<24 words>\" [count]");
+        eprintln!(
+            "usage: wallet_import_seed <existing-wallet.dat> --mnemonic \"<24 words>\" [count]"
+        );
         std::process::exit(2);
     }
     let raw = a[3].clone();

@@ -630,9 +630,7 @@ fn verify_p2sh_input(
     pushes: &[Vec<u8>],
 ) -> Result<VerifiedSig, String> {
     if pushes.len() < 2 {
-        return Err(
-            "VerifyScript(P2SH): scriptSig must be OP_0 <sig…> <redeemScript>".to_string(),
-        );
+        return Err("VerifyScript(P2SH): scriptSig must be OP_0 <sig…> <redeemScript>".to_string());
     }
     let redeem = &pushes[pushes.len() - 1];
     if &crate::address::hash160(redeem) != h {
@@ -668,8 +666,12 @@ fn eval_multisig_redeem(
     redeem: &[u8],
     stack: &[Vec<u8>],
 ) -> Result<VerifiedSig, String> {
-    let (m, pubkeys) = crate::multisig::parse_multisig(redeem)
-        .map_err(|e| format!("VerifyScript(P2SH): redeem script is not a standard multisig: {}", e))?;
+    let (m, pubkeys) = crate::multisig::parse_multisig(redeem).map_err(|e| {
+        format!(
+            "VerifyScript(P2SH): redeem script is not a standard multisig: {}",
+            e
+        )
+    })?;
     let m = m as usize;
     let n = pubkeys.len();
     // n (count) + n pubkeys + m (count) + m sigs + 1 dummy pops.
@@ -870,7 +872,10 @@ pub fn select_utxos_covering_with_book(
             ));
         }
         if let Err(e) = i.assert_owns_prevout_with(book) {
-            if matches!(solver_type(&i.script_pubkey), Some(SpendType::ScriptHash(_))) {
+            if matches!(
+                solver_type(&i.script_pubkey),
+                Some(SpendType::ScriptHash(_))
+            ) {
                 eprintln!(
                     "tri7-select: skipping input {}:{} ({} sats): {}",
                     crate::legacy::hash_to_display(&i.txid),
@@ -1175,7 +1180,7 @@ pub fn build_spend_outputs_floor(
     inputs: &[SpendInput],
     dest_outputs: Vec<Vout>,
     change_script: Option<Vec<u8>>,
-    fee_rate_sats: i64, // per-size-step rate (nTransactionFee)
+    fee_rate_sats: i64,  // per-size-step rate (nTransactionFee)
     fee_floor_sats: i64, // absolute minimum total the operator agreed to
     n_time: u32,
     spend_height: u32,
@@ -1285,10 +1290,12 @@ pub fn build_spend_outputs_floor_with_book(
     // honest; the loop below still converges on the REAL signed size, and
     // the reservation never exceeds what that fixed point would charge.
     // Single-key shapes skip this branch and stay byte-identical.
-    if ordered
-        .iter()
-        .any(|i| matches!(solver_type(&i.script_pubkey), Some(SpendType::ScriptHash(_))))
-    {
+    if ordered.iter().any(|i| {
+        matches!(
+            solver_type(&i.script_pubkey),
+            Some(SpendType::ScriptHash(_))
+        )
+    }) {
         let est_bytes = estimate_signed_size_for(&ordered, dest_outputs.len() + 1, book);
         let est_schedule = estimate_fee(
             est_bytes,
@@ -1344,7 +1351,10 @@ pub fn build_spend_outputs_floor_with_book(
             if let Some(SpendType::ScriptHash(_)) = solver_type(&input.script_pubkey) {
                 let id = crate::legacy::hash_to_display(&input.txid);
                 let redeem = book.redeem_for(&input.script_pubkey).ok_or_else(|| {
-                    format!("input {}:{}: no redeem script in the script book", id, input.n)
+                    format!(
+                        "input {}:{}: no redeem script in the script book",
+                        id, input.n
+                    )
                 })?;
                 let (m, _) = crate::multisig::parse_multisig(redeem)
                     .map_err(|e| format!("input {}:{}: {}", id, input.n, e))?;
@@ -1357,8 +1367,7 @@ pub fn build_spend_outputs_floor_with_book(
                         id, input.n, filled, m
                     ));
                 }
-                tx.vin[i].script_sig =
-                    crate::multisig::assemble_multisig_scriptsig(&sigs, redeem)?;
+                tx.vin[i].script_sig = crate::multisig::assemble_multisig_scriptsig(&sigs, redeem)?;
             } else {
                 sign_input(
                     &mut tx,
@@ -1438,7 +1447,12 @@ pub fn select_with_fee(
     out_values: &[i64],
     paytxfee_sats: i64,
 ) -> Result<FeeShape, String> {
-    select_with_fee_with_book(inputs, out_values, paytxfee_sats, &crate::multisig::ScriptBook::empty())
+    select_with_fee_with_book(
+        inputs,
+        out_values,
+        paytxfee_sats,
+        &crate::multisig::ScriptBook::empty(),
+    )
 }
 
 /// `select_with_fee` with a multisig script book: P2SH candidates the book
@@ -1462,7 +1476,11 @@ pub fn select_with_fee_with_book(
     // single-key pools reproduce the old sequence exactly: the per-input
     // function returns the same 148 the count formula used.
     let mut n_in = 1usize;
-    let mut fee = estimate_fee(estimate_signed_size(n_in, out_values.len() + 1), pay, out_values);
+    let mut fee = estimate_fee(
+        estimate_signed_size(n_in, out_values.len() + 1),
+        pay,
+        out_values,
+    );
     for _ in 0..8 {
         let selected = select_utxos_covering_with_book(inputs, amount + fee, book)?;
         let got = selected.len();
@@ -1491,11 +1509,7 @@ pub fn select_with_fee_with_book(
 /// The fee an already-decided selection will pay (the value the builder will
 /// charge after it signs): same inputs+outputs, same schedule. Used to compare
 /// against what the caller was shown.
-pub fn fee_for_selection(
-    selected: &[SpendInput],
-    out_values: &[i64],
-    paytxfee_sats: i64,
-) -> i64 {
+pub fn fee_for_selection(selected: &[SpendInput], out_values: &[i64], paytxfee_sats: i64) -> i64 {
     estimate_fee(
         estimate_signed_size(selected.len(), out_values.len() + 1),
         paytxfee_sats.max(MIN_FEE_SATS),
@@ -1674,7 +1688,11 @@ mod tests {
 
         assert!(shape.n_inputs >= 40, "needs many coins: {}", shape.n_inputs);
         let bytes = estimate_signed_size(shape.n_inputs, shape.n_outputs);
-        assert!(bytes > 1000, "test must cross the boundary: {} bytes", bytes);
+        assert!(
+            bytes > 1000,
+            "test must cross the boundary: {} bytes",
+            bytes
+        );
 
         // the fee is the schedule for the shape actually selected ...
         let expected = estimate_fee(bytes, pay, &[40_000_000]);
@@ -2559,14 +2577,15 @@ mod tests {
         let redeem = crate::multisig::redeem_script(2, &pks).unwrap();
         let spk = p2sh_spk(&redeem);
         let mut tx = ms_tx([0x77u8; 32]);
-        let partial =
-            crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
+        let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
         assert_eq!(partial.len(), 3, "one slot per pubkey");
         assert_eq!(partial.iter().flatten().count(), 2);
         assert!(partial[2].is_none(), "wallet holds keys a and b only");
-        let script_sig =
-            crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
-        assert_eq!(script_sig[0], 0x00, "scriptSig must start with OP_0 (dummy)");
+        let script_sig = crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
+        assert_eq!(
+            script_sig[0], 0x00,
+            "scriptSig must start with OP_0 (dummy)"
+        );
         tx.vin[0].script_sig = script_sig;
 
         let v = verify_input(&tx, 0, &spk).expect("2-of-3 spend must verify");
@@ -2612,10 +2631,8 @@ mod tests {
         let redeem = crate::multisig::redeem_script(2, &ms_pubkeys(&keys)).unwrap();
         let spk = p2sh_spk(&redeem);
         let mut tx = ms_tx([0x78u8; 32]);
-        let partial =
-            crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
-        let script_sig =
-            crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
+        let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
+        let script_sig = crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
         tx.vin[0].script_sig = script_sig.clone();
         verify_input(&tx, 0, &spk).expect("sanity: assembled spend verifies");
         // REMOVE the leading OP_0 (a single 0x00 byte) and re-verify
@@ -2641,8 +2658,7 @@ mod tests {
         let other_redeem = crate::multisig::redeem_script(2, &ms_pubkeys(&other)).unwrap();
         let spk = p2sh_spk(&redeem);
         let mut tx = ms_tx([0x79u8; 32]);
-        let partial =
-            crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
+        let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..2]).unwrap();
         // assemble with the WRONG redeem script (right shape, wrong hash)
         let script_sig =
             crate::multisig::assemble_multisig_scriptsig(&partial, &other_redeem).unwrap();
@@ -2664,11 +2680,9 @@ mod tests {
         let spk = p2sh_spk(&redeem);
         let mut tx = ms_tx([0x7au8; 32]);
         // wallet holds keys b and c (pubkey slots 1 and 2)
-        let partial =
-            crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[1..3]).unwrap();
+        let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[1..3]).unwrap();
         assert!(partial[0].is_none() && partial[1].is_some() && partial[2].is_some());
-        let script_sig =
-            crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
+        let script_sig = crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
         tx.vin[0].script_sig = script_sig.clone();
         verify_input(&tx, 0, &spk).expect("pubkey-order sigs verify");
         // swap the two signature pushes (dummy, sigB, sigC, redeem) →
@@ -2695,12 +2709,12 @@ mod tests {
         let keys = ms_keys(&["t8/a", "t8/b", "t8/c"]);
         let redeem = crate::multisig::redeem_script(2, &ms_pubkeys(&keys)).unwrap();
         let tx = ms_tx([0x7bu8; 32]);
-        let partial =
-            crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..1]).unwrap();
+        let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys[..1]).unwrap();
         assert_eq!(partial.iter().flatten().count(), 1, "one filled slot");
         assert!(partial[0].is_some() && partial[1].is_none() && partial[2].is_none());
-        let err =
-            crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).err().unwrap();
+        let err = crate::multisig::assemble_multisig_scriptsig(&partial, &redeem)
+            .err()
+            .unwrap();
         assert!(
             err.contains("missing signatures"),
             "assembly must demand m=2 sigs, got: {}",
@@ -2717,8 +2731,7 @@ mod tests {
         let mut tx = ms_tx([0x7cu8; 32]);
         let partial = crate::multisig::sign_multisig_partial(&tx, 0, &redeem, &keys).unwrap();
         assert_eq!(partial.iter().flatten().count(), 1);
-        let script_sig =
-            crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
+        let script_sig = crate::multisig::assemble_multisig_scriptsig(&partial, &redeem).unwrap();
         assert_eq!(script_sig[0], 0x00);
         tx.vin[0].script_sig = script_sig;
         let v = verify_input(&tx, 0, &spk).expect("1-of-1 must verify");
@@ -2988,11 +3001,13 @@ mod tests {
         )
         .expect("the pool must build without the unrelated P2SH coin");
         assert_eq!(plan.tx.vin.len(), 1, "only the P2PKH coin is adopted");
-        assert_eq!(plan.inputs_value, 1_000_000, "the P2SH value is not counted");
+        assert_eq!(
+            plan.inputs_value, 1_000_000,
+            "the P2SH value is not counted"
+        );
         verify_input(&plan.tx, 0, &p2pkh_coin.script_pubkey)
             .expect("the single-key input verifies");
-        connect_inputs_check(&plan.tx, &[p2pkh_coin], 200)
-            .expect("connect_inputs_check passes");
+        connect_inputs_check(&plan.tx, &[p2pkh_coin], 200).expect("connect_inputs_check passes");
     }
 
     // ---- round 3, blocker B: per-input fee/size estimation ----
@@ -3147,7 +3162,10 @@ mod tests {
 
         // 1 (OP_0) + 2 pushes of (1+72) + OP_PUSHDATA2 (3) + 343
         let script_sig = 1 + 2 * (1 + 72) + 3 + 343;
-        assert!(script_sig > 252, "scriptSig {script_sig} must cross the boundary");
+        assert!(
+            script_sig > 252,
+            "scriptSig {script_sig} must cross the boundary"
+        );
         let expected = 14 + (32 + 4 + 3 + script_sig + 4) + 2 * 34;
         assert_eq!(
             estimate_signed_size_for(&[coin.clone()], 2, &book),
@@ -3331,8 +3349,7 @@ mod tests {
             verify_input(&plan.tx, i, &input.script_pubkey)
                 .unwrap_or_else(|e| panic!("input {} must verify: {}", i, e));
         }
-        connect_inputs_check(&plan.tx, &shape.selected, 200)
-            .expect("connect_inputs_check passes");
+        connect_inputs_check(&plan.tx, &shape.selected, 200).expect("connect_inputs_check passes");
     }
 
     #[test]
@@ -3358,7 +3375,9 @@ mod tests {
         // non-vin-order rotation
         let unsorted = vec![b.clone(), c.clone(), a.clone()];
         assert!(
-            unsorted.windows(2).all(|w| w[0].outpoint() != w[1].outpoint()),
+            unsorted
+                .windows(2)
+                .all(|w| w[0].outpoint() != w[1].outpoint()),
             "fixture inputs must be distinct outpoints"
         );
         let plan = build_spend(
@@ -3392,6 +3411,4 @@ mod tests {
         let err = connect_inputs_check(&plan.tx, &unsorted, 107).unwrap_err();
         assert!(err.contains("misaligned"), "unexpected error: {err}");
     }
-
-
 }
