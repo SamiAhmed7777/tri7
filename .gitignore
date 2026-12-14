@@ -4,3 +4,6 @@
 *.pdb
 wallet_utxos.json
 logs/
+
+# Command Code agent scratch (taste learning, session state)
+.commandcode/
