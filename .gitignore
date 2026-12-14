@@ -7,3 +7,10 @@ logs/
 
 # Command Code agent scratch (taste learning, session state)
 .commandcode/
+
+# Gate evidence + debug scratch (transient run artifacts)
+.gate/
+ev_artifact_digest.txt
+ev_gui_refresh.txt
+deploy/checks/__pycache__/
+__pycache__/
