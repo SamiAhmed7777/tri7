@@ -41,6 +41,11 @@ name = "tri7_light_wallet"
 path = "src/bin/tri7_light_wallet.rs"
 required-features = ["light-wallet"]
 
+[[bin]]
+name = "lw_verify_live"
+path = "src/bin/lw_verify_live.rs"
+required-features = ["light-wallet"]
+
 [dependencies]
 base58 = "0.2"
 clap = { version = "4", features = ["derive"] }
