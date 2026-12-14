@@ -18,7 +18,7 @@ find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 add_subdirectory("${I2PD_ROOT}/build" i2pd-build)
 
-add_library(tri7_embedded_i2p SHARED
+add_library(tri7_embedded_i2p STATIC
   tri7_i2p_bridge.cpp
   "${I2PD_ROOT}/daemon/Daemon.cpp"
   "${I2PD_ROOT}/daemon/HTTPServer.cpp"
@@ -33,11 +33,14 @@ target_include_directories(tri7_embedded_i2p PRIVATE
   "${I2PD_ROOT}/daemon"
   "${I2PD_ROOT}/i18n"
 )
-target_link_libraries(tri7_embedded_i2p PRIVATE
+# A static archive carries no link information of its own: whatever links
+# tri7_embedded_i2p must also see i2pd's libraries and their system
+# dependencies, or the final link fails on undefined symbols. PUBLIC makes
+# those transitive.
+target_link_libraries(tri7_embedded_i2p PUBLIC
   libi2pd
   libi2pdclient
   libi2pdlang
-  ${Boost_LIBRARIES}
   OpenSSL::SSL
   OpenSSL::Crypto
   ZLIB::ZLIB
