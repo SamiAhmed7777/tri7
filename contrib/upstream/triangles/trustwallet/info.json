@@ -1,0 +1,16 @@
+{
+  "name": "Triangles",
+  "type": "coin",
+  "symbol": "TRI",
+  "decimals": 8,
+  "website": "https://cryptographic-triangles.org",
+  "description": "Triangles (TRI) is a proof-of-stake cryptocurrency with in-process I2P support, built-in secure messaging, and Tor connectivity.",
+  "explorer": "https://blocks.cryptographic-triangles.org",
+  "research": "https://cryptographic-triangles.org",
+  "status": "active",
+  "links": [
+    { "name": "github", "url": "https://github.com/SamiAhmed7777/triangles_v5" },
+    { "name": "explorer", "url": "https://blocks.cryptographic-triangles.org" }
+  ],
+  "tags": ["pos", "privacy"]
+}
