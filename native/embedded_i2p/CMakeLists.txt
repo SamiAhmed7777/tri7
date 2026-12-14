@@ -13,14 +13,19 @@ set(WITH_UPNP OFF CACHE BOOL "" FORCE)
 set(WITH_TORRENTS OFF CACHE BOOL "" FORCE)
 set(WITH_GIT_VERSION OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+find_package(Boost REQUIRED COMPONENTS program_options)
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 add_subdirectory("${I2PD_ROOT}/build" i2pd-build)
 
+# UnixDaemon.cpp provides the DaemonUnix vtable that Daemon.cpp's
+# Daemon_Singleton references; without it the archive links but the final
+# binary fails on "vtable for i2p::util::DaemonUnix".
 add_library(tri7_embedded_i2p STATIC
   tri7_i2p_bridge.cpp
   "${I2PD_ROOT}/daemon/Daemon.cpp"
+  "${I2PD_ROOT}/daemon/UnixDaemon.cpp"
   "${I2PD_ROOT}/daemon/HTTPServer.cpp"
   "${I2PD_ROOT}/daemon/I2PControl.cpp"
   "${I2PD_ROOT}/daemon/I2PControlHandlers.cpp"
@@ -41,6 +46,7 @@ target_link_libraries(tri7_embedded_i2p PUBLIC
   libi2pd
   libi2pdclient
   libi2pdlang
+  Boost::program_options
   OpenSSL::SSL
   OpenSSL::Crypto
   ZLIB::ZLIB

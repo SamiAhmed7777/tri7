@@ -64,31 +64,47 @@ impl EmbeddedI2pLifecycle {
     }
 }
 
-/// The surface an in-process (linked) I2P router would expose.
+/// The surface a linked, in-process I2P router exposes.
 ///
-/// No router is linked today: I2P is the supervised i2pd child owned by
-/// `NodeSupervisor`. Every method here therefore reports the absence honestly
-/// instead of implying a router exists. Keeping the surface compiled is what
-/// lets `--features embedded-i2p` build and lets a future linked router be
-/// added behind the same names.
+/// Two configurations exist, and the distinction is the whole point of this
+/// type:
+///
+/// - **`embedded-i2p` feature ON.** The C++ bridge in `native/embedded_i2p` is
+///   compiled and statically linked (see `build.rs`). The calls below reach
+///   i2pd's `Daemon_Singleton` directly through `crate::i2p_bridge`, so the
+///   wallet runs the router in its own process — one binary, no side-car.
+/// - **feature OFF (default).** Nothing is linked; I2P is reached through the
+///   supervised i2pd child process that `NodeSupervisor` owns. `native_is_running`
+///   then answers `false` because this process genuinely contains no router,
+///   not because the bridge is unfinished.
 pub struct EmbeddedI2pRuntime;
 
 impl EmbeddedI2pRuntime {
     /// Whether a linked (in-process) I2P router is running in this process.
     ///
-    /// Always `false` in the current design: I2P runs as a child process, so a
-    /// linked router is never present. This is not a "not yet wired" stub —
-    /// it is the accurate answer for a process that links no router.
+    /// False when the feature is off (no router is linked at all) and false
+    /// when it is on but nothing has been started yet.
     pub fn native_is_running() -> bool {
-        false
+        crate::i2p_bridge::is_running()
     }
 
-    /// Stop a linked router. A no-op that always succeeds, because there is
-    /// never one running to stop.
+    /// Start the linked router.
     ///
-    /// Idempotent by construction: calling it twice is indistinguishable from
-    /// calling it once, which is the property the regression test pins.
+    /// Idempotent for identical paths. Errors when the feature is off, when a
+    /// router is already running with different paths, or when i2pd refuses to
+    /// initialise.
+    pub fn start_native(
+        data_dir: &std::path::Path,
+        conf_path: &std::path::Path,
+    ) -> Result<(), String> {
+        crate::i2p_bridge::start(data_dir, conf_path)
+    }
+
+    /// Stop a linked router.
+    ///
+    /// Idempotent by construction: stopping when nothing runs succeeds, which
+    /// is what lets the wallet's shutdown path call it unconditionally.
     pub fn stop_native() -> Result<(), String> {
-        Ok(())
+        crate::i2p_bridge::stop()
     }
 }

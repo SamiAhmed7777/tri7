@@ -21,6 +21,7 @@ pub mod events;
 pub mod forkchoice;
 pub mod gui;
 pub mod history;
+pub mod i2p_bridge;
 pub mod kernel;
 pub mod keytool;
 pub mod legacy;
