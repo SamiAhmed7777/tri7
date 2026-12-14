@@ -2,22 +2,50 @@
   "description": "Triangles",
   "currency_name": "triangles",
   "currency_name_plural": "triangles",
-  "currency_symbol": "△",
+  "currency_symbol": "\u25b3",
   "currency_code": "TRI",
   "prefix_address": "41",
   "prefix_address_p2sh": "1C",
   "prefix_wif": "C1",
   "prefixes_wif": [
-    ["0488B21E", "xpub", "public", false, "legacy", "p2pkh"],
-    ["0488B21E", "xpub", "public", true, "legacy", "p2sh"],
-    ["0488ADE4", "xprv", "private", false, "legacy", "p2pkh"],
-    ["0488ADE4", "xprv", "private", true, "legacy", "p2sh"]
+    [
+      "0488B21E",
+      "xpub",
+      "public",
+      false,
+      "legacy",
+      "p2pkh"
+    ],
+    [
+      "0488B21E",
+      "xpub",
+      "public",
+      true,
+      "legacy",
+      "p2sh"
+    ],
+    [
+      "0488ADE4",
+      "xprv",
+      "private",
+      false,
+      "legacy",
+      "p2pkh"
+    ],
+    [
+      "0488ADE4",
+      "xprv",
+      "private",
+      true,
+      "legacy",
+      "p2sh"
+    ]
   ],
   "bip44_cointype": 2223,
-  "denominator": 1e-08,
+  "denominator": 1e-06,
   "dust_amount": 10000,
-  "fee_default": 10000000,
-  "fee_min": 10000,
-  "fee_max": 1000000000,
+  "fee_default": 100,
+  "fee_min": 100,
+  "fee_max": 1000000,
   "priority": 10
 }
