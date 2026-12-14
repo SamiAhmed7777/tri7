@@ -799,6 +799,12 @@ mod tests {
     /// The paper-wallet roundtrip vector (triangles-paper-wallet
     /// build/tests/roundtrip, run 2026-11-26): BIP39 "abandon"×11 + "about",
     /// path m/44'/2222'/0'/0/0.
+    ///
+    /// Pinned at the LEGACY coin type deliberately. This vector exists to prove
+    /// interoperability with the air-gapped paper-wallet tool, which derives at
+    /// 2222. The tri7 default moved to the registered 2223, but the paper wallet
+    /// did not — so parity is a statement about 2222, and asserting it against
+    /// the new default would be testing something the tool never claims.
     const VECTOR_ADDRESS: &str = "TDrHzzu8pwHh1i4p2UwCFcQi3ktsBXpDDy";
 
     // -- acceptance check 1 (tri7 half): derivation parity vs paper-wallet --
@@ -806,12 +812,33 @@ mod tests {
     fn derivation_parity_pinned_vector() {
         let mnemonic =
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        let sk = crate::seed::derive_triangles(mnemonic, "", 0, 0, 0).unwrap();
+        let sk = crate::seed::derive_triangles_legacy_2222(mnemonic, "", 0, 0, 0).unwrap();
         let secp = secp256k1::Secp256k1::signing_only();
         let secret = secp256k1::SecretKey::from_slice(&sk).unwrap();
         let pk = secp256k1::PublicKey::from_secret_key(&secp, &secret);
         let addr = crate::wallet::pubkey_to_address(&pk.serialize());
         assert_eq!(addr, VECTOR_ADDRESS);
+    }
+
+    /// The registered default must produce a DIFFERENT address for the same
+    /// seed — otherwise the coin-type registration changed nothing, and a
+    /// collision with Coinweb would remain.
+    #[test]
+    fn registered_coin_type_derives_a_distinct_address() {
+        let mnemonic =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let secp = secp256k1::Secp256k1::signing_only();
+        let sk = crate::seed::derive_triangles(mnemonic, "", 0, 0, 0).unwrap();
+        let secret = secp256k1::SecretKey::from_slice(&sk).unwrap();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &secret);
+        let addr = crate::wallet::pubkey_to_address(&pk.serialize());
+        assert_ne!(
+            addr, VECTOR_ADDRESS,
+            "2223 must not reproduce the 2222 address"
+        );
+        // And both must be valid Triangles addresses (prefix 'T' = version 65).
+        assert!(addr.starts_with('T'), "got {}", addr);
+        assert!(VECTOR_ADDRESS.starts_with('T'));
     }
 
     // -- stub server ----------------------------------------------------------

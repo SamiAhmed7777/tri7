@@ -28,6 +28,8 @@ pub mod legacy;
 pub mod legacy_rows;
 #[cfg(feature = "light-wallet")]
 pub mod light_wallet;
+#[cfg(feature = "light-wallet")]
+pub mod lw_verify;
 pub mod merkle_proof;
 pub mod multisig;
 /// The embedded follow-tip node, welded into the GUI process (single-exe).
