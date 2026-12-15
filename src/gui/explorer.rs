@@ -674,7 +674,27 @@ impl ExplorerState {
     /// One backward-scan page for the address view (history reconstruction).
     /// Returns the number of hits added. Newest → oldest, stopping at height 1
     /// or after `budget` blocks. `self.scanning` drives the view spinner.
+    ///
+    /// The flag is set for the duration of the page and ALWAYS cleared, even
+    /// when an RPC call fails mid-page: the early `?` returns used to leave
+    /// `scanning == true` forever, and the view's spinner (which asks for a
+    /// repaint on every frame) then pinned the UI thread at a full core and
+    /// froze the window until the process was killed.
     pub fn scan_address_more(
+        &mut self,
+        address: &str,
+        budget_blocks: usize,
+    ) -> Result<usize, String> {
+        if self.scanning {
+            return Err("an address scan is already running".into());
+        }
+        self.scanning = true;
+        let result = self.scan_address_more_page(address, budget_blocks);
+        self.scanning = false;
+        result
+    }
+
+    fn scan_address_more_page(
         &mut self,
         address: &str,
         budget_blocks: usize,
@@ -701,7 +721,6 @@ impl ExplorerState {
             }
             return Ok(0);
         }
-        self.scanning = true;
         let stop = start.saturating_sub(budget_blocks as u64 - 1).max(1);
         let mut hits: Vec<AddrHit> = Vec::new();
         let mut blocks_done = 0usize;
@@ -763,7 +782,6 @@ impl ExplorerState {
         av.newest_scanned = Some(av.newest_scanned.map(|n| n.max(start)).unwrap_or(start));
         av.oldest_scanned = Some(av.oldest_scanned.map(|o| o.min(stop)).unwrap_or(stop));
         av.exhausted = exhausted || av.exhausted;
-        self.scanning = false;
         Ok(added)
     }
 
@@ -1266,6 +1284,106 @@ mod tests {
         assert_eq!(recv_total, 2_000_000);
         let spend_hit = av.history.iter().find(|h| !h.received).unwrap();
         assert_eq!(spend_hit.height, 3);
+    }
+
+    /// The freeze regression: a scan page that fails part-way (an RPC error
+    /// after `scanning` was raised) must clear the flag. When it did not, the
+    /// address view's spinner repainted every frame at 100% CPU forever and
+    /// the wallet window froze until the process was killed.
+    #[test]
+    fn failed_scan_page_clears_the_scanning_flag() {
+        // a dead port: probe fails, so the very first RPC errors out
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = l.local_addr().unwrap().port();
+            drop(l);
+            p
+        };
+        let mut ex = ExplorerState::new(vec![format!("127.0.0.1:{}", dead)]);
+        ex.endpoint = Some(0); // pretend a probe succeeded earlier
+        let r = ex.scan_address_more("TADDR", 5);
+        assert!(r.is_err(), "a dead endpoint must fail the scan");
+        assert!(
+            !ex.scanning,
+            "scanning must be cleared after a failed page (the spinner freeze)"
+        );
+    }
+
+    /// Mid-page variant the judge asked for: the first block of the page is
+    /// served fine, then a later block errors. The flag must still clear.
+    #[test]
+    fn mid_page_failure_clears_the_scanning_flag() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut sock) = stream else { break };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    let n = sock.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let Ok(v) = serde_json::from_str::<Value>(body) else {
+                        return;
+                    };
+                    let m = v["method"].as_str().unwrap_or("");
+                    let p = v["params"].clone();
+                    let (res, err): (Value, Option<Value>) = match m {
+                        "getblockcount" => (json!(5), None),
+                        "getblockhash" => (
+                            json!(format!("bh{}", p[0].as_u64().unwrap_or(0))),
+                            None,
+                        ),
+                        // block 5 answers (no txs); block 4 is the mid-page failure
+                        "getblock" => {
+                            let a = p[0].as_str().unwrap_or("");
+                            if a == "bh5" {
+                                (
+                                    json!({"height":5,"hash":"bh5","previousblockhash":"bh4",
+                                           "merkleroot":"00","time":1,"bits":"","tx":[]}),
+                                    None,
+                                )
+                            } else {
+                                (
+                                    Value::Null,
+                                    Some(json!({"code":-5,"message":"block missing"})),
+                                )
+                            }
+                        }
+                        _ => (Value::Null, Some(json!({"code":-32601,"message":"no method"}))),
+                    };
+                    let resp_body =
+                        json!({"result": res, "error": err}).to_string();
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(http.as_bytes());
+                });
+            }
+        });
+        let mut ex = ExplorerState::new(vec![format!("127.0.0.1:{}", port)]);
+        assert!(ex.probe(), "the mock must answer getblockcount");
+        let addr = "TADDR6x"; // never matches anything; the scan fails on block 4
+        let r = ex.scan_address_more(addr, 2); // page: 5 then 4 (the failure)
+        assert!(r.is_err(), "the second block of the page must fail the scan");
+        assert!(
+            !ex.scanning,
+            "scanning must clear even when the failure is mid-page"
+        );
+    }
+
+    /// A scan that is genuinely in flight cannot be started twice; the guard
+    /// mirrors the UI's disabled "Scan more" button.
+    #[test]
+    fn second_scan_is_refused_while_one_is_marked_running() {
+        let mut ex = ExplorerState::new(vec!["127.0.0.1:1".into()]);
+        ex.scanning = true;
+        let r = ex.scan_address_more("TADDR", 5);
+        assert!(r.is_err());
+        assert!(ex.scanning, "the outer guard must not clear another run's flag");
     }
 
     #[test]

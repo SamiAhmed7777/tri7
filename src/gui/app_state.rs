@@ -3854,7 +3854,6 @@ impl AppState {
             _ => return,
         };
         if let Err(e) = self.explorer.scan_address_more(&address, budget) {
-            self.explorer.scanning = false;
             self.explorer.last_error = Some(e);
         }
     }
