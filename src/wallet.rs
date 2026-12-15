@@ -3544,6 +3544,41 @@ mod seed_tests {
     }
 
     #[test]
+    fn legacy_candidates_survive_wallet_reopen_and_encryption() {
+        // Exercise explicit recovery of individual 2222 keys. Importing a
+        // candidate must not install a seed that would advance along 2223.
+        let dir = seed_test_dir("legacy-reopen");
+        for (file, phrase, index, address) in [
+            ("plain.dat", "", 1, "TTnL9domAvoj5jbEdFdWegx3J9GpguXeKs"),
+            ("phrase.dat", "25th word", 2, "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds"),
+        ] {
+            let path = dir.join(file);
+            let candidates = crate::seed::derive_candidates(MN12, phrase, 0, 0, index).unwrap();
+            let legacy = candidates.iter().find(|k| k.coin_type == 2222).unwrap();
+            create_wallet_file(&path).unwrap();
+            let mut wallet = WalletHandle::open_readwrite(&path).unwrap();
+            let key = wallet.add_key(&legacy.secret, "legacy fixture").unwrap();
+            wallet.close();
+            assert_eq!(key.address, address);
+
+            let saved = read_wallet(&path).unwrap();
+            assert!(saved.hd_mnemonic.is_none());
+            assert_eq!(saved.keys.len(), 1);
+            assert_eq!(saved.keys[0].address, address);
+
+            // The BIP39 passphrase and wallet encryption password are distinct.
+            crate::wallet_encrypt::encrypt_wallet(&path, "fixture lock").unwrap();
+            let encrypted = std::fs::read(&path).unwrap();
+            assert!(crate::wallet_encrypt::decrypt_wallet(&path, phrase).is_err());
+            let unlocked = crate::wallet_encrypt::decrypt_wallet(&path, "fixture lock").unwrap();
+            assert_eq!(unlocked.len(), 1);
+            assert_eq!(pubkey_to_address(&unlocked[0].0), address);
+            assert!(unlocked[0].1 == legacy.secret);
+            assert_eq!(std::fs::read(&path).unwrap(), encrypted);
+        }
+    }
+
+    #[test]
     fn restore_on_fresh_wallet_reproduces_identical_keys() {
         // CROSS-MACHINE roundtrip proof: wallet A created from the phrase;
         // wallet B is a DIFFERENT FILE on a DIFFERENT PATH restored from the
