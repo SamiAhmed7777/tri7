@@ -313,7 +313,8 @@ impl SweepFlow {
             }
             let secret =
                 crate::seed::derive_triangles(&mnemonic, &self.passphrase, 0, 0, i as u32)?;
-            wallet.add_key(&secret, &format!("seed migration m/44'/2222'/0'/0/{}", i))?;
+            let path = crate::seed::receiving_path(i as u32);
+            wallet.add_key(&secret, &format!("seed migration {path}"))?;
             keys_inserted += 1;
         }
         // the counter must jump past the inserted indices or the next

@@ -154,16 +154,15 @@ pub const COPY_ADDRESS: &str = "Copy address";
 pub const YOUR_ADDRESS: &str = "Your address to share";
 
 /// Backup explanation for a seeded wallet. The old line led with
-/// "m/44'/2222'/0'/0/{n}" — true, and useless to the person reading it. The
+/// a technical path that most people don't need. The
 /// path still exists, as hover text ([`seed_derivation_path`]), for anyone who
 /// wants it.
-pub const SEED_BACKUP_LINE: &str = "Backed up by your 24 words. New addresses are created from \
-     them automatically — keep the words safe and every address (and every coin) can be restored \
-     on any computer.";
+pub const SEED_BACKUP_LINE: &str = "Keep your seed words and any passphrase safe. \
+     They back up addresses derived from them. Keep a wallet file backup for older or imported keys.";
 
 /// The derivation path, for the hover text beside [`SEED_BACKUP_LINE`].
 pub fn seed_derivation_path(next_index: u32) -> String {
-    format!("m/44'/2222'/0'/0/{}", next_index)
+    crate::seed::receiving_path(next_index)
 }
 
 /// Backup explanation for a wallet with individual (pre-HD) keys — no phrase

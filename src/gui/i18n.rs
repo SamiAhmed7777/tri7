@@ -224,7 +224,7 @@ pub const SPANISH_TABLE: Table = &[
     ("Create a new address", "Crear una dirección nueva"),
     ("Copy address", "Copiar dirección"),
     ("Your address to share", "Tu dirección para compartir"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Respaldada por tus 24 palabras. Las direcciones nuevas se crean a partir de ellas automáticamente: guarda bien las palabras y podrás recuperar todas las direcciones (y todas las monedas) en cualquier ordenador."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Guarda en un lugar seguro las palabras de la semilla y la frase de contraseña, si usaste una. Permiten recuperar las direcciones derivadas de ellas. Conserva una copia del archivo de la cartera para las claves antiguas o importadas."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Esta cartera no tiene respaldo de 24 palabras: copia su archivo de cartera para proteger las claves. Ese archivo es la única copia; sin él las monedas no se pueden recuperar."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Todavía no tienes monedas para enviar. Abre Recibir monedas para obtener una dirección que puedas compartir: las monedas que lleguen a ella aparecerán en Resumen."),
 ];
@@ -291,7 +291,7 @@ pub const GERMAN_TABLE: Table = &[
     ("Create a new address", "Neue Adresse erstellen"),
     ("Copy address", "Adresse kopieren"),
     ("Your address to share", "Ihre Adresse zum Weitergeben"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Durch Ihre 24 Wörter gesichert. Neue Adressen entstehen automatisch daraus — bewahren Sie die Wörter gut auf, dann lassen sich alle Adressen (und alle Münzen) auf jedem Computer wiederherstellen."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Bewahre die Seed-Wörter und eine eventuell verwendete Passphrase sicher auf. Damit kannst du die daraus abgeleiteten Adressen wiederherstellen. Bewahre für ältere oder importierte Schlüssel eine Kopie der Wallet-Datei auf."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Diese Wallet hat keine 24-Wörter-Sicherung: Kopieren Sie ihre Wallet-Datei, um die Schlüssel zu sichern. Diese Datei ist die einzige Kopie — ohne sie sind die Münzen nicht wiederherstellbar."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Sie haben noch keine Münzen zum Senden. Öffnen Sie Münzen empfangen, um eine Adresse zum Weitergeben zu erhalten — Münzen, die dort ankommen, erscheinen in der Übersicht."),
 ];
@@ -358,7 +358,7 @@ pub const FRENCH_TABLE: Table = &[
     ("Create a new address", "Créer une nouvelle adresse"),
     ("Copy address", "Copier l'adresse"),
     ("Your address to share", "Votre adresse à partager"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Sauvegardé par vos 24 mots. Les nouvelles adresses en sont créées automatiquement — gardez les mots en sécurité et toutes les adresses (et toutes les pièces) pourront être restaurées sur n'importe quel ordinateur."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Conservez les mots de récupération et votre éventuelle phrase secrète en lieu sûr. Ils permettent de retrouver les adresses qui en dérivent. Gardez une copie du fichier du portefeuille pour les clés anciennes ou importées."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Ce portefeuille n'a pas de sauvegarde en 24 mots : copiez son fichier de portefeuille pour protéger les clés. Ce fichier est l'unique copie — sans lui, les pièces sont irrécupérables."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Vous n'avez pas encore de pièces à envoyer. Ouvrez Recevoir des pièces pour obtenir une adresse à partager : les pièces reçues apparaîtront dans Aperçu."),
 ];
@@ -425,7 +425,7 @@ pub const PORTUGUESE_TABLE: Table = &[
     ("Create a new address", "Criar um novo endereço"),
     ("Copy address", "Copiar endereço"),
     ("Your address to share", "Seu endereço para compartilhar"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Protegida pelas suas 24 palavras. Os novos endereços são criados a partir delas automaticamente — guarde bem as palavras e todos os endereços (e todas as moedas) podem ser restaurados em qualquer computador."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Guarde as palavras de recuperação e a frase de acesso, se utilizada, em local seguro. Elas permitem recuperar os endereços derivados delas. Mantenha uma cópia do arquivo da carteira para as chaves antigas ou importadas."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Esta carteira não tem backup de 24 palavras: copie o arquivo da carteira para proteger as chaves. Esse arquivo é a única cópia — sem ele as moedas não podem ser recuperadas."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Você ainda não tem moedas para enviar. Abra Receber moedas para obter um endereço para compartilhar — as moedas que chegarem nele aparecerão no Resumo."),
 ];
@@ -492,7 +492,7 @@ pub const RUSSIAN_TABLE: Table = &[
     ("Create a new address", "Создать новый адрес"),
     ("Copy address", "Копировать адрес"),
     ("Your address to share", "Ваш адрес для отправки другим"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Защищено вашими 24 словами. Новые адреса создаются из них автоматически — сохраните слова, и все адреса (и все монеты) можно будет восстановить на любом компьютере."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Храните слова сид-фразы и дополнительную парольную фразу, если она есть, в надёжном месте. С их помощью можно восстановить созданные на их основе адреса. Для старых или импортированных ключей сохраните резервную копию файла кошелька."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "У этого кошелька нет резервной копии из 24 слов: скопируйте его файл кошелька, чтобы сохранить ключи. Этот файл — единственная копия; без него монеты не восстановить."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "У вас пока нет монет для отправки. Откройте Получить монеты, чтобы получить адрес, которым можно поделиться — полученные монеты появятся в Обзоре."),
 ];
@@ -559,7 +559,7 @@ pub const CHINESE_SIMPLIFIED_TABLE: Table = &[
     ("Create a new address", "创建新地址"),
     ("Copy address", "复制地址"),
     ("Your address to share", "你的收款地址"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "由您的 24 个单词备份。新地址会由它们自动创建 — 妥善保管单词，就能在任何电脑上恢复所有地址（以及所有硬币）。"),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "请妥善保管助记词和设置过的附加口令。它们可以恢复由此派生的地址。请保留钱包文件的备份，以便恢复旧密钥或导入的密钥。"),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "此钱包没有 24 个单词的备份：请复制钱包文件来保存密钥。该文件是唯一的副本 — 没有它，硬币将无法找回。"),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "您还没有可以发送的硬币。打开“接收硬币”获取可以分享的地址 — 收到的硬币会显示在概览中。"),
 ];
@@ -626,7 +626,7 @@ pub const JAPANESE_TABLE: Table = &[
     ("Create a new address", "新しいアドレスを作成"),
     ("Copy address", "アドレスをコピー"),
     ("Your address to share", "共有するあなたのアドレス"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "24 個の単語でバックアップされています。新しいアドレスはそこから自動的に作られます。単語を大切に保管すれば、どのパソコンでもすべてのアドレス（とすべてのコイン）を復元できます。"),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "シードフレーズと、設定した場合はパスフレーズを安全に保管してください。これらから生成したアドレスを復元できます。古い鍵やインポートした鍵のために、ウォレットファイルのバックアップも保管してください。"),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "このウォレットには 24 個の単語のバックアップがありません。鍵を守るためにウォレットファイルをコピーしてください。そのファイルが唯一のコピーで、なければコインは取り戻せません。"),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "送信できるコインがまだありません。コインを受け取るを開いて共有できるアドレスを取得してください。届いたコインは概要に表示されます。"),
 ];
@@ -693,7 +693,7 @@ pub const TURKISH_TABLE: Table = &[
     ("Create a new address", "Yeni adres oluştur"),
     ("Copy address", "Adresi kopyala"),
     ("Your address to share", "Paylaşacağınız adresiniz"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "24 kelimenizle yedekleniyor. Yeni adresler otomatik olarak bunlardan üretilir — kelimeleri güvende tutun, böylece tüm adresler (ve tüm coinler) herhangi bir bilgisayarda geri yüklenebilir."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Kurtarma kelimelerinizi ve varsa ek parolanızı güvende tutun. Bunlardan türetilen adresleri geri yükleyebilirsiniz. Eski veya içe aktarılan anahtarlar için cüzdan dosyasının yedeğini saklayın."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Bu cüzdanın 24 kelimelik yedeği yok: anahtarları korumak için cüzdan dosyasını kopyalayın. Bu dosya tek kopyadır — onsuz coinler kurtarılamaz."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Henüz gönderecek coininiz yok. Paylaşabileceğiniz bir adres için Coin Al sayfasını açın — o adrese gelen coinler Genel Bakış'ta görünür."),
 ];
@@ -760,7 +760,7 @@ pub const ITALIAN_TABLE: Table = &[
     ("Create a new address", "Crea un nuovo indirizzo"),
     ("Copy address", "Copia indirizzo"),
     ("Your address to share", "Il tuo indirizzo da condividere"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Protetto dalle tue 24 parole. I nuovi indirizzi vengono creati automaticamente da esse — conserva le parole e tutti gli indirizzi (e tutte le monete) potranno essere ripristinati su qualsiasi computer."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Conserva le parole di recupero e l’eventuale passphrase in un luogo sicuro. Servono a ripristinare gli indirizzi che ne derivano. Conserva una copia del file del portafoglio per le chiavi vecchie o importate."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Questo portafoglio non ha un backup di 24 parole: copia il suo file di portafoglio per mettere al sicuro le chiavi. Quel file è l'unica copia — senza di esso le monete non si possono recuperare."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Non hai ancora monete da inviare. Apri Ricevi monete per ottenere un indirizzo da condividere — le monete che arrivano lì compaiono in Panoramica."),
 ];
@@ -827,7 +827,7 @@ pub const DUTCH_TABLE: Table = &[
     ("Create a new address", "Nieuw adres aanmaken"),
     ("Copy address", "Adres kopiëren"),
     ("Your address to share", "Uw adres om te delen"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Gedekt door uw 24 woorden. Nieuwe adressen worden er automatisch uit gemaakt — bewaar de woorden goed, dan kunnen alle adressen (en alle munten) op elke computer worden hersteld."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Bewaar je herstelwoorden en eventuele wachtzin op een veilige plek. Hiermee herstel je de adressen die ervan zijn afgeleid. Bewaar voor oudere of geïmporteerde sleutels een kopie van het walletbestand."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Deze portemonnee heeft geen back-up van 24 woorden: kopieer het portemonnee-bestand om de sleutels veilig te stellen. Dat bestand is de enige kopie — zonder dat bestand zijn de munten niet terug te halen."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "U hebt nog geen munten om te versturen. Open Munten ontvangen voor een adres dat u kunt delen — munten die daar aankomen verschijnen in Overzicht."),
 ];
@@ -894,7 +894,7 @@ pub const POLISH_TABLE: Table = &[
     ("Create a new address", "Utwórz nowy adres"),
     ("Copy address", "Kopiuj adres"),
     ("Your address to share", "Twój adres do udostępnienia"),
-    ("Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.", "Zabezpieczony Twoimi 24 słowami. Nowe adresy powstają z nich automatycznie — przechowuj słowa bezpiecznie, a wszystkie adresy (i wszystkie monety) będzie można odtworzyć na dowolnym komputerze."),
+    (crate::gui::plain_words::SEED_BACKUP_LINE, "Przechowuj słowa odzyskiwania i ewentualne dodatkowe hasło w bezpiecznym miejscu. Pozwalają one odzyskać utworzone na ich podstawie adresy. Zachowaj kopię pliku portfela dla starszych lub zaimportowanych kluczy."),
     ("This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.", "Ten portfel nie ma kopii zapasowej z 24 słów: skopiuj plik portfela, aby chronić klucze. Ten plik to jedyna kopia — bez niego monet nie da się odzyskać."),
     ("You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.", "Nie masz jeszcze monet do wysłania. Otwórz Odbierz monety, aby uzyskać adres do udostępnienia — monety, które na niego przyjdą, pojawią się w Przeglądzie."),
 ];
@@ -979,7 +979,7 @@ pub const PHASE2_KEYS: &[&str] = &[
     "Create a new address",
     "Copy address",
     "Your address to share",
-    "Backed up by your 24 words. New addresses are created from them automatically — keep the words safe and every address (and every coin) can be restored on any computer.",
+    crate::gui::plain_words::SEED_BACKUP_LINE,
     "This wallet has no 24-word backup: copy its wallet file to keep the keys safe. That file is the only copy — without it the coins cannot be recovered.",
     "You have no coins to send yet. Open Receive Coins to get an address you can share — coins sent to it appear on the Overview.",
 ];

@@ -1234,6 +1234,7 @@ impl Tri7App {
                          you did before — with a different passphrase you get a different, \
                          empty wallet.",
                     );
+                    th::text_meta(ui, &super::seed_flow::restore_path_note());
                     ui.add_space(8.0);
                     ui.allocate_ui(Vec2::new(ui.available_width().min(760.0), 150.0), |ui| {
                         ui.allocate_ui(Vec2::new(760.0, 140.0), |ui| {
@@ -1388,8 +1389,10 @@ impl Tri7App {
             ));
             th::text_meta(
                 ui,
-                "Sweep migration — ONE transaction moves the balance to seed-derived \
-                 addresses (m/44'/2222'/0'/0/i, identical to the original qt)",
+                &format!(
+                    "One transaction moves the balance to addresses derived at {}.",
+                    crate::seed::DERIVATION_PATH
+                ),
             );
             ui.add_space(8.0);
             th::inline_notice(
@@ -1436,6 +1439,7 @@ impl Tri7App {
                         "Anyone who sees them can spend every coin this migration moves. \
                          Save them now — no one can recover them, not even tri7.",
                     );
+                    th::text_meta(ui, &super::seed_flow::restore_path_note());
                     ui.add_space(8.0);
                     ui.allocate_ui(Vec2::new(ui.available_width().min(760.0), 150.0), |ui| {
                         egui::TextEdit::multiline(&mut words.as_str())
@@ -1860,12 +1864,10 @@ impl Tri7App {
                         th::Notice::Success,
                         "Seed phrase added to this wallet",
                         &format!(
-                            "This wallet had no spendable balance to migrate, so nothing \
-                             was swept. The phrase's own addresses (m/44'/2222'/0'/0/i) are \
-                             now part of wallet.dat: {} keys added, {} already present. Every \
-                             coin this wallet receives from now on is recoverable with the \
-                             phrase — keep those 24 words safe.",
-                            keys_inserted, keys_already_present
+                            "No balance was available to move. The wallet now includes addresses \
+                             derived at {}. Added {} keys and found {} already present. Keep the \
+                             wallet file for any funds sent to older addresses.",
+                            crate::seed::DERIVATION_PATH, keys_inserted, keys_already_present
                         ),
                     );
                     th::text_meta(
@@ -1893,10 +1895,10 @@ impl Tri7App {
                         &format!(
                             "The sweep was broadcast and confirmed by your tri7d. txid {}. \
                              Your balance now lives on seed-derived addresses \
-                             (m/44'/2222'/0'/0/i) and the 'seedmigrated' marker is set — \
+                             ({}) and the 'seedmigrated' marker is set — \
                              the wallet cannot be swept twice. The OLD random keys remain in \
-                             wallet.dat: harmless, now empty; leave them there.",
-                            txid
+                             wallet.dat. Keep a backup for payments to those addresses.",
+                            txid, crate::seed::DERIVATION_PATH
                         ),
                     );
                     th::text_meta(
@@ -3744,7 +3746,7 @@ impl Tri7App {
         // Backup status strip (UX pass 2): what backs this wallet up, in words
         // that answer "what happens if this computer dies". The derivation path
         // is still on screen — as a parenthetical at the END, for whoever wants
-        // it, instead of leading with "m/44'/2222'/0'/0/7".
+        // it, instead of leading with a technical path.
         use crate::gui::plain_words as pw;
         let lang = self.st.options.language;
         let migrated = self
@@ -3779,10 +3781,11 @@ impl Tri7App {
             ) {
                 (Some(_), next) => Some(format!(
                     "{} Any coins still on this wallet's original random keys can be moved to \
-                     these addresses below. (Technical detail: addresses derive from the words \
-                     at m/44'/2222'/0'/0/{}{}.)",
+                     these addresses below. Next receiving path: {}{}.",
                     i18n::tr(lang, pw::SEED_BACKUP_LINE),
-                    next,
+                    u32::try_from(next)
+                        .map(pw::seed_derivation_path)
+                        .unwrap_or_else(|_| "index out of range".into()),
                     if self
                         .st
                         .wallet
@@ -3802,7 +3805,7 @@ impl Tri7App {
                 th::inline_notice(
                     ui,
                     th::Notice::Info,
-                    i18n::tr(lang, "Backed up by your 24 words"),
+                    "Seed and wallet backups",
                     &line,
                 );
                 ui.add_space(4.0);
