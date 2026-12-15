@@ -680,12 +680,16 @@ struct Rpc {
     host: String,
     port: u16,
     auth_basic: String,
+    #[cfg(test)]
+    offline: bool,
 }
 
 impl Rpc {
     fn new(host: &str, port: u16, user: &str, pass: &str) -> Rpc {
         Rpc {
             host: host.to_string(),
+            #[cfg(test)]
+            offline: false,
             port,
             auth_basic: format!(
                 "Basic {}",
@@ -694,7 +698,21 @@ impl Rpc {
         }
     }
 
+    // Model an unavailable external daemon without opening a socket. Keep
+    // this local to one test client so parallel tests retain their own RPCs.
+    #[cfg(test)]
+    fn offline() -> Self {
+        Self {
+            offline: true,
+            ..Self::new("127.0.0.1", 0, "", "")
+        }
+    }
+
     fn post(&self, body: &str) -> Result<String, String> {
+        #[cfg(test)]
+        if self.offline {
+            return Err("rpc connect: offline test client".into());
+        }
         let mut stream = TcpStream::connect((self.host.as_str(), self.port))
             .map_err(|e| format!("rpc connect: {}", e))?;
         stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
@@ -27896,7 +27914,9 @@ mod tests {
         let mut recon = ReconAcc::default();
         let mut pend: VecDeque<(Hash, u64)> = VecDeque::new();
         let mut stats = Stats::default();
-        let rpc = Rpc::new("127.0.0.1", 1, "", "");
+        // This synthetic chain has no external checksum oracle. A real
+        // refused connection per block can cost over an hour on Windows.
+        let rpc = Rpc::offline();
 
         // a peer 1999 blocks ahead: branch h65..h2063 chaining to our tip,
         // same bits → strictly heavier by length (our work above the fork 0)
