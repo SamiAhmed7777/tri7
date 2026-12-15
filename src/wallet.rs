@@ -3495,6 +3495,54 @@ mod seed_tests {
         }
     }
 
+    // Public MN12 fixture. Reference keys from triangles_v5 hdwallet.cpp
+    // (671fea49), DeriveTrianglesWithCoinType, account/change 0/0. Addresses
+    // encoded independently using compressed secp256k1 and Base58Check(65).
+    #[test]
+    fn restored_wallet_continues_at_cpp_addresses_after_reopen() {
+        let dir = seed_test_dir("cpp-reopen");
+        for (file, passphrase, count, expected) in [
+            ("plain.dat", "", 1, "TBJZfB8YUHdo1iXSa1TRtoycL8rHAmiUPk"),
+            ("phrase.dat", "25th word", 2, "TVV38ypCEuAZVcvbE3WFMgKcqdUxAzSnVr"),
+        ] {
+            let path = dir.join(file);
+            let restored = restore_wallet_from_seed(&path, MN12, passphrase, count).unwrap();
+            if passphrase.is_empty() {
+                assert_eq!(restored.keys[0].address, "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6");
+            }
+            let mut wallet = WalletHandle::open_readwrite(&path).unwrap();
+            assert_eq!(wallet.hd_chain_index, count as i64);
+            let next = wallet.generate_hd_key("").unwrap();
+            wallet.close();
+            assert_eq!(next.address, expected);
+
+            let saved = read_wallet(&path).unwrap();
+            assert_eq!(saved.hd_chain_index, Some(count as i64 + 1));
+            assert_eq!(saved.keys.len(), count + 1);
+            assert!(saved.keys.iter().any(|key| key.address == expected));
+            for original in restored.keys {
+                assert!(saved.keys.iter().any(|key| key.address == original.address));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_candidates_match_cpp_receiving_addresses() {
+        // Candidate lookup is separate from the current wallet restore path.
+        let secp = secp256k1::Secp256k1::signing_only();
+        for (passphrase, index, expected) in [
+            ("", 0, "TDrHzzu8pwHh1i4p2UwCFcQi3ktsBXpDDy"),
+            ("", 1, "TTnL9domAvoj5jbEdFdWegx3J9GpguXeKs"),
+            ("25th word", 2, "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds"),
+        ] {
+            let candidates = crate::seed::derive_candidates(MN12, passphrase, 0, 0, index).unwrap();
+            let legacy = candidates.iter().find(|key| key.coin_type == 2222).unwrap();
+            let sk = secp256k1::SecretKey::from_slice(&legacy.secret).unwrap();
+            let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk);
+            assert_eq!(pubkey_to_address(&pk.serialize()), expected);
+        }
+    }
+
     #[test]
     fn restore_on_fresh_wallet_reproduces_identical_keys() {
         // CROSS-MACHINE roundtrip proof: wallet A created from the phrase;
