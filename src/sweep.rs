@@ -3,7 +3,7 @@
 //!
 //! Design (sweep, NOT conversion): the wallet's keys can never be re-derived
 //! from a phrase, so migration moves the VALUE instead: a fresh (or restored)
-//! BIP39 phrase derives a new address set (m/44'/2222'/0'/0/0..9), those keys
+//! BIP39 phrase derives a new address set (receiving indices 0..9), those keys
 //! are inserted into the SAME wallet.dat (the qt wallet sees them too), and
 //! ONE transaction sweeps every spendable UTXO of the wallet's other
 //! addresses into the seed-derived addresses. After the sweep the coins are
@@ -32,7 +32,7 @@ use crate::legacy::{Tx, Vin, Vout};
 use crate::spend::{self, SpendInput, DEFAULT_TRANSACTION_FEE, MAX_BLOCK_SIZE_GEN, MAX_MONEY};
 
 /// How many seed-derived addresses the sweep consolidates into (indices
-/// 0..9 at m/44'/2222'/0'/0/i).
+/// 0..9 on the current receiving path).
 pub const SWEEP_ADDR_COUNT: usize = 10;
 
 /// Hard cap on output parts in split_amount (defensive bound; the MoneyRange
@@ -52,7 +52,7 @@ pub struct SweepDest {
 }
 
 /// Derive the sweep destination set from a mnemonic — exactly the wallet's
-/// own HD continuation path (seed::derive_triangles, m/44'/2222'/0'/0/i).
+/// own HD continuation path (seed::derive_triangles).
 /// The mnemonic is used BYTE-EXACT (the stored-row convention; user-typed
 /// phrases are canonicalized by the wizard before they get here).
 pub fn derive_sweep_destinations(

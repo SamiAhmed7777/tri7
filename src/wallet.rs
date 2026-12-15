@@ -1691,8 +1691,8 @@ impl WalletHandle {
         Ok(())
     }
 
-    /// Derive the private scalar for the wallet's NEXT HD address (m/44'/
-    /// 2222'/0'/0/hd_chain_index) from the STORED mnemonic row — port of
+    /// Derive the private scalar for the current receiving path from the
+    /// stored mnemonic row, using the same input handling as
     /// CWallet::DeriveHDKey: the row content is used BYTE-EXACT (the same
     /// string the legacy wallet would PBKDF2), no normalization.
     pub fn derive_hd_key(&self, index: u32) -> Result<[u8; 32], String> {
@@ -1795,10 +1795,10 @@ impl WalletHandle {
 
         self.hd_chain_index = next;
         self.log(format!(
-            "generate_hd_key: {} index={} (m/44'/2222'/0'/0/{}) label=\"{}\" rows=keymeta,key,name,hdchain bytes={} wallet={}",
+            "generate_hd_key: {} index={} ({}) label=\"{}\" rows=keymeta,key,name,hdchain bytes={} wallet={}",
             address,
             index,
-            index,
+            crate::seed::receiving_path(index as u32),
             label,
             n_bytes,
             self.path.display()
@@ -1922,7 +1922,7 @@ impl WalletHandle {
     }
 
     /// Refill the keypool up to `target` entries by deriving NEW HD keys
-    /// (m/44'/2222'/0'/0/n through generate_hd_key, empty label — the
+    /// (current receiving path through generate_hd_key, empty label — the
     /// legacy default-account parity) and pooling each one right after.
     /// Never shrinks an already-full pool; a pool at/above target is a
     /// no-op. HD (seed) wallets only — imported random-key wallets cannot
@@ -1975,10 +1975,11 @@ impl WalletHandle {
             ));
         }
         self.log(format!(
-            "refill_keypool: +{} keys (poolsize={}, hdchain={} — m/44'/2222'/0'/0/n, empty label) wallet={}",
+            "refill_keypool: +{} keys (poolsize={}, hdchain={} — {}, empty label) wallet={}",
             report.derived,
             report.poolsize,
             report.next_index,
+            crate::seed::DERIVATION_PATH,
             self.path.display()
         ));
         Ok(report)

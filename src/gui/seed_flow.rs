@@ -4,7 +4,7 @@
 //! Scheme provenance: this drives `crate::wallet::{create_wallet_from_seed,
 //! restore_wallet_from_seed}` which write the EXACT legacy record set
 //! (`hdmnemonic`/`hdpassphrase`/`hdchain` + grade-A `key`/`keymeta`/`name`
-//! rows), so mnemonics are interchangeable with the original qt wallet.
+//! rows). Matching the file format does not imply matching the derivation path.
 //!
 //! Honest-capability note (shown in every step): wallets whose keys were
 //! created RANDOMLY (all pre-HD wallets) have no seed phrase and CANNOT
@@ -23,10 +23,19 @@ use crate::seed::SecretString;
 pub const DEFAULT_KEY_COUNT: usize = 100;
 pub const MAX_KEY_COUNT: usize = 10_000;
 
-pub const HONEST_NOTE: &str = "Seed phrases cannot be added to an existing wallet: every pre-HD \
-     wallet's keys were created randomly and no phrase can ever reproduce them. A seed phrase \
-     creates a NEW wallet or restores an existing phrase — and the 24 words then become the \
-     ONLY backup of every address that wallet will ever derive.";
+pub const HONEST_NOTE: &str = "Random pre-HD keys cannot be added to a seed phrase. \
+     Keep a wallet file backup for these keys. For seed-derived addresses, keep the words and \
+     any passphrase you used.";
+
+/// Both the restore and migration screens use the current path only.
+pub fn restore_path_note() -> String {
+    format!(
+        "This screen uses {}. It does not search the older path {}. If you used an older \
+         wallet, keep its backup. An empty balance here does not rule out funds on the older path.",
+        crate::seed::DERIVATION_PATH,
+        crate::seed::DERIVATION_PATH_LEGACY,
+    )
+}
 
 /// UX pass 2 (first run): the brand-new user never had a pre-HD wallet, so the
 /// HONEST_NOTE above is noise to them — what they need is what the words DO.

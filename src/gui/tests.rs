@@ -5211,9 +5211,12 @@ fn amount_hint_matches_the_amount_formatter() {
 #[test]
 fn seed_backup_line_leads_with_the_words_not_the_path() {
     use crate::gui::plain_words as pw;
-    assert!(pw::SEED_BACKUP_LINE.starts_with("Backed up by your 24 words"));
+    assert!(pw::SEED_BACKUP_LINE.starts_with("Keep your seed words"));
     assert!(!pw::SEED_BACKUP_LINE.contains("m/44"));
-    assert_eq!(pw::seed_derivation_path(7), "m/44'/2222'/0'/0/7");
+    let note = crate::gui::seed_flow::restore_path_note();
+    assert!(note.contains(crate::seed::DERIVATION_PATH));
+    assert!(note.contains(crate::seed::DERIVATION_PATH_LEGACY));
+    assert_eq!(pw::seed_derivation_path(7), "m/44'/2223'/0'/0/7");
 }
 
 /// The seed flow's first-run voice is OPT-IN: a flow created for an existing

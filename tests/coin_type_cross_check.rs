@@ -18,9 +18,23 @@ fn hex(b: &[u8]) -> String {
 }
 
 #[test]
+fn both_coin_types_match_cpp_vectors() {
+    // Pin the public BIP39 fixture independently of the Rust implementation.
+    // Source: triangles_v5/src/test/hd_wallet_tests.cpp,
+    // keys_match_the_rust_implementation. Compare both paths in CI.
+    assert_eq!(
+        hex(&derive_triangles(MN12, "", 0, 0, 0).unwrap()),
+        "793818ceb675caf19085530cceeeb70e79d42e1d02139dc6ea003b3f6355d869"
+    );
+    assert_eq!(
+        hex(&derive_triangles_legacy_2222(MN12, "", 0, 0, 0).unwrap()),
+        "0a3178756e79fefde873798a7f256b3a6c932f9123eea605dbbf5745c03a3637"
+    );
+}
+
+#[test]
 fn print_vectors_for_cross_check() {
-    // Exactly the cases the C++ test asserts, so the two outputs can be
-    // diffed mechanically rather than by eye.
+    // Keep the extended fixture output for manual comparisons.
     println!("registered_2223_index0={}", hex(&derive_triangles(MN12, "", 0, 0, 0).unwrap()));
     println!("registered_2223_index1={}", hex(&derive_triangles(MN12, "", 0, 0, 1).unwrap()));
     println!("registered_2223_passphrase={}", hex(&derive_triangles(MN12, "25th word", 0, 0, 2).unwrap()));

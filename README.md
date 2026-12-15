@@ -138,6 +138,18 @@ external service.
 See `deploy/tri7d.service`, `deploy/tri7d-health.{service,timer}`, and
 `deploy/install_tri7d.sh` (Linux installer: user, dirs, units, healthcheck).
 
+## Restoring a seed wallet
+
+The current GUI derives receiving addresses at `m/44'/2223'/0'/0/i`, where
+`i` is the address index. Older wallets used `m/44'/2222'/0'/0/i`. The
+restore and migration screens do not automatically search both paths.
+The same words and passphrase produce different addresses on those paths.
+
+Keep the original wallet file. Before relying on a restore, compare a known
+receiving address at the same index. An empty balance on the current path
+does not establish that the older wallet is empty. A phrase cannot recreate
+independently generated or imported keys.
+
 ## CI
 
 Every push builds and tests on Linux, Windows, and macOS

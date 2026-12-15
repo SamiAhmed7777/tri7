@@ -2274,8 +2274,9 @@ impl AppState {
                     let addr = key.address.clone();
                     self.reload_wallet_keys()?;
                     self.status_log.push(format!(
-                        "HD address {} derived at m/44'/2222'/0'/0/{} from the wallet seed",
-                        addr, index
+                        "HD address {} derived at {} from the wallet seed",
+                        addr,
+                        crate::seed::receiving_path(index as u32)
                     ));
                     return Ok(addr);
                 }
