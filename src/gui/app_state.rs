@@ -718,6 +718,13 @@ pub struct AppState {
     pub stake_net_cache: std::collections::HashMap<String, Option<i64>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalletLoad {
+    Interactive,
+    AfterUnlock,
+    Selfcheck,
+}
+
 impl AppState {
     pub fn new(cfg: UiConfig) -> Self {
         let keystore: Vec<AbEntry> = load_side_entries(&cfg.keystore_path(), true);
@@ -1712,7 +1719,17 @@ impl AppState {
     /// carried over, the original file is kept beside it as
     /// `wallet.bdb-<timestamp>`, and the modern wallet opens at the same path.
     pub fn load_wallet_action(&mut self) -> Result<(), String> {
-        self.auto_migrate_legacy_wallet()?;
+        self.load_wallet_for(WalletLoad::Interactive)
+    }
+
+    fn load_wallet_for(&mut self, mode: WalletLoad) -> Result<(), String> {
+        if mode == WalletLoad::Selfcheck {
+            if crate::bdb_import::is_bdb_wallet(Path::new(&self.cfg.wallet_path)) {
+                return Err("selfcheck cannot migrate a legacy BDB wallet".into());
+            }
+        } else {
+            self.auto_migrate_legacy_wallet()?;
+        }
         // UX (encrypted-wallet support): the allow-encrypted read returns a
         // SKELETON for mkey/ckey stores — the passphrase prompt on the load
         // screen unlocks them via decrypt_wallet (old encrypted wallets
@@ -1733,13 +1750,16 @@ impl AppState {
             }
         }
         if encrypted {
+            if mode == WalletLoad::Selfcheck {
+                return Err("encrypted wallet requires interactive unlock".into());
+            }
             // Park the skeleton and ask for the wallet's passphrase.
             remember_last_wallet(&self.cfg.profile_dir, &self.cfg.wallet_path);
             self.encrypted_pending = Some(wallet);
             self.encrypted_prompt = true;
             return Ok(());
         }
-        self.finish_load(wallet, true)
+        self.finish_load(wallet, mode)
     }
 
     /// UX (encrypted-wallet support): the load screen's Unlock button. The
@@ -1793,7 +1813,7 @@ impl AppState {
             self.sign.address = self.receive.address.clone();
         }
         let wallet_clone = wallet.clone();
-        match self.finish_load(wallet, false) {
+        match self.finish_load(wallet, WalletLoad::AfterUnlock) {
             Ok(()) => Ok(()),
             Err(e) => {
                 // transactional rollback: the KEYLESS skeleton goes back (no
@@ -1808,12 +1828,13 @@ impl AppState {
     }
 
     /// Shared tail of the open flow (derive → stake → form defaults → state).
-    fn finish_load(&mut self, wallet: WalletData, require_keys: bool) -> Result<(), String> {
-        if wallet.keys.is_empty() && require_keys {
+    fn finish_load(&mut self, wallet: WalletData, mode: WalletLoad) -> Result<(), String> {
+        if wallet.keys.is_empty() && mode != WalletLoad::AfterUnlock {
             return Err(format!("wallet {} has zero keys", self.cfg.wallet_path));
         }
-        // remember for next launch (Sami: reopen the wallet that exists)
-        remember_last_wallet(&self.cfg.profile_dir, &self.cfg.wallet_path);
+        if mode != WalletLoad::Selfcheck {
+            remember_last_wallet(&self.cfg.profile_dir, &self.cfg.wallet_path);
+        }
         let payloads: HashSet<[u8; 21]> = wallet
             .keys
             .iter()
@@ -1824,6 +1845,21 @@ impl AppState {
         // only, the 'C' multisig addresses ride `wallet.scripts`)
         let tip = load_tipstate(&self.cfg.tipstate_path())?;
         let dump = load_utxo_dump(&self.cfg.utxo_dump_path())?;
+        // A restarted node may have rolled back or replaced its tip while
+        // the snapshot still describes the old branch. Check the same data
+        // that will feed the offline spend, before deriving any balances.
+        if mode == WalletLoad::Selfcheck {
+            let height = u64::from(dump.height);
+            if height > tip.height {
+                return Err("UTXO snapshot is ahead of the local tip".into());
+            }
+            if height == tip.height
+                && !dump.covered_tip_hash.is_empty()
+                && !dump.covered_tip_hash.eq_ignore_ascii_case(&tip.blockhash)
+            {
+                return Err("UTXO snapshot belongs to a different tip".into());
+            }
+        }
         // label lookup needs wallet+side files; build the closure over a
         // snapshot of the label maps
         let mut labels: HashMap<String, String> = wallet
@@ -4236,13 +4272,8 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
     // key writes. New Address write coverage lives in the unit tests against
     // synthetic wallet files.
     st.allow_wallet_writes = false;
-    if let Err(e) = st.load_wallet_action() {
+    if let Err(e) = st.load_wallet_for(WalletLoad::Selfcheck) {
         return fail(&mut report, format!("wallet load: {}", e));
-    }
-    // The interactive loader returns Ok while waiting for an unlock prompt.
-    // A headless check cannot continue from that intermediate state.
-    if st.encrypted_prompt {
-        return fail(&mut report, "wallet load: encrypted wallet requires interactive unlock".into());
     }
     let (Some(wallet), Some(derived), Some(tip)) =
         (st.wallet.as_ref(), st.derived.clone(), st.tip.clone())
