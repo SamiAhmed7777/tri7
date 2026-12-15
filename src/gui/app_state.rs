@@ -4239,9 +4239,16 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
     if let Err(e) = st.load_wallet_action() {
         return fail(&mut report, format!("wallet load: {}", e));
     }
-    let wallet = st.wallet.as_ref().unwrap();
-    let derived = st.derived.as_ref().unwrap().clone();
-    let tip = st.tip.as_ref().unwrap().clone();
+    // The interactive loader returns Ok while waiting for an unlock prompt.
+    // A headless check cannot continue from that intermediate state.
+    if st.encrypted_prompt {
+        return fail(&mut report, "wallet load: encrypted wallet requires interactive unlock".into());
+    }
+    let (Some(wallet), Some(derived), Some(tip)) =
+        (st.wallet.as_ref(), st.derived.clone(), st.tip.clone())
+    else {
+        return fail(&mut report, "wallet load: incomplete wallet state".into());
+    };
 
     report.insert("result".into(), json!("PENDING"));
     report.insert(

@@ -1881,6 +1881,72 @@ fn gui_test_dir(tag: &str) -> crate::testsupport::TestDir {
     crate::testsupport::test_dir(&format!("tri7gui_rw-{tag}"))
 }
 
+fn offline_selfcheck_config(dir: &std::path::Path) -> UiConfig {
+    let wallet = synth_wallet_file(dir, "wallet.dat");
+    UiConfig {
+        wallet_path: wallet.display().to_string(),
+        wallet_path_explicit: true,
+        state_dir: dir.display().to_string(),
+        state_dir_explicit: true,
+        stake_dryrun_path: dir.join("dryrun.json").display().to_string(),
+        rpc_addr: None,
+        attach_external: false,
+        profile_dir: dir.join("profile").display().to_string(),
+        balances_path: dir.join("balances.json").display().to_string(),
+        explorer_endpoints: vec![],
+    }
+}
+
+#[test]
+fn offline_selfcheck_reports_locked_wallet_without_modifying_it() {
+    let dir = gui_test_dir("selfcheck-locked");
+    let cfg = offline_selfcheck_config(&dir);
+    let path = std::path::Path::new(&cfg.wallet_path);
+    crate::wallet_encrypt::encrypt_wallet(path, "offline-test").unwrap();
+    let before = std::fs::read(path).unwrap();
+    let report = dir.join("report.json");
+    let code = crate::gui::app_state::run_selfcheck(&cfg, report.to_str());
+    assert_eq!(code, 1);
+    let result: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert_eq!(result["result"], "FAIL");
+    assert!(result["error"].as_str().unwrap().contains("encrypted"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
+    let dir = gui_test_dir("selfcheck-funded");
+    let cfg = offline_selfcheck_config(&dir);
+    let before = std::fs::read(&cfg.wallet_path).unwrap();
+    let (script, payload) = wallet_owned_script("wallet/rw-gui-seed");
+    let hash = crate::legacy::hash_to_display(&[0x11; 32]);
+    let tip = serde_json::json!({
+        "height": 2201090, "blockhash": hash, "window_base": 2201090, "entries": []
+    });
+    let snapshot = serde_json::json!({
+        "height": 2201090, "covered_tip_hash": hash, "count": 1, "total_value_sats": 5000000,
+        "utxos": [{
+            "txid": crate::legacy::hash_to_display(&[0x22; 32]), "n": 0, "value_sats": 5000000,
+            "script_hex": script.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "address": payload_to_address(&payload), "height": 2201000, "tx_time": 1700000000,
+            "prev_kind": "regular"
+        }]
+    });
+    std::fs::write(cfg.tipstate_path(), tip.to_string()).unwrap();
+    std::fs::write(cfg.utxo_dump_path(), snapshot.to_string()).unwrap();
+    let report = dir.join("report.json");
+    let code = crate::gui::app_state::run_selfcheck(&cfg, report.to_str());
+    assert_eq!(code, 0);
+    let result: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert_eq!(result["result"], "OK");
+    assert_eq!(result["balances"]["total_sats"], 5_000_000);
+    assert_eq!(result["send"]["from"], payload_to_address(&payload));
+    assert_eq!(result["send"]["spend_rs_cli_bytes_equal"], true);
+    assert_eq!(result["message_sign_roundtrip"], true);
+    assert_eq!(result["qr_png"], true);
+    assert_eq!(std::fs::read(&cfg.wallet_path).unwrap(), before);
+}
+
 #[test]
 fn new_address_writes_into_wallet_dat_and_survives_restart() {
     let dir = gui_test_dir("walletwrite");
