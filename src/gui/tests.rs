@@ -1911,6 +1911,25 @@ fn offline_selfcheck_reports_locked_wallet_without_modifying_it() {
     assert_eq!(result["result"], "FAIL");
     assert!(result["error"].as_str().unwrap().contains("encrypted"));
     assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(crate::gui::app_state::remembered_wallet_path(&cfg.profile_dir).is_none());
+}
+
+#[test]
+fn offline_selfcheck_refuses_to_migrate_a_legacy_file() {
+    let dir = gui_test_dir("selfcheck-bdb");
+    let mut cfg = offline_selfcheck_config(&dir);
+    let legacy = dir.join("legacy.dat");
+    let mut header = vec![0u8; 512];
+    header[12..16].copy_from_slice(&0x0005_3162u32.to_le_bytes());
+    header[20..24].copy_from_slice(&8192u32.to_le_bytes());
+    std::fs::write(&legacy, &header).unwrap();
+    assert!(crate::bdb_import::is_bdb_wallet(&legacy));
+    cfg.wallet_path = legacy.display().to_string();
+    let report = dir.join("report.json");
+    assert_eq!(crate::gui::app_state::run_selfcheck(&cfg, report.to_str()), 1);
+    let result: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    assert!(result["error"].as_str().unwrap().contains("cannot migrate"));
+    assert_eq!(std::fs::read(legacy).unwrap(), header);
 }
 
 #[test]
@@ -1937,13 +1956,39 @@ fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
     let report = dir.join("report.json");
     let code = crate::gui::app_state::run_selfcheck(&cfg, report.to_str());
     assert_eq!(code, 0);
-    let result: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
     assert_eq!(result["result"], "OK");
     assert_eq!(result["balances"]["total_sats"], 5_000_000);
     assert_eq!(result["send"]["from"], payload_to_address(&payload));
     assert_eq!(result["send"]["spend_rs_cli_bytes_equal"], true);
     assert_eq!(result["message_sign_roundtrip"], true);
     assert_eq!(result["qr_png"], true);
+    assert_eq!(std::fs::read(&cfg.wallet_path).unwrap(), before);
+
+    assert!(crate::gui::app_state::remembered_wallet_path(&cfg.profile_dir).is_none());
+
+    // Each invocation reopens the same wallet and reads the files from disk.
+    // Simulate a restart after the tip changed but before the snapshot caught up.
+    let mut tip = tip;
+    let mut snapshot = snapshot;
+    let replacement = crate::legacy::hash_to_display(&[0xab; 32]);
+    tip["blockhash"] = serde_json::json!(replacement);
+    for height in [2201090, 2201089] {
+        tip["height"] = serde_json::json!(height);
+        tip["window_base"] = serde_json::json!(height);
+        std::fs::write(cfg.tipstate_path(), tip.to_string()).unwrap();
+        assert_eq!(crate::gui::app_state::run_selfcheck(&cfg, report.to_str()), 1);
+        let failed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(failed["result"], "FAIL");
+        assert!(failed["error"].as_str().unwrap().contains("snapshot"));
+        assert!(failed.get("send").is_none());
+    }
+
+    snapshot["height"] = tip["height"].clone();
+    snapshot["covered_tip_hash"] = serde_json::json!(replacement.to_uppercase());
+    std::fs::write(cfg.utxo_dump_path(), snapshot.to_string()).unwrap();
+    assert_eq!(crate::gui::app_state::run_selfcheck(&cfg, report.to_str()), 0);
     assert_eq!(std::fs::read(&cfg.wallet_path).unwrap(), before);
 }
 
