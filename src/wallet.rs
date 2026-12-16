@@ -3741,6 +3741,54 @@ mod seed_tests {
     }
 
     #[test]
+    fn recovery_paths_remain_distinct_after_passphrase_restore_and_reopen() {
+        // Public C++ fixture addresses for MN12 at account 0, receive index 2.
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("current.dat");
+        let legacy = dir.path().join("legacy.dat");
+        let phrase = "25th word";
+        let current_ref = "TVV38ypCEuAZVcvbE3WFMgKcqdUxAzSnVr";
+        let legacy_ref = "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds";
+
+        restore_wallet_from_seed(&current, MN12, phrase, 3).unwrap();
+        let original = std::fs::read(&current).unwrap();
+        for (pass, reference, index) in [
+            ("", legacy_ref, 2),
+            (phrase, current_ref, 2),
+            (phrase, legacy_ref, 1),
+            (phrase, legacy_ref, 3),
+        ] {
+            assert!(recover_legacy_wallet_from_seed(
+                &legacy, MN12, pass, 3, reference, index
+            ).is_err());
+            assert!(!legacy.exists());
+        }
+
+        let addresses =
+            recover_legacy_wallet_from_seed(&legacy, MN12, phrase, 3, legacy_ref, 2).unwrap();
+        assert_eq!(addresses[2], legacy_ref);
+        assert!(std::fs::read(&current).unwrap() == original);
+        let hd = read_wallet(&current).unwrap();
+        let fixed = read_wallet(&legacy).unwrap();
+        assert_eq!(hd.hd_chain_index, Some(3));
+        assert!(hd.keys.iter().any(|key| key.address == current_ref));
+        assert!(fixed.hd_mnemonic.is_none() && fixed.hd_chain_index.is_none());
+        assert_eq!(fixed.keys.len(), 3);
+        for address in &addresses {
+            assert!(fixed.keys.iter().any(|key| &key.address == address));
+            assert!(!hd.keys.iter().any(|key| &key.address == address));
+        }
+
+        crate::wallet_encrypt::encrypt_wallet(&legacy, "fixture lock").unwrap();
+        assert!(crate::wallet_encrypt::decrypt_wallet(&legacy, phrase).is_err());
+        let unlocked = crate::wallet_encrypt::decrypt_wallet(&legacy, "fixture lock").unwrap();
+        assert_eq!(unlocked.len(), 3);
+        for address in addresses {
+            assert!(unlocked.iter().any(|key| pubkey_to_address(&key.0) == address));
+        }
+    }
+
+    #[test]
     fn restore_on_fresh_wallet_reproduces_identical_keys() {
         // CROSS-MACHINE roundtrip proof: wallet A created from the phrase;
         // wallet B is a DIFFERENT FILE on a DIFFERENT PATH restored from the
