@@ -4483,7 +4483,10 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
     report.insert("message_sign_roundtrip".into(), json!(sig_ok));
 
     // --- read-only tri7d probe (non-fatal) -----------------------------------
-    st.refresh_debug_info_action();
+    // An offline selfcheck must not write a node diagnostics log either.
+    if cfg.rpc_addr.is_some() {
+        st.refresh_debug_info_action();
+    }
     report.insert(
         "rpc_probe".into(),
         json!({
@@ -4521,7 +4524,11 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
     {
         let ex = &mut st.explorer;
         let mut ex_report = serde_json::Map::new();
-        let probed = ex.probe();
+        // ExplorerState supplies default loopback ports even for an empty list.
+        // Do not contact an unrelated local node when --rpc none was requested.
+        let offline = cfg.rpc_addr.is_none();
+        let probed = !offline && ex.probe();
+        ex_report.insert("skipped".into(), json!(offline));
         ex_report.insert(
             "endpoint".into(),
             json!(ex

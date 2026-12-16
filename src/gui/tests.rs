@@ -1935,7 +1935,10 @@ fn offline_selfcheck_refuses_to_migrate_a_legacy_file() {
 #[test]
 fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
     let dir = gui_test_dir("selfcheck-funded");
-    let cfg = offline_selfcheck_config(&dir);
+    let mut cfg = offline_selfcheck_config(&dir);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    cfg.explorer_endpoints = vec![listener.local_addr().unwrap().to_string()];
     let before = std::fs::read(&cfg.wallet_path).unwrap();
     let (script, payload) = wallet_owned_script("wallet/rw-gui-seed");
     let hash = crate::legacy::hash_to_display(&[0x11; 32]);
@@ -1963,6 +1966,12 @@ fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
     assert_eq!(result["send"]["spend_rs_cli_bytes_equal"], true);
     assert_eq!(result["message_sign_roundtrip"], true);
     assert_eq!(result["qr_png"], true);
+    assert_eq!(result["explorer"]["skipped"], true);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!dir.join("node/gui-refresh.log").exists());
     assert_eq!(std::fs::read(&cfg.wallet_path).unwrap(), before);
 
     assert!(crate::gui::app_state::remembered_wallet_path(&cfg.profile_dir).is_none());

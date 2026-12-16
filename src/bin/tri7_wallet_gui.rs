@@ -272,6 +272,13 @@ fn main() {
         std::process::exit(if merged.is_empty() { 1 } else { 0 });
     }
     if selfcheck {
+        // Keep offline diagnostics in the explicitly selected data directory.
+        if cfg.rpc_addr.is_none() && cfg.state_dir_explicit {
+            cfg.balances_path = std::path::Path::new(&cfg.state_dir)
+                .join("balances.json")
+                .display()
+                .to_string();
+        }
         report = get("--report", &args);
         std::process::exit(tri7_core::gui::app_state::run_selfcheck(
             &cfg,
