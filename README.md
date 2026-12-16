@@ -133,6 +133,20 @@ two-step flow: **Sign — build transaction** (offline, real keys) then
 messaging client; the Explorer queries the local node only — never an
 external service.
 
+#### Exchange offer inspector
+
+Open **Messages → Exchange**, or select an incoming SWAP/1 offer or reply
+and use its Inspect button. The offline inspector verifies the TRI signing
+addresses, exact signed quantities, offer ID, optional reply and expiration.
+It accepts the uppercase, single-TRI-side subset of SWAP/1 and checks TRI
+amounts using six decimal places. Editing a message invalidates the result.
+
+This is a signed-terms preview only. Replies bind a short offer ID rather
+than the full terms. Signatures do not establish funds or identity, and
+signing addresses are not other-chain payment destinations. No signing,
+message sending, order matching, atomic swaps or settlement are enabled by
+the inspector.
+
 ### systemd
 
 See `deploy/tri7d.service`, `deploy/tri7d-health.{service,timer}`, and

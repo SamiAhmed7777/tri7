@@ -206,6 +206,7 @@ enum MsgTab {
     Inbox,
     Sent,
     Compose,
+    Exchange,
 }
 
 /// Block Explorer tabs (spec §10.8) — the underlying ExplorerView data paths
@@ -263,6 +264,7 @@ pub struct Tri7App {
     send_step: SendStep,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
+    exchange: super::exchange_flow::Inspector,
     tx_selected: Option<usize>,
     tx_search: String,
     /// Transactions date order: true = newest first (default), false =
@@ -5291,6 +5293,7 @@ impl Tri7App {
                 ),
                 (MsgTab::Sent, "Sent".to_string()),
                 (MsgTab::Compose, "Compose".to_string()),
+                (MsgTab::Exchange, "Exchange".to_string()),
             ];
             for (tab, label) in tabs {
                 let selected = self.msg_tab == tab;
@@ -5321,9 +5324,15 @@ impl Tri7App {
                         self.msg_selected = None;
                     }
                     self.msg_tab = tab;
-                    // entering a tab refreshes it from the daemon
-                    self.st.messages_refresh_action();
+                    // The exchange inspector uses pasted or selected
+                    // messages offline; entering it must not call the daemon.
+                    if tab != MsgTab::Exchange {
+                        self.st.messages_refresh_action();
+                    }
                 }
+            }
+            if self.msg_tab == MsgTab::Exchange {
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if th::secondary_button(ui, "Refresh").clicked() {
@@ -5345,6 +5354,10 @@ impl Tri7App {
         );
         self.msg_segmented(ui);
         ui.add_space(8.0);
+        if self.msg_tab == MsgTab::Exchange {
+            self.messages_exchange(ui);
+            return;
+        }
         if let Some(e) = &self.st.messages.last_error {
             th::inline_notice(ui, th::Notice::Error, "Couldn't reach the network", e);
             ui.add_space(4.0);
@@ -5353,6 +5366,7 @@ impl Tri7App {
             MsgTab::Inbox => self.messages_inbox(ui),
             MsgTab::Sent => self.messages_sent(ui),
             MsgTab::Compose => self.messages_compose(ui),
+            MsgTab::Exchange => self.messages_exchange(ui),
         }
         // message diagnostics disclosure (raw RPC/local transport data)
         egui::CollapsingHeader::new("Message diagnostics")
@@ -5630,6 +5644,25 @@ impl Tri7App {
                         egui::Label::new(egui::RichText::new(body).color(th::TEXT_PRIMARY)).wrap(),
                     );
                 });
+            if body.len() <= super::exchange_flow::MAX_MESSAGE_BYTES {
+                let body = body.trim();
+                if body.starts_with("SWAP/1 OFFER ")
+                    && th::secondary_button(ui, "Inspect exchange offer").clicked()
+                {
+                    self.exchange.offer_text = body.to_string();
+                    self.exchange.reply_text.clear();
+                    self.exchange.invalidate();
+                    self.msg_tab = MsgTab::Exchange;
+                    self.msg_selected = None;
+                } else if body.starts_with("SWAP/1 ACCEPT ")
+                    && th::secondary_button(ui, "Inspect exchange reply").clicked()
+                {
+                    self.exchange.reply_text = body.to_string();
+                    self.exchange.invalidate();
+                    self.msg_tab = MsgTab::Exchange;
+                    self.msg_selected = None;
+                }
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if !from.is_empty() && th::secondary_button(ui, "Reply").clicked() {
@@ -5647,6 +5680,62 @@ impl Tri7App {
                     self.msg_selected = None;
                 }
             });
+        });
+    }
+
+    /// Inspect two public signed SWAP/1 messages. No signing, sending or
+    /// settlement action is reachable from this tab.
+    fn messages_exchange(&mut self, ui: &mut egui::Ui) {
+        use super::exchange_flow::MAX_MESSAGE_BYTES;
+        th::card_titled(ui, "Exchange offer inspector", |ui| {
+            th::text_meta(ui, "Select an offer from Messages or paste signed SWAP/1 text here. Verification uses TRI signing addresses only.");
+            ui.label("Signed offer");
+            if ui.add(egui::TextEdit::multiline(&mut self.exchange.offer_text)
+                .desired_rows(3).desired_width(f32::INFINITY).char_limit(MAX_MESSAGE_BYTES)).changed()
+            {
+                self.exchange.invalidate();
+            }
+            ui.label("Signed reply (optional)");
+            if ui.add(egui::TextEdit::multiline(&mut self.exchange.reply_text)
+                .desired_rows(2).desired_width(f32::INFINITY).char_limit(MAX_MESSAGE_BYTES)).changed()
+            {
+                self.exchange.invalidate();
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(-1);
+            ui.horizontal(|ui| {
+                if th::primary_button(ui, "Check signatures").clicked() {
+                    self.exchange.check_at(now);
+                }
+                if th::ghost_button(ui, "Clear").clicked() {
+                    self.exchange = super::exchange_flow::Inspector::default();
+                }
+            });
+            if self.exchange.offer_text.len() > MAX_MESSAGE_BYTES
+                || self.exchange.reply_text.len() > MAX_MESSAGE_BYTES
+            {
+                th::inline_notice(ui, th::Notice::Error, "Invalid message", "Message is too long.");
+            } else if let Some(result) = self.exchange.result_at(now) {
+                match result {
+                    Ok(terms) => {
+                        th::inline_notice(ui, th::Notice::Success,
+                            if terms.responder.is_some() { "Both signatures match" } else { "Maker signature matches" },
+                            "This verifies signed data against the displayed TRI addresses.");
+                        ui.label(format!("Offer ID: {}", terms.id));
+                        ui.label(format!("Maker gives: {} {}", terms.give.value, terms.give.asset));
+                        ui.label(format!("Maker wants: {} {}", terms.want.value, terms.want.asset));
+                        ui.label(format!("Maker TRI signer: {}", terms.maker));
+                        if let Some(responder) = &terms.responder {
+                            ui.label(format!("Responder TRI signer: {}", responder));
+                        }
+                        ui.label(format!("Expires in {} seconds (local clock)", terms.expires.saturating_sub(now)));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                    Err(error) => th::inline_notice(ui, th::Notice::Error, "Could not verify", error),
+                }
+            }
+            th::inline_notice(ui, th::Notice::Warning, "No settlement guarantee",
+                "SWAP/1 replies sign a short offer ID, not the full terms. Signatures do not establish identity, funds, asset authenticity or settlement. TRI signing addresses are not other-chain payment destinations. This inspector never sends messages or funds.");
         });
     }
 
@@ -7656,6 +7745,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             send_step: SendStep::Details,
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
+            exchange: super::exchange_flow::Inspector::default(),
             tx_selected: None,
             tx_search: String::new(),
             tx_sort_desc: true,
