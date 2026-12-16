@@ -1030,7 +1030,7 @@ impl Tri7App {
     // screen while active.
     // -----------------------------------------------------------------------
     fn seed_screen(&mut self, ui: &mut egui::Ui) {
-        use crate::gui::seed_flow::SeedFlowStep as Step;
+        use crate::gui::seed_flow::{RestoreMode, SeedFlowStep as Step};
         // take() the flow out of AppState for the render so view closures can
         // reach self.st freely; restored below unless the flow ends itself.
         let mut flow = match self.st.seed_flow.take() {
@@ -1270,12 +1270,19 @@ impl Tri7App {
                         ui,
                         th::Notice::Success,
                         "The words check out",
-                        "Now choose where this wallet is saved and how many addresses to \
-                         prepare. You can create more at any time later.",
+                        "Choose the wallet file and the number of addresses to prepare.",
                     );
                     if let Some(check) = &mut flow.restore_check {
                         ui.separator();
-                        ui.label("Check a saved receiving address (optional)");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut check.mode, RestoreMode::Current, "Current HD (2223)");
+                            ui.selectable_value(&mut check.mode, RestoreMode::LegacyKeys, "Recover older keys (2222)");
+                        });
+                        ui.label(if check.mode == RestoreMode::LegacyKeys {
+                            "A saved public receiving address is required"
+                        } else {
+                            "Check a saved receiving address (optional)"
+                        });
                         ui.horizontal(|ui| {
                             ui.label("Receiving index (starts at 0):");
                             if ui
@@ -1306,7 +1313,7 @@ impl Tri7App {
                         }
                         th::text_meta(
                             ui,
-                            "Only the current path can be written here. A match checks one address, not funds or imported keys. Keep your original backup.",
+                            "Legacy recovery requires a new file and a known matching address. It imports only the chosen receiving range; it does not restore imported keys or check funds.",
                         );
                         ui.separator();
                     }
@@ -1339,13 +1346,16 @@ impl Tri7App {
                             flow.key_count = count.max(1) as usize;
                         }
                     });
-                    th::text_meta(
-                        ui,
-                        "New addresses are created automatically as you need them.",
-                    );
+                    let legacy = flow.restore_check.as_ref()
+                        .map(|check| check.mode == RestoreMode::LegacyKeys).unwrap_or(false);
+                    th::text_meta(ui, if legacy {
+                        "Back up the new wallet file and keep the original words and passphrase. The recovered wallet has no HD seed; new addresses are not derived from these words. Large ranges may take time."
+                    } else {
+                        "New addresses are created automatically as you need them."
+                    });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if th::primary_button(ui, "Write wallet.dat").clicked() {
+                        if th::primary_button(ui, if legacy { "Recover keys into new file" } else { "Write wallet.dat" }).clicked() {
                             flow.error = None;
                             match flow.execute() {
                                 Ok(_) => {
@@ -1365,17 +1375,18 @@ impl Tri7App {
                     }
                 });
             }
-            Step::Done(addresses) => {
+            Step::Done(addresses) | Step::LegacyDone(addresses) => {
+                let legacy = matches!(&flow.step, Step::LegacyDone(_));
                 ui.vertical_centered(|ui| {
                     th::inline_notice(
                         ui,
                         th::Notice::Success,
                         "Your wallet is ready",
-                        &format!(
-                            "{} addresses are ready to use. The 24 words are the only backup — \
-                             anyone who has them can restore this wallet, so keep them safe.",
-                            addresses.len()
-                        ),
+                        &if legacy {
+                            format!("Recovered {} receiving keys. Keep the original phrase and passphrase and back up the new wallet file. Any new random keys need a wallet file backup.", addresses.len())
+                        } else {
+                            format!("{} addresses are ready to use. Keep the words and any passphrase safe.", addresses.len())
+                        },
                     );
                     if !addresses.is_empty() {
                         th::text_meta(ui, &format!("First address: {}", addresses[0]));

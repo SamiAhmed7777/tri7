@@ -4124,6 +4124,7 @@ dependencies = [
  "sha3",
  "tar",
  "tauri-winrt-notification",
+ "tempfile",
  "tray-icon",
  "ureq",
  "windows-sys 0.59.0",
