@@ -1273,6 +1273,43 @@ impl Tri7App {
                         "Now choose where this wallet is saved and how many addresses to \
                          prepare. You can create more at any time later.",
                     );
+                    if let Some(check) = &mut flow.restore_check {
+                        ui.separator();
+                        ui.label("Check a saved receiving address (optional)");
+                        ui.horizontal(|ui| {
+                            ui.label("Receiving index (starts at 0):");
+                            if ui
+                                .add(egui::DragValue::new(&mut check.index).range(
+                                    0..=(super::seed_flow::MAX_KEY_COUNT as u32 - 1),
+                                ))
+                                .changed()
+                            {
+                                check.preview = None;
+                            }
+                        });
+                        let refresh = ui.button("Compare both paths").clicked();
+                        ui.horizontal(|ui| {
+                            ui.label("Saved public address:");
+                            th::text_input(ui, 350.0, &mut check.reference);
+                        });
+                        if refresh {
+                            flow.error = flow.refresh_restore_preview().err();
+                        }
+                        if let Some(check) = &flow.restore_check {
+                            if let Some(preview) = &check.preview {
+                                ui.label(format!("Current (2223): {}", preview.current));
+                                ui.label(format!("Older (2222): {}", preview.legacy));
+                                th::text_meta(ui, preview.match_note(&check.reference));
+                            } else {
+                                th::text_meta(ui, "Click Compare both paths to preview the selected index.");
+                            }
+                        }
+                        th::text_meta(
+                            ui,
+                            "Only the current path can be written here. A match checks one address, not funds or imported keys. Keep your original backup.",
+                        );
+                        ui.separator();
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Wallet file:").color(th::TEXT_SECONDARY));
