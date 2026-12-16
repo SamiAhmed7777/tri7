@@ -57,6 +57,8 @@ getrandom = "0.2"
 # Seed-phrase hygiene (src/seed.rs): mnemonic/passphrase buffers are scrubbed
 # on drop — the legacy CleanseWalletString analogue.
 zeroize = "1"
+# Stage verified legacy recovery files and publish without clobbering.
+tempfile = "3.27.0"
 rfd = { version = "0.15", optional = true }
 arboard = { version = "3", optional = true }
 libc = "0.2"

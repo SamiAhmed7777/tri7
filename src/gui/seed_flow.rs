@@ -28,11 +28,12 @@ pub const HONEST_NOTE: &str = "Random pre-HD keys cannot be added to a seed phra
      Keep a wallet file backup for these keys. For seed-derived addresses, keep the words and \
      any passphrase you used.";
 
-/// Both the restore and migration screens write the current path only.
+/// New HD wallets use the current path; legacy recovery imports a fixed key range.
 pub fn restore_path_note() -> String {
     format!(
-        "This screen uses {}. It does not automatically restore the older path {}. If you used an older \
-         wallet, keep its backup. An empty balance here does not rule out funds on the older path.",
+        "New HD wallets and seed migration use {}. The restore wizard can recover a range of keys \
+         from the older path {} into a separate file. Keep the original backup; an empty \
+         balance on one path does not rule out funds on the other.",
         crate::seed::DERIVATION_PATH,
         crate::seed::DERIVATION_PATH_LEGACY,
     )
@@ -59,6 +60,8 @@ pub enum SeedFlowStep {
     Ready,
     /// Written and verified. Carries the derived addresses.
     Done(Vec<String>),
+    /// Recovered historical keys; no HD seed or automatic derivation.
+    LegacyDone(Vec<String>),
 }
 
 /// Public receiving addresses at the same index on the two supported paths.
@@ -69,11 +72,19 @@ pub struct RecoveryPreview {
     pub legacy: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreMode {
+    #[default]
+    Current,
+    LegacyKeys,
+}
+
 #[derive(Default)]
 pub struct RestoreCheck {
     pub index: u32,
     pub reference: String,
     pub preview: Option<RecoveryPreview>,
+    pub mode: RestoreMode,
 }
 
 impl RecoveryPreview {
@@ -100,10 +111,12 @@ impl RecoveryPreview {
         let reference = reference.trim();
         if reference.is_empty() {
             "Compare these addresses with a saved receiving address at the same index."
-        } else if reference == self.current && reference != self.legacy {
+        } else if reference == self.current && reference == self.legacy {
+            "The address is ambiguous. Keep your backup and check another index."
+        } else if reference == self.current {
             "Matches the current TRI path (2223)."
         } else if reference == self.legacy {
-            "Matches the older path or is ambiguous. This wizard cannot restore it; keep your backup."
+            "Matches the older path (2222). Select legacy key recovery and a new file."
         } else {
             "Neither address matches. Check the index, words and passphrase; keep your backup."
         }
@@ -286,35 +299,42 @@ impl SeedFlow {
                 MAX_KEY_COUNT, self.key_count
             ));
         }
-        // Recompute on write, even if the UI has an old preview. Never
-        // create a current-path wallet when a supplied address contradicts it.
-        if let Some(check) = &self.restore_check {
-            if !check.reference.trim().is_empty() {
-                let phrase = self.mnemonic.as_ref().ok_or("No validated phrase.")?;
-                let preview = RecoveryPreview::derive(phrase, &self.passphrase, check.index)?;
-                preview.validate_reference(&check.reference, self.key_count)?;
-            }
-        }
-        let mnemonic = self
-            .mnemonic
-            .as_ref()
-            .map(|s| s.0.clone())
-            .ok_or_else(|| "no validated phrase in flight".to_string())?;
+        let phrase = self.mnemonic.as_ref().ok_or("No validated phrase.")?;
         let path = std::path::PathBuf::from(self.wallet_path.trim());
-        let out = crate::wallet::restore_wallet_from_seed(
-            &path,
-            &mnemonic,
-            &self.passphrase,
-            self.key_count,
-        )?;
-        let addresses: Vec<String> = out.keys.iter().map(|k| k.address.clone()).collect();
-        // scrub the phrase from memory — it now lives ONLY in wallet.dat's
-        // hdmnemonic row (the legacy design) and the user's backup
+        let legacy = self.restore_check.as_ref()
+            .filter(|check| check.mode == RestoreMode::LegacyKeys);
+        let restored_legacy = legacy.is_some();
+        let addresses = if let Some(check) = legacy {
+            // The core recovery function rechecks the legacy-only match and
+            // destination before writing, even with a stale UI preview.
+            crate::wallet::recover_legacy_wallet_from_seed(
+                &path, phrase, &self.passphrase, self.key_count,
+                &check.reference, check.index,
+            )?
+        } else {
+            // Recompute on write, even if the UI has an old preview.
+            if let Some(check) = &self.restore_check {
+                if !check.reference.trim().is_empty() {
+                    let preview = RecoveryPreview::derive(phrase, &self.passphrase, check.index)?;
+                    preview.validate_reference(&check.reference, self.key_count)?;
+                }
+            }
+            let out = crate::wallet::restore_wallet_from_seed(
+                &path, phrase, &self.passphrase, self.key_count,
+            )?;
+            out.keys.iter().map(|k| k.address.clone()).collect()
+        };
+        // Clear the flow's phrase. Legacy key recovery does not persist the
+        // phrase or passphrase at all; the current HD wallet retains them.
         self.mnemonic = None;
         self.words_input.clear();
         self.passphrase.clear();
         self.restore_check = None;
-        self.step = SeedFlowStep::Done(addresses.clone());
+        self.step = if restored_legacy {
+            SeedFlowStep::LegacyDone(addresses.clone())
+        } else {
+            SeedFlowStep::Done(addresses.clone())
+        };
         Ok(addresses)
     }
 
@@ -499,6 +519,58 @@ mod tests {
         f.restore_check.as_mut().unwrap().reference = "TDrHzzu8pwHh1i4p2UwCFcQi3ktsBXpDDy".into();
         assert!(f.execute().unwrap_err().contains("older path"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn legacy_recovery_reopens_exact_historical_keys_without_hd_seed() {
+        let dir = crate::testsupport::test_dir("legacy_restore_flow");
+        let path = dir.join("legacy.dat");
+        let mut f = SeedFlow::new(path.display().to_string());
+        f.begin_restore();
+        f.words_input = MN12.into();
+        f.passphrase = "25th word".into();
+        f.submit_restore();
+        f.key_count = 3;
+        let check = f.restore_check.as_mut().unwrap();
+        check.mode = RestoreMode::LegacyKeys;
+        check.index = 2;
+        assert!(f.execute().unwrap_err().contains("saved public address"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().reference = "TVV38ypCEuAZVcvbE3WFMgKcqdUxAzSnVr".into();
+        assert!(f.execute().unwrap_err().contains("legacy 2222"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().reference = "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds".into();
+        f.passphrase = "incorrect".into();
+        assert!(f.execute().unwrap_err().contains("legacy 2222"));
+        assert!(!path.exists());
+        f.passphrase = "25th word".into();
+        f.key_count = 2;
+        assert!(f.execute().unwrap_err().contains("including the saved address index"));
+        assert!(!path.exists());
+        f.key_count = 3;
+        let addresses = f.execute().unwrap();
+        assert_eq!(f.step, SeedFlowStep::LegacyDone(addresses.clone()));
+        assert_eq!(addresses[2], "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds");
+        assert!(f.mnemonic.is_none());
+        assert!(f.passphrase.is_empty());
+        assert!(f.restore_check.is_none());
+        let w = crate::wallet::read_wallet(&path).unwrap();
+        assert_eq!(w.keys.len(), 3);
+        assert!(w.hd_mnemonic.is_none() && w.hd_chain_index.is_none() && w.hd_passphrase.is_none());
+        for key in &w.keys {
+            assert_eq!(key.created, Some(1));
+            assert!(addresses.contains(&key.address));
+        }
+        let mut wallet = crate::wallet::WalletHandle::open_readwrite(&path).unwrap();
+        assert!(wallet.generate_hd_key("").is_err());
+        drop(wallet);
+        // Neither a retry nor an unrelated file may be overwritten.
+        let before = std::fs::read(&path).unwrap();
+        assert!(crate::wallet::recover_legacy_wallet_from_seed(
+            &path, MN12, "25th word", 3, &addresses[2], 2,
+        ).unwrap_err().contains("new wallet file"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

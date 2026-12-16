@@ -143,11 +143,23 @@ See `deploy/tri7d.service`, `deploy/tri7d-health.{service,timer}`, and
 The current GUI derives receiving addresses at `m/44'/2223'/0'/0/i`, where
 `i` is the address index. Older wallets used `m/44'/2222'/0'/0/i`. The
 restore wizard previews both paths at a chosen receiving index without
-contacting the node. If you enter a known receiving address, writing is
-refused unless it matches the current path at that index and the chosen
-address count includes the index. The restore and migration screens still
-only write the current path. The preview does not recover legacy keys or
-search balances.
+contacting the node. For a current HD restore, an optional reference
+address must match the current path at that index and the chosen address
+count must include the index. Select **Recover older keys (2222)** to import
+the first 1–10,000
+receiving keys into a new wallet file. This mode requires a saved public
+address that matches only the older path at the selected index. It stages
+and reopens the new file before publishing it without overwriting an
+existing file. Recovered key birth times are marked as unknown so older transactions are
+eligible for historical scanning.
+
+Legacy recovery imports a fixed range of ordinary compressed keys. The
+wallet file does not store an HD seed or coin-type counter, and new
+addresses are not automatically derived from the legacy phrase. Keep the
+original phrase, passphrase and wallet file backup; also back up the new
+wallet file and protect it as you would any unencrypted wallet. It does not
+scan balances, restore non-receiving paths or independently imported keys,
+or move funds. New HD wallets and seed migration still use the current path.
 The same words and passphrase produce different addresses on those paths.
 
 Keep the original wallet file. Before relying on a restore, compare a known
