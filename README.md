@@ -142,7 +142,12 @@ See `deploy/tri7d.service`, `deploy/tri7d-health.{service,timer}`, and
 
 The current GUI derives receiving addresses at `m/44'/2223'/0'/0/i`, where
 `i` is the address index. Older wallets used `m/44'/2222'/0'/0/i`. The
-restore and migration screens do not automatically search both paths.
+restore wizard previews both paths at a chosen receiving index without
+contacting the node. If you enter a known receiving address, writing is
+refused unless it matches the current path at that index and the chosen
+address count includes the index. The restore and migration screens still
+only write the current path. The preview does not recover legacy keys or
+search balances.
 The same words and passphrase produce different addresses on those paths.
 
 Keep the original wallet file. Before relying on a restore, compare a known

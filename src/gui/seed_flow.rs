@@ -17,6 +17,7 @@
 //! is abandoned.
 
 use crate::seed::SecretString;
+use zeroize::Zeroizing;
 
 /// How many keys a created/restored wallet is seeded with (indices
 /// 0..count-1 written as legacy key rows; the qt continues from `hdchain`).
@@ -27,10 +28,10 @@ pub const HONEST_NOTE: &str = "Random pre-HD keys cannot be added to a seed phra
      Keep a wallet file backup for these keys. For seed-derived addresses, keep the words and \
      any passphrase you used.";
 
-/// Both the restore and migration screens use the current path only.
+/// Both the restore and migration screens write the current path only.
 pub fn restore_path_note() -> String {
     format!(
-        "This screen uses {}. It does not search the older path {}. If you used an older \
+        "This screen uses {}. It does not automatically restore the older path {}. If you used an older \
          wallet, keep its backup. An empty balance here does not rule out funds on the older path.",
         crate::seed::DERIVATION_PATH,
         crate::seed::DERIVATION_PATH_LEGACY,
@@ -60,6 +61,69 @@ pub enum SeedFlowStep {
     Done(Vec<String>),
 }
 
+/// Public receiving addresses at the same index on the two supported paths.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryPreview {
+    pub index: u32,
+    pub current: String,
+    pub legacy: String,
+}
+
+#[derive(Default)]
+pub struct RestoreCheck {
+    pub index: u32,
+    pub reference: String,
+    pub preview: Option<RecoveryPreview>,
+}
+
+impl RecoveryPreview {
+    fn derive(mnemonic: &str, passphrase: &str, index: u32) -> Result<Self, String> {
+        if index as usize >= MAX_KEY_COUNT {
+            return Err(format!("Receiving index must be between 0 and {}.", MAX_KEY_COUNT - 1));
+        }
+        let address = |coin_type| {
+            let secret = Zeroizing::new(crate::seed::derive_triangles_with_coin_type(
+                mnemonic, passphrase, 0, 0, index, coin_type,
+            )?);
+            crate::keytool::secret_to_address(&secret, true)
+        };
+        Ok(Self {
+            index,
+            current: address(crate::seed::TRI_COIN_TYPE)?,
+            legacy: address(crate::seed::TRI_COIN_TYPE_LEGACY)?,
+        })
+    }
+
+    /// An address match establishes derivation at this index only.
+    /// It cannot establish the wallet's balance or recover imported keys.
+    pub fn match_note(&self, reference: &str) -> &'static str {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            "Compare these addresses with a saved receiving address at the same index."
+        } else if reference == self.current && reference != self.legacy {
+            "Matches the current TRI path (2223)."
+        } else if reference == self.legacy {
+            "Matches the older path or is ambiguous. This wizard cannot restore it; keep your backup."
+        } else {
+            "Neither address matches. Check the index, words and passphrase; keep your backup."
+        }
+    }
+
+    fn validate_reference(&self, reference: &str, count: usize) -> Result<(), String> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return Ok(());
+        }
+        if reference != self.current || reference == self.legacy {
+            return Err(self.match_note(reference).into());
+        }
+        if self.index as usize >= count {
+            return Err("Increase the address count to include the matching receiving index.".into());
+        }
+        Ok(())
+    }
+}
+
 pub struct SeedFlow {
     pub step: SeedFlowStep,
     /// The generated phrase (create flow) — zeroized on drop.
@@ -74,6 +138,8 @@ pub struct SeedFlow {
     pub wallet_path: String,
     /// How many keys to derive and write.
     pub key_count: usize,
+    /// Present only after validating a restored phrase. Never stores keys.
+    pub restore_check: Option<RestoreCheck>,
     pub error: Option<String>,
     /// UX audit (H2): true when create was auto-begun on first open — the
     /// reveal screen then tells a restoring user how to get to Restore.
@@ -94,6 +160,7 @@ impl SeedFlow {
             saved_confirmed: false,
             wallet_path: default_wallet_path,
             key_count: DEFAULT_KEY_COUNT,
+            restore_check: None,
             error: None,
             auto_began: false,
             first_run: false,
@@ -105,6 +172,7 @@ impl SeedFlow {
     pub fn begin_create(&mut self) {
         match crate::seed::generate_mnemonic_24() {
             Ok(m) => {
+                self.restore_check = None;
                 self.mnemonic = Some(SecretString(m));
                 self.words_input.clear();
                 self.saved_confirmed = false;
@@ -117,6 +185,8 @@ impl SeedFlow {
 
     /// BEGIN RESTORE: paste-a-phrase step.
     pub fn begin_restore(&mut self) {
+        self.restore_check = None;
+        self.mnemonic = None;
         self.words_input.clear();
         self.passphrase.clear();
         self.error = None;
@@ -164,9 +234,19 @@ impl SeedFlow {
     pub fn submit_restore(&mut self) {
         match crate::seed::normalize_words(&self.words_input) {
             Some(canonical) if crate::seed::check_mnemonic(&canonical) => {
-                self.mnemonic = Some(SecretString(canonical));
-                self.error = None;
-                self.step = SeedFlowStep::Ready;
+                let canonical = SecretString(canonical);
+                match RecoveryPreview::derive(&canonical, &self.passphrase, 0) {
+                    Ok(preview) => {
+                        self.mnemonic = Some(canonical);
+                        self.restore_check = Some(RestoreCheck {
+                            preview: Some(preview),
+                            ..RestoreCheck::default()
+                        });
+                        self.error = None;
+                        self.step = SeedFlowStep::Ready;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
             }
             _ => {
                 self.error = Some(
@@ -177,6 +257,18 @@ impl SeedFlow {
                 );
             }
         }
+    }
+
+    /// Recalculate the address pair for a selected receiving index, offline.
+    pub fn refresh_restore_preview(&mut self) -> Result<(), String> {
+        if self.step != SeedFlowStep::Ready {
+            return Err("Restore is not ready.".into());
+        }
+        let mnemonic = self.mnemonic.as_ref().ok_or("No validated phrase.")?;
+        let check = self.restore_check.as_mut().ok_or("No restore in progress.")?;
+        check.preview = None;
+        check.preview = Some(RecoveryPreview::derive(mnemonic, &self.passphrase, check.index)?);
+        Ok(())
     }
 
     /// READY → DONE: write the wallet (exact legacy records) and scrub the
@@ -193,6 +285,15 @@ impl SeedFlow {
                 "key count out of range 1..={}: {}",
                 MAX_KEY_COUNT, self.key_count
             ));
+        }
+        // Recompute on write, even if the UI has an old preview. Never
+        // create a current-path wallet when a supplied address contradicts it.
+        if let Some(check) = &self.restore_check {
+            if !check.reference.trim().is_empty() {
+                let phrase = self.mnemonic.as_ref().ok_or("No validated phrase.")?;
+                let preview = RecoveryPreview::derive(phrase, &self.passphrase, check.index)?;
+                preview.validate_reference(&check.reference, self.key_count)?;
+            }
         }
         let mnemonic = self
             .mnemonic
@@ -212,12 +313,14 @@ impl SeedFlow {
         self.mnemonic = None;
         self.words_input.clear();
         self.passphrase.clear();
+        self.restore_check = None;
         self.step = SeedFlowStep::Done(addresses.clone());
         Ok(addresses)
     }
 
     /// Abandon the flow entirely (scrubs the phrase).
     pub fn abandon(&mut self) {
+        self.restore_check = None;
         self.mnemonic = None;
         self.words_input.clear();
         self.passphrase.clear();
@@ -326,6 +429,76 @@ mod tests {
             let pk = secp256k1::PublicKey::from_secret_key(&secp, &sk);
             assert_eq!(crate::wallet::pubkey_to_address(&pk.serialize()), *a);
         }
+    }
+
+    // Public BIP39 fixture addresses pinned to the independent C++ reference
+    // in wallet::seed_tests. No chain, RPC or user wallet involved.
+    #[test]
+    fn preview_matches_both_paths_and_passphrase() {
+        let mut f = flow();
+        f.begin_restore();
+        f.words_input = MN12.into();
+        f.submit_restore();
+        assert_eq!(f.step, SeedFlowStep::Ready);
+        let check = f.restore_check.as_ref().unwrap();
+        let preview = check.preview.as_ref().unwrap();
+        assert_eq!(preview.current, "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6");
+        assert_eq!(preview.legacy, "TDrHzzu8pwHh1i4p2UwCFcQi3ktsBXpDDy");
+        f.restore_check.as_mut().unwrap().index = 2;
+        f.passphrase = "25th word".into();
+        f.refresh_restore_preview().unwrap();
+        let preview = f.restore_check.as_ref().unwrap().preview.as_ref().unwrap();
+        assert_eq!(preview.index, 2);
+        assert_eq!(preview.current, "TVV38ypCEuAZVcvbE3WFMgKcqdUxAzSnVr");
+        assert_eq!(preview.legacy, "TSp4ApzLKoZ3SdHCHT6nTL6WP4Nhxdnpds");
+        f.abandon();
+        assert!(f.restore_check.is_none());
+    }
+
+    #[test]
+    fn supplied_address_gates_write_and_requires_included_index() {
+        let dir = crate::testsupport::test_dir("tri7seedflow_address_guard");
+        let path = dir.join("wallet.dat");
+        let mut f = SeedFlow::new(path.display().to_string());
+        f.begin_restore();
+        f.words_input = MN12.into();
+        f.submit_restore();
+        f.key_count = 1;
+        let check = f.restore_check.as_mut().unwrap();
+        // Use index 1 while the displayed preview is still index 0.
+        check.index = 1;
+        check.reference = "TTnL9domAvoj5jbEdFdWegx3J9GpguXeKs".into();
+        assert!(f.execute().unwrap_err().contains("older path"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().reference = "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6".into();
+        assert!(f.execute().unwrap_err().contains("Neither address matches"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().reference = "TBJZfB8YUHdo1iXSa1TRtoycL8rHAmiUPk".into();
+        f.passphrase = "wrong passphrase".into();
+        assert!(f.execute().unwrap_err().contains("Neither address matches"));
+        assert!(!path.exists());
+        f.passphrase.clear();
+        assert!(f.execute().unwrap_err().contains("Increase the address count"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().index = MAX_KEY_COUNT as u32;
+        assert!(f.execute().unwrap_err().contains("Receiving index"));
+        assert!(!path.exists());
+        f.restore_check.as_mut().unwrap().index = 1;
+        f.key_count = 2;
+        let addresses = f.execute().unwrap();
+        assert_eq!(addresses[1], "TBJZfB8YUHdo1iXSa1TRtoycL8rHAmiUPk");
+        let reopened = crate::wallet::read_wallet(&path).unwrap();
+        assert!(reopened.keys.iter().any(|k| k.address == addresses[1]));
+        assert!(f.restore_check.is_none());
+
+        // Contradictory recovery information cannot change an existing file.
+        let original = std::fs::read(&path).unwrap();
+        f.begin_restore();
+        f.words_input = MN12.into();
+        f.submit_restore();
+        f.restore_check.as_mut().unwrap().reference = "TDrHzzu8pwHh1i4p2UwCFcQi3ktsBXpDDy".into();
+        assert!(f.execute().unwrap_err().contains("older path"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]
