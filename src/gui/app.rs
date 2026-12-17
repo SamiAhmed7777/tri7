@@ -1987,28 +1987,31 @@ impl Tri7App {
             _ => return,
         };
         th::inline_notice(ui, kind, &title, "");
-        // release notes preview: the user sees WHAT they are getting before
-        // any download button does anything
-        let notes: Option<(String, String, String)> = self.st.updater.release.as_ref().map(|r| {
+        // authenticated target details: the user sees WHAT they are getting
+        // before any download button does anything
+        let notes: Option<(String, String)> = self.st.updater.release.as_ref().map(|r| {
             (
                 r.version.to_string_short(),
-                r.html_url.clone(),
-                r.body.lines().take(6).collect::<Vec<_>>().join("\n"),
+                format!(
+                    "Authenticated TUF target {} ({} bytes, sha256 {}…) for {}/{}",
+                    r.target_name,
+                    r.length,
+                    &r.sha256[..r.sha256.len().min(12)],
+                    r.platform,
+                    r.package
+                ),
             )
         });
-        if let Some((ver, url, body)) = notes {
-            if !body.is_empty() {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(body).size(12.0).color(th::TEXT_MUTED))
-                        .wrap(),
-                );
-            }
+        if let Some((ver, details)) = notes {
+            ui.add(
+                egui::Label::new(egui::RichText::new(details).size(12.0).color(th::TEXT_MUTED))
+                    .wrap(),
+            );
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("v{ver}")).color(th::TEXT_SECONDARY));
                 if th::ghost_button(ui, "View release notes").clicked() {
                     self.st.updater_view_notes_action();
                 }
-                let _ = url;
             });
         }
         ui.add_space(2.0);
@@ -6098,7 +6101,7 @@ impl Tri7App {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Checked on startup and every 6 hours from GitHub Releases; \
+                        "Checks authenticated TUF metadata on startup and every 6 hours; \
                          nothing downloads or installs without your confirmation.",
                     )
                     .size(12.0)
@@ -6115,6 +6118,23 @@ impl Tri7App {
                         }
                     }
                 });
+                let mut bg = self.st.updater.background_download;
+                if ui
+                    .checkbox(&mut bg, "Download updates in the background (install stays manual)")
+                    .changed()
+                {
+                    if let Err(e) = self.st.updater.set_background_download(bg) {
+                        self.st.status_log.push(format!("update: {e}"));
+                    }
+                }
+                let mut restart_off = false;
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(
+                        &mut restart_off,
+                        "Install on restart (disabled pending independent review)",
+                    ),
+                );
                 if th::ghost_button(ui, "View latest release notes").clicked() {
                     self.st.updater_view_notes_action();
                 }

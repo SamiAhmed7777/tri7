@@ -1431,10 +1431,22 @@ impl AppState {
         if self.updater.request_check().is_err() {
             return;
         }
+        let local = match self.updater.local_policy() {
+            Ok(l) => l,
+            Err(e) => {
+                self.updater.abort_inflight();
+                self.status_log.push(format!("update check: {e}"));
+                return;
+            }
+        };
         #[cfg(feature = "gui")]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            match crate::updater::runtime::spawn_check(tx) {
+            match crate::updater::runtime::spawn_check(
+                tx,
+                self.updater.tuf.clone(),
+                local,
+            ) {
                 Ok(()) => self.updater_rx = Some(rx),
                 Err(e) => {
                     self.updater.abort_inflight();
@@ -1446,7 +1458,7 @@ impl AppState {
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = manual;
+            let _ = (manual, local);
             self.updater.abort_inflight();
         }
     }
@@ -1470,6 +1482,25 @@ impl AppState {
         if done {
             self.updater_rx = None;
         }
+        // Optional background download preference: authenticated update
+        // already offered, nothing in flight, never during a broadcast.
+        if self.updater_rx.is_none()
+            && self.updater.background_download
+            && matches!(self.updater.phase, crate::updater::UpdatePhase::Available)
+            && !self.updater.is_inflight()
+            && !self.broadcast.busy
+        {
+            if self
+                .updater
+                .maybe_start_background_download(self.broadcast.busy)
+                .unwrap_or(false)
+            {
+                if let Err(e) = self.updater_spawn_download() {
+                    self.updater.abort_inflight();
+                    self.status_log.push(format!("update: {e}"));
+                }
+            }
+        }
     }
 
     /// Manual "Check for updates" (Options) — result surfaces immediately.
@@ -1477,10 +1508,22 @@ impl AppState {
         if self.updater.request_check_manual().is_err() {
             return;
         }
+        let local = match self.updater.local_policy() {
+            Ok(l) => l,
+            Err(e) => {
+                self.updater.abort_inflight();
+                self.status_log.push(format!("update check: {e}"));
+                return;
+            }
+        };
         #[cfg(feature = "gui")]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            match crate::updater::runtime::spawn_check(tx) {
+            match crate::updater::runtime::spawn_check(
+                tx,
+                self.updater.tuf.clone(),
+                local,
+            ) {
                 Ok(()) => self.updater_rx = Some(rx),
                 Err(e) => {
                     self.updater.abort_inflight();
@@ -1489,7 +1532,10 @@ impl AppState {
             }
         }
         #[cfg(not(feature = "gui"))]
-        self.updater.abort_inflight();
+        {
+            let _ = local;
+            self.updater.abort_inflight();
+        }
     }
 
     /// Banner "Download & Install": guard the in-flight broadcast, then spawn
@@ -1503,29 +1549,21 @@ impl AppState {
     /// Spawn the download worker for a request the state machine already
     /// accepted (request_download / retry already transitioned phases).
     fn updater_spawn_download(&mut self) -> Result<(), String> {
-        let (dest, flavor, pinned) = self.updater.download_started_meta();
+        let (dest, flavor, _pinned) = self.updater.download_started_meta();
+        let staging = self.updater.staging_dir();
+        let _ = dest;
         let Some(rel) = self.updater.release.clone() else {
             self.updater.abort_inflight();
-            return Err("no release on offer".into());
+            return Err("no authenticated release on offer".into());
         };
-        let Some(asset) = crate::updater::pick_asset(&rel, flavor).cloned() else {
+        let Some(settings) = self.updater.tuf.clone() else {
             self.updater.abort_inflight();
-            return Err(format!(
-                "no asset for this platform (expected {})",
-                flavor.asset_name(&rel.version)
-            ));
+            return Err("managed updates unavailable: no trusted update root installed".into());
         };
         #[cfg(feature = "gui")]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            match crate::updater::runtime::spawn_download(
-                tx,
-                asset,
-                dest,
-                pinned,
-                flavor,
-                rel.version.clone(),
-            ) {
+            match crate::updater::runtime::spawn_download(tx, settings, rel, flavor, staging) {
                 Ok(()) => self.updater_rx = Some(rx),
                 Err(e) => {
                     self.updater.abort_inflight();
@@ -1535,7 +1573,7 @@ impl AppState {
         }
         #[cfg(not(feature = "gui"))]
         {
-            let _ = (asset, dest, pinned, flavor);
+            let _ = (settings, rel, flavor, staging);
             self.updater.abort_inflight();
         }
         Ok(())
@@ -1600,13 +1638,11 @@ impl AppState {
         }
     }
 
-    /// Banner "View release notes" — opens the GitHub release page.
+    /// Banner "View release notes" — opens the project's release page.
     pub fn updater_view_notes_action(&mut self) {
-        let Some(url) = self.updater.release.as_ref().map(|r| r.html_url.clone()) else {
-            return;
-        };
+        let url = "https://github.com/SamiAhmed7777/tri7/releases";
         #[cfg(feature = "gui")]
-        if let Err(e) = crate::updater::runtime::open_url(&url) {
+        if let Err(e) = crate::updater::runtime::open_url(url) {
             self.status_log.push(format!("release notes: {e}"));
         }
         #[cfg(not(feature = "gui"))]
