@@ -1,0 +1,3 @@
+
+# Synthetic TUF fixtures must stay byte-identical across platforms (signatures + SHA256)
+tests/update_tuf/fixtures/** -text
