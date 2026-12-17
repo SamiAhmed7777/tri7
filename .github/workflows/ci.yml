@@ -300,4 +300,4 @@ jobs:
           $PY -m unittest discover -s tests/update_policy -v
       - name: Authenticated updater tests (Rust, headless)
         shell: bash
-        run: cargo test --lib updater::
+        run: "cargo test --lib updater::"
