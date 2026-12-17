@@ -587,6 +587,34 @@ impl UpdateState {
                 return;
             }
         };
+        // Pre-TUF TRI7 releases wrote precisely these two preference fields.
+        // They never recorded authenticated history. Recognize only that
+        // exact legacy format; never treat a damaged modern file as legacy.
+        if let Ok(serde_json::Value::Object(fields)) =
+            serde_json::from_str::<serde_json::Value>(&text)
+        {
+            if fields.len() == 2
+                && fields.contains_key("skipped_version")
+                && fields.contains_key("last_check_epoch")
+            {
+                #[derive(Deserialize)]
+                struct LegacyPreferences {
+                    skipped_version: Option<String>,
+                    last_check_epoch: Option<u64>,
+                }
+                match serde_json::from_str::<LegacyPreferences>(&text) {
+                    Ok(legacy) => {
+                        self.skipped = legacy.skipped_version.and_then(|s| Version::parse(&s).ok());
+                        let _ = legacy.last_check_epoch;
+                        return;
+                    }
+                    Err(_) => {
+                        self.state_corrupt = true;
+                        return;
+                    }
+                }
+            }
+        }
         match serde_json::from_str::<UpdatePersist>(&text) {
             Ok(u) if u.product == crate::update_tuf::PRODUCT => {
                 let high_water = match u.highest_verified_version {
@@ -1841,6 +1869,29 @@ mod tests {
         reopened.persist_path = Some(p);
         reopened.load_persist();
         assert!(reopened.state_corrupt());
+    }
+
+    #[test]
+    fn legacy_preferences_preserve_skip_and_migrate_to_authenticated_state() {
+        let dir = crate::testsupport::test_dir("upd-legacy-preferences");
+        let p = dir.path().join("updater.json");
+        std::fs::write(&p, br#"{"skipped_version":"7.0.4","last_check_epoch":123}"#).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.load_persist();
+        assert!(!st.state_corrupt());
+        assert!(st.high_water().is_none());
+        assert_eq!(st.skipped_version(), Some(&v("7.0.4")));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        let persisted: UpdatePersist =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(persisted.product, "tri7");
+        assert_eq!(persisted.highest_verified_version.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.skipped_version.as_deref(), Some("7.0.4"));
     }
 
     #[test]
