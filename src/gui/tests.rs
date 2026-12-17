@@ -2313,6 +2313,19 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
 }
 
 #[test]
+fn updater_restore_refuses_busy_without_closing_wallet() {
+    let dir = gui_test_dir("upd_restore_busy");
+    let wallet = synth_wallet_file(&dir, "wallet.dat");
+    let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
+    st.wallet_rw = Some(crate::wallet::WalletHandle::open_readwrite(&wallet).unwrap());
+    st.broadcast.busy = true;
+    let err = st.updater_restore_previous_action().expect_err("restore while busy");
+    assert!(err.contains("in flight"), "got: {err}");
+    assert!(st.wallet_writable(), "refused restore must preserve the wallet session");
+    assert!(!st.pending_exit, "refused restore must not exit");
+}
+
+#[test]
 fn updater_skip_persists_across_appstate_rebuild() {
     use crate::updater::UpdateEvent;
     let dir = gui_test_dir("upd_skip");

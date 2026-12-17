@@ -1651,15 +1651,19 @@ impl AppState {
 
     /// Options "Restore previous version" — one-click rollback from <exe>.bak.
     pub fn updater_restore_previous_action(&mut self) -> Result<String, String> {
+        // Rollback must obey the same wallet-session safety gate as install.
+        crate::updater::update_allowed(self.broadcast.busy)?;
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
         let plan = crate::updater::restore_previous_plan(&exe)?;
         self.wallet_rw = None;
         #[cfg(feature = "gui")]
         if let Err(e) = crate::updater::runtime::execute_install(&plan) {
+            self.ensure_wallet_rw();
             return Err(e);
         }
         #[cfg(not(feature = "gui"))]
         let _ = &plan;
+        self.pending_exit = true;
         Ok(plan.describe)
     }
 
