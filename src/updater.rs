@@ -579,18 +579,32 @@ impl UpdateState {
 
     fn load_persist(&mut self) {
         let Some(p) = &self.persist_path else { return };
-        let Ok(text) = std::fs::read_to_string(p) else {
-            return;
+        let text = match std::fs::read_to_string(p) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                self.state_corrupt = true;
+                return;
+            }
         };
         match serde_json::from_str::<UpdatePersist>(&text) {
             Ok(u) if u.product == crate::update_tuf::PRODUCT => {
+                let high_water = match u.highest_verified_version {
+                    Some(s) => {
+                        let parsed = crate::update_tuf::version_tuple(3, &s)
+                            .and_then(|_| Version::parse(&s));
+                        match parsed {
+                            Ok(v) => Some(v),
+                            Err(_) => {
+                                self.state_corrupt = true;
+                                return;
+                            }
+                        }
+                    }
+                    None => None,
+                };
                 self.skipped = u.skipped_version.and_then(|s| Version::parse(&s).ok());
-                self.high_water = u.highest_verified_version.and_then(|s| {
-                    crate::update_tuf::version_tuple(3, &s)
-                        .ok()
-                        .map(|_| Version::parse(&s).ok())
-                        .flatten()
-                });
+                self.high_water = high_water;
                 self.background_download = u.background_download;
             }
             Ok(_) => {
@@ -621,6 +635,9 @@ impl UpdateState {
 
     /// Persist state. Returns Err when durability cannot be guaranteed.
     pub fn save_persist(&self) -> Result<(), String> {
+        if self.state_corrupt {
+            return Err("update state is unreadable; refusing to overwrite it".into());
+        }
         let Some(p) = &self.persist_path else {
             return Ok(());
         };
@@ -649,6 +666,7 @@ impl UpdateState {
                     .into(),
             );
         }
+        let previous = self.high_water.clone();
         if let Some(h) = self.effective_high_water() {
             if candidate.is_newer_than(&h) {
                 self.high_water = Some(candidate.clone());
@@ -660,7 +678,11 @@ impl UpdateState {
         } else {
             self.high_water = Some(candidate.clone());
         }
-        self.save_persist()
+        if let Err(e) = self.save_persist() {
+            self.high_water = previous;
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn is_skipped(&self, rel: &Release) -> bool {
@@ -1064,15 +1086,11 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     if !backup.exists() {
         return Err(format!("no previous version kept at {}", backup.display()));
     }
-    // Verify the kept previous executable against its recorded digest when
-    // the sidecar exists.
-    let digest_path = backup_digest_path(&backup);
-    if let Ok(expected) = std::fs::read_to_string(&digest_path) {
-        let bytes = std::fs::read(&backup).map_err(|e| format!("read backup: {e}"))?;
-        let actual = sha256_hex(&bytes);
-        if actual != expected.trim().to_ascii_lowercase() {
-            return Err("previous executable backup failed its SHA256 check".into());
-        }
+    // POSIX installs record a backup digest. Require it on restore.
+    // The legacy Windows wrapper does not yet create a digest sidecar;
+    // its independently validated replacement/rollback remains a release gate.
+    if !cfg!(target_os = "windows") || backup_digest_path(&backup).exists() {
+        verify_backup_digest(&backup)?;
     }
     if cfg!(target_os = "windows") {
         let script_path = exe
@@ -1117,11 +1135,28 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     }
 }
 
+fn verify_backup_digest(backup: &Path) -> Result<(), String> {
+    let expected = std::fs::read_to_string(backup_digest_path(backup))
+        .map_err(|e| format!("read backup digest: {e}"))?;
+    let bytes = std::fs::read(backup).map_err(|e| format!("read backup: {e}"))?;
+    let actual = sha256_hex(&bytes);
+    if actual != expected.trim().to_ascii_lowercase() {
+        return Err("previous executable backup failed its SHA256 check".into());
+    }
+    Ok(())
+}
+
 /// Replace a POSIX executable atomically after keeping a verified backup.
 /// Only the target executable and its `.bak`/`.bak.sha256` companions are
 /// written; wallet and chainstate paths are never touched.
 pub fn apply_posix_install(new_bin: &Path, target: &Path, backup: &Path) -> Result<(), String> {
-    if target.exists() {
+    // A restore uses the backup as its input. Never overwrite that input with
+    // the current executable before copying it. Recheck integrity at execution.
+    let restoring = new_bin == backup;
+    if restoring {
+        verify_backup_digest(backup)?;
+    }
+    if !restoring && target.exists() {
         std::fs::copy(target, backup).map_err(|e| format!("backup current binary: {e}"))?;
         let backup_bytes = std::fs::read(backup).map_err(|e| format!("read backup: {e}"))?;
         let digest = sha256_hex(&backup_bytes);
@@ -1781,6 +1816,7 @@ mod tests {
         ))));
         assert!(matches!(st.phase, UpdatePhase::Failed(_)));
         assert!(st.release.is_none(), "no release offered when high-water not durable");
+        assert!(st.high_water().is_none(), "failed persistence must not advance in-memory state");
         assert!(st.request_download(false).is_err());
     }
 
@@ -1790,7 +1826,7 @@ mod tests {
         let p = dir.path().join("updater.json");
         std::fs::write(&p, b"not json").unwrap();
         let (mut st, _wd) = UpdateState::in_memory();
-        st.persist_path = Some(p);
+        st.persist_path = Some(p.clone());
         st.load_persist();
         assert!(st.state_corrupt());
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
@@ -1799,6 +1835,38 @@ mod tests {
             release_7_0_4(),
         ))));
         assert!(matches!(st.phase, UpdatePhase::Failed(_)));
+        assert!(st.save_persist().is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"not json");
+        let (mut reopened, _reopened_dir) = UpdateState::in_memory();
+        reopened.persist_path = Some(p);
+        reopened.load_persist();
+        assert!(reopened.state_corrupt());
+    }
+
+    #[test]
+    fn malformed_high_water_is_not_treated_as_missing() {
+        let dir = crate::testsupport::test_dir("upd-invalid-high-water");
+        let p = dir.path().join("updater.json");
+        let original = br#"{"product":"tri7","highest_verified_version":"07.0.4"}"#;
+        std::fs::write(&p, original).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.load_persist();
+        assert!(st.state_corrupt());
+        assert!(st.save_persist().is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+    }
+
+    #[test]
+    fn unreadable_update_state_is_not_treated_as_missing() {
+        let dir = crate::testsupport::test_dir("upd-unreadable-state");
+        let p = dir.path().join("updater.json");
+        std::fs::create_dir(&p).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p);
+        st.load_persist();
+        assert!(st.state_corrupt());
+        assert!(st.save_persist().is_err());
     }
 
     #[test]
@@ -1887,12 +1955,18 @@ mod tests {
 
         let plan = restore_previous_plan(&exe).unwrap();
         if let Some((from, to)) = &plan.posix {
-            std::fs::copy(from, to).unwrap();
+            apply_posix_install(from, to, &plan.backup).unwrap();
         } else {
             assert!(plan.windows_script.is_some());
-            std::fs::copy(&plan.backup, &exe).unwrap();
+            // Exercise the pure replacement routine on Windows too; this
+            // does not claim to execute the Windows installer's wrapper.
+            apply_posix_install(&plan.backup, &exe, &plan.backup).unwrap();
         }
         assert_eq!(std::fs::read(&exe).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"seed-keys-do-not-touch");
+        assert_eq!(std::fs::read(chain.join("0000000000.ldb")).unwrap(), b"blocks");
+        assert_eq!(std::fs::read(&settings).unwrap(), b"{\"keep\":true}");
 
         let (mut st, _wd) = UpdateState::in_memory();
         st.persist_path = Some(dir.path().join("updater.json"));
@@ -2050,7 +2124,12 @@ mod tests {
         let exe = _edir.join("no-exe.bin");
         assert!(restore_previous_plan(&exe).is_err());
         std::fs::write(&exe, b"old").unwrap();
-        std::fs::write(backup_path_for(&exe), b"new").unwrap();
+        let backup = backup_path_for(&exe);
+        std::fs::write(&backup, b"new").unwrap();
+        if !cfg!(target_os = "windows") {
+            assert!(restore_previous_plan(&exe).is_err());
+        }
+        std::fs::write(backup_digest_path(&backup), sha256_hex(b"new")).unwrap();
         let plan = restore_previous_plan(&exe).expect("restore plan");
         assert!(plan.describe.contains("restore"));
         if let Some((src, dst)) = &plan.posix {
@@ -2060,6 +2139,22 @@ mod tests {
             assert!(plan.windows_script.is_some());
         }
         let _ = std::fs::remove_file(backup_path_for(&exe));
+    }
+
+    #[test]
+    fn restore_rechecks_backup_integrity_before_replacement() {
+        let dir = crate::testsupport::test_dir("upd-restore-integrity");
+        let exe = dir.path().join("tri7_wallet_gui");
+        let backup = backup_path_for(&exe);
+        std::fs::write(&exe, b"current").unwrap();
+        std::fs::write(&backup, b"previous").unwrap();
+        std::fs::write(backup_digest_path(&backup), sha256_hex(b"previous")).unwrap();
+        assert!(restore_previous_plan(&exe).is_ok());
+        std::fs::write(&backup, b"changed").unwrap();
+        assert!(restore_previous_plan(&exe).is_err());
+        assert!(apply_posix_install(&backup, &exe, &backup).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"changed");
     }
 
     #[test]
