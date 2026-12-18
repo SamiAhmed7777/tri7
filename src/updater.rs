@@ -268,6 +268,33 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Re-verify a staged file's exact length and SHA256 before installation.
+pub fn verify_file(path: &Path, expected_len: u64, expected_sha256: &str) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("staged payload missing: {e}"))?;
+    if !meta.is_file() || meta.len() != expected_len {
+        return Err(format!(
+            "staged payload length mismatch: expected {expected_len}, got {}",
+            meta.len()
+        ));
+    }
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("open staged payload: {e}"))?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("read staged payload: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let actual: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual != expected_sha256.to_ascii_lowercase() {
+        return Err("staged payload SHA256 mismatch at install time — refusing to install".into());
+    }
+    Ok(())
+}
+
 /// Verify downloaded bytes against the AUTHENTICATED TUF target digest.
 pub fn verify_digest(bytes: &[u8], pinned_hex: Option<&str>) -> Result<(), String> {
     let Some(pin) = pinned_hex else {
@@ -865,13 +892,52 @@ impl UpdateState {
 
     pub fn request_install(&mut self, broadcast_busy: bool) -> Result<InstallPlan, String> {
         update_allowed(broadcast_busy)?;
-        let Some(d) = &self.downloaded else {
+        let Some(rel) = self.release.clone() else {
+            return Err("no authenticated release is on offer".into());
+        };
+        let Some(d) = self.downloaded.clone() else {
             return Err("no verified update payload is ready".into());
         };
-        if !d.path.exists() {
-            return Err(format!("payload vanished: {}", d.path.display()));
+        if d.version != rel.version
+            || d.size != rel.length
+            || d.pinned_digest.as_deref() != Some(rel.sha256.as_str())
+        {
+            return Err("staged payload does not match the authenticated release".into());
         }
-        let plan = build_install_plan(d);
+        let staging = self.staging_dir();
+        let asset = staging.join(&rel.target_name);
+        let canon_staging = std::fs::canonicalize(&staging)
+            .map_err(|e| format!("staging dir unavailable: {e}"))?;
+        let canon_asset = std::fs::canonicalize(&asset)
+            .map_err(|e| format!("staged asset vanished: {e}"))?;
+        if canon_asset.parent() != Some(canon_staging.as_path()) {
+            return Err("staged asset escapes the private staging directory".into());
+        }
+        verify_file(&asset, rel.length, &rel.sha256)?;
+        let verified_path = match d.flavor {
+            UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
+                // Re-extract the verified archive into a fresh directory at
+                // install time so a modified extracted file cannot be used.
+                let fresh = staging.join(".verified-install");
+                let _ = std::fs::remove_dir_all(&fresh);
+                std::fs::create_dir_all(&fresh)
+                    .map_err(|e| format!("create verified extract dir: {e}"))?;
+                extract_tarball_payload(&asset, &fresh)?
+            }
+            _ => {
+                let canon_d = std::fs::canonicalize(&d.path)
+                    .map_err(|e| format!("staged payload vanished: {e}"))?;
+                if canon_d != canon_asset {
+                    return Err(
+                        "staged payload path does not match the authenticated target".into(),
+                    );
+                }
+                asset
+            }
+        };
+        let mut verified = d;
+        verified.path = verified_path;
+        let plan = build_install_plan(&verified);
         self.phase = UpdatePhase::InstallPending;
         Ok(plan)
     }
@@ -1114,12 +1180,10 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     if !backup.exists() {
         return Err(format!("no previous version kept at {}", backup.display()));
     }
-    // POSIX installs record a backup digest. Require it on restore.
-    // The legacy Windows wrapper does not yet create a digest sidecar;
-    // its independently validated replacement/rollback remains a release gate.
-    if !cfg!(target_os = "windows") || backup_digest_path(&backup).exists() {
-        verify_backup_digest(&backup)?;
-    }
+    // Verify the kept previous executable against its recorded digest. The
+    // sidecar is REQUIRED on every platform: an unverified backup is not a
+    // verified rollback.
+    verify_backup_digest(&backup)?;
     if cfg!(target_os = "windows") {
         let script_path = exe
             .parent()
@@ -1453,6 +1517,10 @@ mod tests {
 
     fn digest_of(p: &[u8]) -> String {
         crate::update_tuf::sha256_hex(p)
+    }
+
+    fn payload_fixture() -> Vec<u8> {
+        payload()
     }
 
     // ---- version comparison ----
@@ -1954,24 +2022,58 @@ mod tests {
         let (mut st, _wd) = UpdateState::in_memory();
         st.persist_path = Some(dir.path().join("updater.json"));
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
-        let payload = dir.path().join("payload");
-        std::fs::write(&payload, b"payload").unwrap();
         st.request_check().unwrap();
         let rel = release_7_0_4();
+        let staging = st.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let payload = staging.join(&rel.target_name);
+        std::fs::write(&payload, payload_fixture()).unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
         st.request_download(false).unwrap();
         assert!(st.request_install(true).is_err());
-        st.handle_event(UpdateEvent::DownloadDone(Ok(DownloadedUpdate {
-            flavor: UpdateFlavor::LinuxTarball,
+        let done = || DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
             version: v("7.0.4"),
-            path: payload,
+            path: payload.clone(),
             size: rel.length,
-            pinned_digest: Some(rel.sha256),
-        })));
+            pinned_digest: Some(rel.sha256.clone()),
+        };
+        st.handle_event(UpdateEvent::DownloadDone(Ok(done())));
         assert_eq!(st.phase, UpdatePhase::ReadyToInstall);
+        // Tampering after download verification MUST be refused at install.
+        let mut tampered = std::fs::read(&payload).unwrap();
+        tampered[0] ^= 0xff;
+        std::fs::write(&payload, &tampered).unwrap();
+        let e = st.request_install(false).unwrap_err();
+        assert!(e.contains("SHA256"), "got: {e}");
+        assert_ne!(st.phase, UpdatePhase::InstallPending);
+        // Restoring the verified bytes (same authenticated target) is accepted.
+        std::fs::write(&payload, payload_fixture()).unwrap();
         let plan = st.request_install(false).unwrap();
         assert_eq!(st.phase, UpdatePhase::InstallPending);
         assert!(plan.posix.is_some() || plan.windows_script.is_some());
+    }
+
+    #[test]
+    fn install_refuses_payload_outside_staging_even_with_matching_digest() {
+        let dir = crate::testsupport::test_dir("upd-outside");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        let rel = release_7_0_4();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
+        let outside = dir.path().join(&rel.target_name);
+        std::fs::write(&outside, payload_fixture()).unwrap();
+        st.downloaded = Some(DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("7.0.4"),
+            path: outside,
+            size: rel.length,
+            pinned_digest: Some(rel.sha256),
+        });
+        let e = st.request_install(false).unwrap_err();
+        assert!(e.contains("staging"), "got: {e}");
     }
 
     // ---- rollback + data preservation ----
@@ -2177,10 +2279,9 @@ mod tests {
         std::fs::write(&exe, b"old").unwrap();
         let backup = backup_path_for(&exe);
         std::fs::write(&backup, b"new").unwrap();
-        if !cfg!(target_os = "windows") {
-            assert!(restore_previous_plan(&exe).is_err());
-        }
-        std::fs::write(backup_digest_path(&backup), sha256_hex(b"new")).unwrap();
+        // A backup without its digest sidecar is not a verified backup.
+        assert!(restore_previous_plan(&exe).is_err());
+        std::fs::write(backup_digest_path(&backup), format!("{}\n", sha256_hex(b"new"))).unwrap();
         let plan = restore_previous_plan(&exe).expect("restore plan");
         assert!(plan.describe.contains("restore"));
         if let Some((src, dst)) = &plan.posix {
@@ -2190,6 +2291,7 @@ mod tests {
             assert!(plan.windows_script.is_some());
         }
         let _ = std::fs::remove_file(backup_path_for(&exe));
+        let _ = std::fs::remove_file(backup_digest_path(&backup_path_for(&exe)));
     }
 
     #[test]

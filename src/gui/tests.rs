@@ -2244,16 +2244,37 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     st.wallet_rw = Some(crate::wallet::WalletHandle::open_readwrite(&wallet).unwrap());
     assert!(st.wallet_writable(), "fixture starts with an open RW session");
 
-    // a verified payload ready to install (content is irrelevant: the plan does
-    // not execute it here)
-    let payload = dir.join("CryptographicTriangles-7.0.2-win64-setup.exe");
-    std::fs::write(&payload, b"p").unwrap();
+    // a verified payload in the private staging dir whose bytes match the
+    // authenticated release (install re-verifies length/SHA256 immediately
+    // before planning, so a stale fixture would now be refused)
+    let fixture_payload = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/update_tuf/fixtures/tri7/valid/targets")
+            .join("tri7-7.0.4-windows-x64-installer.bin"),
+    )
+    .unwrap();
+    let sha = crate::updater::sha256_hex(&fixture_payload);
+    let rel = crate::updater::Release {
+        version: Version::parse("7.0.4").unwrap(),
+        target_name: "tri7-7.0.4-windows-x64-installer.bin".into(),
+        length: fixture_payload.len() as u64,
+        sha256: sha.clone(),
+        product: "tri7".into(),
+        channel: "stable".into(),
+        platform: "windows-x64".into(),
+        package: "installer".into(),
+    };
+    let staging = st.updater.staging_dir();
+    std::fs::create_dir_all(&staging).unwrap();
+    let payload = staging.join(&rel.target_name);
+    std::fs::write(&payload, &fixture_payload).unwrap();
+    st.updater.release = Some(rel.clone());
     st.updater.downloaded = Some(DownloadedUpdate {
         flavor: UpdateFlavor::WindowsInstaller,
-        version: Version::parse("7.0.1").unwrap(),
+        version: rel.version.clone(),
         path: payload.clone(),
-        size: 1,
-        pinned_digest: None,
+        size: rel.length,
+        pinned_digest: Some(sha),
     });
     st.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
 
