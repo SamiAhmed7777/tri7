@@ -17,6 +17,7 @@ pub mod blkfile;
 pub mod blockindex;
 pub mod consensus;
 pub mod difficulty;
+pub mod ens_record;
 pub mod events;
 pub mod forkchoice;
 pub mod gui;
