@@ -39,7 +39,9 @@ pub const DEFAULT_TARGETS_URL: &str =
 pub const RESTART_INSTALL_APPROVED: bool = false;
 
 fn insecure_update_config_allowed() -> bool {
-    cfg!(debug_assertions)
+    // Test harnesses (including `cargo test --release`) use file:// fixtures;
+    // release/installed binaries must stay HTTPS-only.
+    cfg!(test) || cfg!(debug_assertions)
 }
 
 pub(crate) fn env_override(name: &str, enabled: bool) -> Option<String> {
