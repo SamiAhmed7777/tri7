@@ -437,6 +437,54 @@ fn safe_target_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
+/// Re-verify a persisted release against the CURRENT authenticated TUF
+/// metadata, without downloading anything.
+///
+/// The state file that carries a pending release is a cache, not authority:
+/// whoever can write it controls `sha256`, `length` and `target_name`. So
+/// before a restart is allowed to install anything, the release must be
+/// re-authenticated against the live repository — the target must still be
+/// present in the authenticated targets metadata, still carry the same
+/// length and digest, and still carry the same version/product/channel/
+/// platform/package metadata. Mirrors the checks `download_target` performs,
+/// so a release that can no longer be downloaded cannot be installed.
+///
+/// Returns the authenticated target on success. Fails closed otherwise.
+pub fn reauthenticate_target(
+    settings: &TufSettings,
+    target: &TufTarget,
+) -> Result<(), String> {
+    if !safe_target_name(&target.target_name) {
+        return Err("unsafe target name".into());
+    }
+    if target.length == 0 || target.length > MAX_TARGET_BYTES {
+        return Err("target length exceeds bound".into());
+    }
+    if target.sha256.len() != 64 || !target.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("target digest is not a 64-character hex digest".into());
+    }
+    let repo = load_repository(settings)?;
+    let name = TargetName::new(&target.target_name).map_err(|e| format!("target name: {e}"))?;
+    let entry = repo
+        .targets()
+        .signed
+        .find_target(&name, false)
+        .map_err(|_| "authenticated target missing".to_string())?;
+    if entry.length != target.length || target_sha256(entry) != target.sha256 {
+        return Err("authenticated target changed between check and install".into());
+    }
+    let custom = parse_custom(&entry.custom)?;
+    if custom.version != target.version
+        || custom.product != target.product
+        || custom.channel != target.channel
+        || custom.platform != target.platform
+        || custom.package != target.package
+    {
+        return Err("authenticated target metadata mismatch".into());
+    }
+    Ok(())
+}
+
 /// Re-verify the authenticated repository and download `target` into
 /// `dest_dir`, streaming with a progress callback. The temporary partial file
 /// is removed on any failure; the final file appears only after exact length

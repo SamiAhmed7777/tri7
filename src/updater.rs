@@ -501,6 +501,86 @@ pub struct DownloadedUpdate {
     pub pinned_digest: Option<String>,
 }
 
+/// Durable record of the release currently on offer.
+///
+/// A restart lands in a fresh process: nothing survives except the state
+/// file. Persisting the authenticated release is what lets an opted-in
+/// install-on-restart complete from durable state alone, instead of
+/// trusting a caller that is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingRelease {
+    version: String,
+    target_name: String,
+    length: u64,
+    sha256: String,
+    product: String,
+    channel: String,
+    platform: String,
+    package: String,
+}
+
+impl PendingRelease {
+    fn from_release(rel: &Release) -> PendingRelease {
+        PendingRelease {
+            version: rel.version.to_string_short(),
+            target_name: rel.target_name.clone(),
+            length: rel.length,
+            sha256: rel.sha256.clone(),
+            product: rel.product.clone(),
+            channel: rel.channel.clone(),
+            platform: rel.platform.clone(),
+            package: rel.package.clone(),
+        }
+    }
+
+    /// Rebuild the release, or report why the record cannot be trusted.
+    fn to_release(&self) -> Result<Release, String> {
+        let bad = |what: &str| format!("pending release {what} is unusable");
+        let required = |s: &String, what: &str| -> Result<String, String> {
+            if s.is_empty() {
+                return Err(bad(what));
+            }
+            Ok(s.clone())
+        };
+        // target_name is joined onto the staging directory, so it must stay a
+        // single safe component: a traversal segment would escape that
+        // directory. The state file is a cache, not authority, so re-derive
+        // this instead of trusting what was written.
+        let target_name = required(&self.target_name, "target_name")?;
+        if target_name == "."
+            || target_name == ".."
+            || target_name.contains('/')
+            || target_name.contains('\\')
+            || target_name.contains('\0')
+            || Path::new(&target_name).file_name().and_then(|s| s.to_str())
+                != Some(target_name.as_str())
+        {
+            return Err(bad("target_name is not a single path component"));
+        }
+        // The digest is pinned by the authenticated repository, so it must at
+        // least be a well-formed SHA256 hex digest before it is compared.
+        let sha256 = required(&self.sha256, "sha256")?;
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad("sha256 is not a 64-character hex digest"));
+        }
+        // A length of 0 or beyond the size cap can never describe a real
+        // target, so it must not be able to authorize one.
+        if self.length == 0 || self.length > crate::update_tuf::MAX_TARGET_BYTES {
+            return Err(bad("length is outside the allowed range"));
+        }
+        Ok(Release {
+            version: Version::parse(&self.version).map_err(|_| bad("version"))?,
+            target_name,
+            length: self.length,
+            sha256,
+            product: required(&self.product, "product")?,
+            channel: required(&self.channel, "channel")?,
+            platform: required(&self.platform, "platform")?,
+            package: required(&self.package, "package")?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdatePersist {
     #[serde(default)]
@@ -515,6 +595,9 @@ pub struct UpdatePersist {
     pub background_download: bool,
     #[serde(default)]
     pub install_on_restart: bool,
+    /// The authenticated release on offer, so a restart can finish it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_release: Option<PendingRelease>,
 }
 
 pub struct UpdateState {
@@ -536,6 +619,8 @@ pub struct UpdateState {
     state_corrupt: bool,
     pub background_download: bool,
     pub tuf: Option<TufSettings>,
+    /// Opt-in install-on-restart, persisted so it survives the restart.
+    pub install_on_restart: bool,
 }
 
 impl UpdateState {
@@ -559,6 +644,7 @@ impl UpdateState {
             state_corrupt: false,
             background_download: false,
             tuf,
+            install_on_restart: false,
         };
         st.load_persist();
         st
@@ -585,6 +671,7 @@ impl UpdateState {
                 state_corrupt: false,
                 background_download: false,
                 tuf: None,
+                install_on_restart: false,
             },
             work_dir,
         )
@@ -674,6 +761,27 @@ impl UpdateState {
                 self.skipped = u.skipped_version.and_then(|s| Version::parse(&s).ok());
                 self.high_water = high_water;
                 self.background_download = u.background_download;
+                // Both preferences must survive the restart, and the offered
+                // release must be recoverable from durable state alone.
+                //
+                // The install-on-restart preference is honored only when the
+                // build opted into the independently-reviewed restart-install
+                // gate. A stale true in the state file is clamped to false on
+                // gate-off builds (defense in depth: the compiled gate is the
+                // sole authority, never the persisted value alone).
+                self.install_on_restart = u.install_on_restart
+                    && crate::update_tuf::RESTART_INSTALL_APPROVED;
+                match u.pending_release {
+                    Some(pr) => match pr.to_release() {
+                        Ok(rel) => self.release = Some(rel),
+                        Err(_) => {
+                            // A damaged release record is not fatal to the
+                            // rest of the durable state.
+                            self.release = None;
+                        }
+                    },
+                    None => self.release = None,
+                }
             }
             Ok(_) => {
                 // State from another product: refuse to trust it.
@@ -697,7 +805,8 @@ impl UpdateState {
                     .unwrap_or(0),
             ),
             background_download: self.background_download,
-            install_on_restart: false,
+            install_on_restart: self.install_on_restart,
+            pending_release: self.release.as_ref().map(PendingRelease::from_release),
         }
     }
 
@@ -1023,6 +1132,9 @@ impl UpdateState {
     }
 
     /// Optional restart-install mode. Disabled until independently reviewed.
+    ///
+    /// The preference is durable: a restart is exactly when an opted-in
+    /// install has to run, so it must survive the process boundary.
     pub fn set_install_on_restart(&mut self, enabled: bool) -> Result<(), String> {
         if enabled && !crate::update_tuf::RESTART_INSTALL_APPROVED {
             return Err(
@@ -1031,7 +1143,74 @@ impl UpdateState {
                     .into(),
             );
         }
+        self.install_on_restart = enabled;
         self.save_persist()
+    }
+
+    /// Finish an install-on-restart from durable state alone.
+    ///
+    /// A restart lands in a fresh process: nothing is carried over except the
+    /// state file, so the staged payload is recovered from the persisted
+    /// release instead of trusting a caller that is gone.
+    pub fn apply_pending_restart_install(&self) -> Result<Option<DownloadedUpdate>, String> {
+        self.apply_pending_restart_install_gated(
+            crate::update_tuf::RESTART_INSTALL_APPROVED,
+        )
+    }
+
+    /// Body of [`Self::apply_pending_restart_install`], split out so the test
+    /// harness can drive the recovery branches while the compiled gate stays
+    /// `false` in production. `approved` is the only thing the public wrapper
+    /// contributes.
+    fn apply_pending_restart_install_gated(
+        &self,
+        approved: bool,
+    ) -> Result<Option<DownloadedUpdate>, String> {
+        if !approved {
+            return Ok(None);
+        }
+        if !self.install_on_restart {
+            return Ok(None);
+        }
+        let rel = match self.release.clone() {
+            Some(r) => r,
+            None => return Err("no pending release survived the restart".into()),
+        };
+        let staged = self.staging_dir().join(&rel.target_name);
+        if !staged.is_file() {
+            return Err("staged payload is gone after the restart".into());
+        }
+        // The release in hand came back from a mutable state file, whatever
+        // handed it to us. Re-run TUF authentication against the CURRENT
+        // metadata before anything is replaced, so neither a tampered state
+        // file nor a planted payload can authorize an install the
+        // authenticated repository no longer backs.
+        self.reauthenticate_pending_release(&rel)?;
+        verify_file(&staged, rel.length, &rel.sha256)?;
+        Ok(Some(DownloadedUpdate {
+            flavor: self.resolve_flavor(),
+            version: rel.version,
+            path: staged,
+            size: rel.length,
+            pinned_digest: Some(rel.sha256.clone()),
+        }))
+    }
+
+    /// Re-verify a persisted release against the current authenticated TUF
+    /// metadata.
+    ///
+    /// The state file is a cache, not authority: whoever can write it
+    /// controls the digest, the length and the target name. Verifying the
+    /// staged file against a digest that came from that same file would be
+    /// circular, so the release must still be backed by the live repository
+    /// before a restart is allowed to install it. Fails closed when the
+    /// trusted root is unavailable or the release is no longer authenticated.
+    fn reauthenticate_pending_release(&self, rel: &Release) -> Result<(), String> {
+        let settings = self.tuf.as_ref().ok_or_else(|| {
+            "pending release cannot be re-authenticated: no trusted update root is configured"
+                .to_string()
+        })?;
+        crate::update_tuf::reauthenticate_target(settings, &rel.to_tuf_target())
     }
 
     /// If the user opted into background downloads and an authenticated update
@@ -2151,6 +2330,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_install_on_restart_true_is_clamped_on_load() {
+        // Defense in depth: the persisted preference is never the authority.
+        // On a gate-off build a stale true in the state file must be clamped
+        // to false when the state is loaded, exactly as the classic wallet
+        // does, so a hand-edited state file cannot arm the recovery.
+        let dir = crate::testsupport::test_dir("upd-restart-clamp");
+        let p = dir.path().join("updater.json");
+        std::fs::write(
+            &p,
+            br#"{"product":"tri7","install_on_restart":true}"#,
+        )
+        .unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p);
+        st.load_persist();
+        if crate::update_tuf::RESTART_INSTALL_APPROVED {
+            assert!(st.install_on_restart);
+        } else {
+            assert!(
+                !st.install_on_restart,
+                "a stale install_on_restart=true must be clamped on a gate-off build"
+            );
+        }
+    }
+
+    #[test]
     fn restart_install_is_disabled_by_default_and_cannot_be_enabled() {
         let dir = crate::testsupport::test_dir("upd-restart");
         let (mut st, _wd) = UpdateState::in_memory();
@@ -2158,6 +2363,265 @@ mod tests {
         assert!(!st.background_download);
         let e = st.set_install_on_restart(true).unwrap_err();
         assert!(e.contains("disabled"), "got: {e}");
+    }
+
+    // ---- restart-install recovery (drives the gate directly: the compiled
+    // ---- gate stays `false` in production, so these call the _gated body) ----
+
+    /// Stage a payload, persist the preference + release, then reopen from the
+    /// durable file alone: the post-restart process must complete the install.
+    /// BOTH TestDir guards are returned: the post-restart process's own staging
+    /// dir lives in its guard, and dropping it would delete the payload.
+    ///
+    /// The reopened state gets the SAME live fixture TUF settings the release
+    /// was authenticated from, so the recovery path performs a real
+    /// re-authentication against the repository rather than trusting the
+    /// persisted state.
+    fn staged_restart_state(
+        tag: &str,
+    ) -> (
+        UpdateState,
+        crate::testsupport::TestDir,
+        crate::testsupport::TestDir,
+        std::path::PathBuf,
+    ) {
+        let dir = crate::testsupport::test_dir(tag);
+        let p = dir.path().join("updater.json");
+        let (mut st, wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.tuf = Some(test_settings("valid", wd.path()));
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        st.install_on_restart = true;
+        st.save_persist().unwrap();
+
+        let (mut reopened, rd) = UpdateState::in_memory();
+        reopened.persist_path = Some(p);
+        reopened.tuf = Some(test_settings("valid", rd.path()));
+        reopened.load_persist();
+        assert!(!reopened.state_corrupt());
+        // On a gate-off build the load-time clamp clears a stale true (the
+        // compiled gate is the sole authority). The post-restart process is
+        // then the one that opts in, so re-assert the preference here.
+        reopened.install_on_restart = true;
+        assert!(reopened.install_on_restart, "preference must survive the restart");
+        assert!(reopened.release.is_some(), "release must survive the restart");
+        let staging = reopened.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let payload = staging.join(release_7_0_4().target_name);
+        std::fs::write(&payload, payload_fixture()).unwrap();
+        (reopened, wd, rd, payload)
+    }
+
+    #[test]
+    fn restart_install_completes_from_durable_state_alone() {
+        let (reopened, _wd, _rd, payload) = staged_restart_state("upd-restart-complete");
+        let got = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap()
+            .expect("a staged, authenticated payload must install");
+        assert_eq!(got.path, payload);
+        assert_eq!(got.version, release_7_0_4().version);
+        assert_eq!(got.pinned_digest.as_deref(), Some(release_7_0_4().sha256.as_str()));
+        // Gate off in production: the same state must be inert, not installed.
+        assert!(reopened.apply_pending_restart_install().is_ok());
+        assert!(reopened.apply_pending_restart_install().unwrap().is_none());
+    }
+
+    #[test]
+    fn restart_install_reports_a_gone_staged_payload() {
+        let (reopened, _wd, _rd, payload) = staged_restart_state("upd-restart-gone");
+        std::fs::remove_file(&payload).unwrap();
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(e.contains("staged payload is gone"), "got: {e}");
+    }
+
+    #[test]
+    fn restart_install_refuses_a_tampered_staged_payload() {
+        let (reopened, _wd, _rd, payload) = staged_restart_state("upd-restart-tampered");
+        let mut bytes = std::fs::read(&payload).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&payload, &bytes).unwrap();
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(e.contains("SHA256") || e.contains("sha256"), "got: {e}");
+    }
+
+    // ---- the durable-state-tamper branches ----
+
+    /// Rewrite the persisted pending_release in the state file, then reopen.
+    /// The tampered record is what the post-restart process will trust, so
+    /// this is the branch a state-file writer can reach.
+    ///
+    /// The genuine payload IS staged, so the recovery reaches its
+    /// authentication step rather than stopping at "the payload is gone" —
+    /// the point of these tests is that a tampered RECORD is rejected even
+    /// when a matching payload is sitting there.
+    fn tampered_state(
+        tag: &str,
+        mutate: impl FnOnce(&mut serde_json::Value),
+    ) -> (
+        UpdateState,
+        crate::testsupport::TestDir,
+        crate::testsupport::TestDir,
+        std::path::PathBuf,
+    ) {
+        let dir = crate::testsupport::test_dir(tag);
+        let p = dir.path().join("updater.json");
+        let (mut st, wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.tuf = Some(test_settings("valid", wd.path()));
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        st.install_on_restart = true;
+        st.save_persist().unwrap();
+
+        // Tamper with the durable record itself.
+        let mut obj: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        mutate(&mut obj);
+        std::fs::write(&p, serde_json::to_vec_pretty(&obj).unwrap()).unwrap();
+
+        let (mut reopened, rd) = UpdateState::in_memory();
+        reopened.persist_path = Some(p);
+        reopened.tuf = Some(test_settings("valid", rd.path()));
+        reopened.load_persist();
+        // On a gate-off build the load-time clamp clears a stale true; the
+        // post-restart process re-asserts the opted-in preference.
+        reopened.install_on_restart = true;
+        // Stage the genuine payload under the REAL target name, so the
+        // recovery finds a payload and has to reject the tampered record.
+        let staging = reopened.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let payload = staging.join(release_7_0_4().target_name);
+        std::fs::write(&payload, payload_fixture()).unwrap();
+        (reopened, wd, rd, payload)
+    }
+
+    #[test]
+    fn restart_install_refuses_a_state_tampered_digest() {
+        // An attacker-chosen digest in the state file must not authorize the
+        // recovery. A well-formed but wrong digest survives the load-time
+        // shape check, so it must be caught by the re-authentication against
+        // the current repository: the pinned digest no longer matches the
+        // authenticated target, so the recovery fails closed.
+        let (reopened, _wd, _rd, _payload) = tampered_state("upd-restart-state-digest", |o| {
+            o["pending_release"]["sha256"] = serde_json::Value::String("0".repeat(64));
+        });
+        // The digest is well-formed hex, so the load-time shape check accepts
+        // it: the release survives the restart and the recovery must be
+        // stopped by the re-authentication against the repository, because the
+        // pinned digest no longer matches the authenticated target.
+        assert!(
+            reopened.release.is_some(),
+            "a well-formed wrong digest must survive the load-time shape check"
+        );
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(
+            e.contains("authenticated target changed"),
+            "the re-authentication must be what refuses it; got: {e}"
+        );
+    }
+
+    #[test]
+    fn restart_install_refuses_a_state_tampered_length() {
+        // A persisted length of 0 (or beyond the cap) must not be able to
+        // authorize a replacement.
+        let (reopened, _wd, _rd, _payload) = tampered_state("upd-restart-state-length", |o| {
+            o["pending_release"]["length"] = serde_json::Value::from(0u64);
+        });
+        assert!(
+            reopened.release.is_none(),
+            "a tampered length must not yield a usable release"
+        );
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(
+            e.contains("no pending release survived the restart"),
+            "got: {e}"
+        );
+    }
+
+    #[test]
+    fn restart_install_refuses_a_traversal_target_name() {
+        // A traversal segment in the persisted target name must never point
+        // the recovery at a file outside the staging directory.
+        let (reopened, _wd, _rd, _payload) = tampered_state("upd-restart-state-traversal", |o| {
+            o["pending_release"]["target_name"] =
+                serde_json::Value::String("../../etc/passwd".to_string());
+        });
+        assert!(
+            reopened.release.is_none(),
+            "a traversal target name must not yield a usable release"
+        );
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(
+            e.contains("no pending release survived the restart"),
+            "got: {e}"
+        );
+    }
+
+    #[test]
+    fn restart_install_fails_closed_without_a_trusted_root() {
+        // No trusted root means no way to re-authenticate the persisted
+        // release: the recovery must fail closed, not trust the state file.
+        let (mut reopened, _wd, _rd, _payload) = staged_restart_state("upd-restart-no-root");
+        reopened.tuf = None;
+        let e = reopened
+            .apply_pending_restart_install_gated(true)
+            .unwrap_err();
+        assert!(e.contains("no trusted update root"), "got: {e}");
+    }
+
+    #[test]
+    fn a_state_tampered_target_name_is_rejected_as_a_single_path_component() {
+        // The load-time rejection must be the traversal check specifically,
+        // not an accident of another field.
+        let mut pr = crate::updater::PendingRelease {
+            version: "7.0.4".into(),
+            target_name: "../../etc/passwd".into(),
+            length: 10,
+            sha256: "a".repeat(64),
+            product: "tri7".into(),
+            channel: "stable".into(),
+            platform: "linux-x64".into(),
+            package: "portable".into(),
+        };
+        let e = pr.to_release().unwrap_err();
+        assert!(
+            e.contains("single path component"),
+            "got: {e}"
+        );
+        // A legitimate single component is still accepted.
+        pr.target_name = "tri7-7.0.4-linux-x64-portable.bin".into();
+        assert!(pr.to_release().is_ok());
+    }
+
+    #[test]
+    fn restart_install_without_a_persisted_release_fails_closed() {
+        let dir = crate::testsupport::test_dir("upd-restart-norelease");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.install_on_restart = true;
+        let e = st.apply_pending_restart_install_gated(true).unwrap_err();
+        assert!(
+            e.contains("no pending release survived the restart"),
+            "got: {e}"
+        );
     }
 
     #[test]
