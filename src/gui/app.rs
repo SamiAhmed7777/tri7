@@ -262,6 +262,7 @@ pub struct Tri7App {
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
+    onion_receive_notice: Option<String>,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
     exchange: super::exchange_flow::Inspector,
@@ -3904,6 +3905,78 @@ impl Tri7App {
             ui.add_space(8.0);
             self.receive_request(ui);
         }
+        self.onion_receive_setup(ui);
+    }
+
+    /// Setup is explicit and uses the existing Sign Message page. The public
+    /// file is the only thing written here; no keys, transactions or Tor control.
+    fn onion_receive_setup(&mut self, ui: &mut egui::Ui) {
+        use crate::onion_advertisement as advert;
+        egui::CollapsingHeader::new("Receive by onion address (opt-in)")
+            .default_open(false)
+            .show(ui, |ui| {
+                if self.st.cfg.attach_external || !self.st.allow_wallet_writes {
+                    ui.label("Local onion publication is unavailable in external/read-only wallet mode.");
+                    return;
+                }
+                let Some(wallet) = self.st.wallet.as_ref() else { return; };
+                let wallet_path = PathBuf::from(&self.st.cfg.wallet_path);
+                if Path::new(&wallet.path) != wallet_path.as_path() {
+                    ui.label("Configured wallet does not match the loaded wallet.");
+                    return;
+                }
+                let state_dir = PathBuf::from(&self.st.cfg.state_dir);
+                let address = self.st.receive.address.clone();
+                let owned = wallet.keys.iter().any(|k| k.address == address);
+                let exists = std::fs::symlink_metadata(advert::advertisement_path(&wallet_path)).is_ok();
+                ui.label("Publishing links your selected TRI address to your onion identity. The proof is public; revoking cannot recall copies already shared.");
+                if exists {
+                    ui.label("A local proof file is configured. Network reachability is not established by this file.");
+                    if ui.button("Check local proof").clicked() {
+                        self.onion_receive_notice = Some(if advert::load_response(&wallet_path, &state_dir).is_some() {
+                            "The local proof validates against the current hostname.".into()
+                        } else { "Local proof is inactive or invalid. Revoke it before preparing a new one.".into() });
+                    }
+                    if ui.button("Revoke public receiving address").clicked() {
+                        self.onion_receive_notice = Some(match advert::revoke(&wallet_path) {
+                            Ok(()) => "Proof removed. New requests will no longer receive it.".into(),
+                            Err(e) => e,
+                        });
+                    }
+                } else {
+                    let host = advert::local_hostname(&state_dir);
+                    if let Some(host) = host {
+                        ui.label(format!("Local onion: {}", host));
+                        ui.label(format!("Selected receiving address: {}", address));
+                        if !owned {
+                            ui.label("Select an existing address stored in this wallet first.");
+                        }
+                        if ui.add_enabled(owned, egui::Button::new("Prepare proof in Sign Message")).clicked() {
+                            self.st.sign.address = address.clone();
+                            self.st.sign.message = host.clone();
+                            self.st.sign.signature.clear();
+                            self.st.sign.error = None;
+                            self.onion_receive_notice = None;
+                            self.st.screen = Screen::SignMessage;
+                        }
+                        ui.label("Sign the prepared message explicitly, then return to Receive and select the same address.");
+                        // An onion or selected address mismatch cannot reuse a prepared proof.
+                        let ready = owned && self.st.sign.address == address && self.st.sign.message == host
+                            && self.st.sign.error.is_none() && !self.st.sign.signature.is_empty();
+                        if ui.add_enabled(ready, egui::Button::new("Publish signed public receiving address")).clicked() {
+                            self.onion_receive_notice = Some(match advert::publish(
+                                &wallet_path, &state_dir, &address, &self.st.sign.signature, &host,
+                            ) {
+                                Ok(()) => "Public proof saved. Only new eligible requests may receive it.".into(),
+                                Err(e) => e,
+                            });
+                        }
+                    } else {
+                        ui.label("No consistent local public onion identity is configured. No proof can be prepared.");
+                    }
+                }
+                if let Some(notice) = &self.onion_receive_notice { ui.label(notice); }
+            });
     }
 
     fn receive_addresses(&mut self, ui: &mut egui::Ui) {
@@ -7763,6 +7836,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             console_open: false,
             poll_ticker: 0,
             send_step: SendStep::Details,
+            onion_receive_notice: None,
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
             exchange: super::exchange_flow::Inspector::default(),

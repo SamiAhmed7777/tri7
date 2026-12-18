@@ -1,7 +1,7 @@
 //! Explicit, wallet-scoped publication of a pre-signed *public* onion recipient.
 //! Network handling never reads or signs with a wallet private key.
 use serde::Deserialize;
-use std::{io::Read, path::{Path, PathBuf}};
+use std::{io::{Read, Write}, path::{Path, PathBuf}};
 
 pub const REQUEST: &str = "getwalletadd";
 const MAX_PUBLIC_FILE: u64 = 4096;
@@ -36,7 +36,7 @@ fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn local_hostname(state_dir: &Path) -> Option<String> {
+pub fn local_hostname(state_dir: &Path) -> Option<String> {
     // Read public hostname files only. Never open Tor's secret key files or
     // onion-state.json. If multiple local identity sources disagree, fail closed.
     let mut selected: Option<String> = None;
@@ -73,6 +73,42 @@ fn decode_advertisement(bytes: &[u8], local_onion: &str) -> Option<Vec<u8>> {
     // mainnet address. The remote sender separately authenticates Tor.
     crate::onion_recipient::verify_response(local_onion, &advert.onion, &response, false).ok()?;
     Some(response)
+}
+
+/// Explicit local setup only. Validate the already-created public signature,
+/// then create a new proof without replacing any existing file. The network
+/// reader rejects an incomplete JSON document; failed writes are removed.
+pub fn publish(wallet: &Path, state_dir: &Path, address: &str, signature: &str, signed_onion: &str) -> Result<(), String> {
+    let wallet_meta = std::fs::symlink_metadata(wallet).map_err(|_| "Wallet file unavailable.")?;
+    if !wallet_meta.is_file() { return Err("A regular wallet file is required.".into()); }
+    let host = local_hostname(state_dir).ok_or("No consistent local onion hostname.")?;
+    if host != signed_onion { return Err("Onion identity changed. Prepare a new proof.".into()); }
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "enabled": true, "onion": host, "address": address, "signature": signature
+    })).map_err(|_| "Could not encode public proof.")?;
+    decode_advertisement(&bytes, signed_onion).ok_or("The public proof does not verify.")?;
+    let path = advertisement_path(wallet);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+        .map_err(|_| "Could not create public proof. Revoke any existing proof first.")?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        if std::fs::remove_file(&path).is_err() {
+            return Err("Proof write failed and cleanup failed. Remove the proof file before using the wallet.".into());
+        }
+        return Err("Public proof write failed; file removed.".into());
+    }
+    Ok(())
+}
+
+/// Revocation affects future responses; previously shared data is public.
+pub fn revoke(wallet: &Path) -> Result<(), String> {
+    let path = advertisement_path(wallet);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(meta) if meta.is_file() => std::fs::remove_file(path).map_err(|_| "Could not remove public proof.".into()),
+        _ => Err("Public proof path is not a regular file or cannot be read.".into()),
+    }
 }
 
 /// Public response is eligible only once per inbound loopback session and
@@ -131,6 +167,28 @@ mod tests {
         assert!(!eligible(false, true, true, &[1], &mut attempted));
         assert!(eligible(false, true, true, &[], &mut attempted));
         assert!(!eligible(false, true, true, &[], &mut attempted));
+    }
+    #[test]
+    fn setup_checks_proof_before_write_and_never_overwrites() {
+        let dir = crate::testsupport::test_dir("onion-public-setup");
+        let wallet = dir.path().join("synthetic-wallet.dat");
+        std::fs::write(&wallet, b"not a wallet; test placeholder").unwrap();
+        std::fs::write(dir.path().join("onion_address.txt"), host(7)).unwrap();
+        let v = fixture(true);
+        let address = v["address"].as_str().unwrap();
+        let sig = v["signature"].as_str().unwrap();
+        assert!(publish(&wallet, dir.path(), address, sig, &host(8)).is_err());
+        assert!(publish(&wallet, dir.path(), address, "invalid", &host(7)).is_err());
+        assert!(!advertisement_path(&wallet).exists());
+        publish(&wallet, dir.path(), address, sig, &host(7)).unwrap();
+        let first = std::fs::read(advertisement_path(&wallet)).unwrap();
+        assert!(publish(&wallet, dir.path(), address, sig, &host(7)).is_err());
+        assert_eq!(std::fs::read(advertisement_path(&wallet)).unwrap(), first);
+        assert!(load_response(&wallet, dir.path()).is_some());
+        revoke(&wallet).unwrap();
+        assert!(load_response(&wallet, dir.path()).is_none());
+        revoke(&wallet).unwrap();
+        assert_eq!(std::fs::read(wallet).unwrap(), b"not a wallet; test placeholder");
     }
     #[test]
     fn wallet_scoped_path_preserves_extension() {
