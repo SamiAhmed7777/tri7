@@ -16434,6 +16434,34 @@ fn handle_message(
                 }
             }
         }
+        // Opt-in public recipient proof. No wallet handle, keypool, signing
+        // or transaction access in this handler. Loopback may also be another
+        // local forwarding client; configured proof must be treated as public.
+        tri7_core::onion_advertisement::REQUEST => {
+            let loopback = peer.sess.stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+            if tri7_core::onion_advertisement::eligible(
+                peer.outbound, loopback, cfg.listen_port.is_some() && !cfg.static_mode,
+                &msg.payload, &mut peer.onion_reply_attempted,
+            ) {
+                if let Some(wallet) = cfg.wallet_path.as_deref() {
+                    // Bound repeated work across peer reconnects. A request
+                    // that hits this limit fails closed; no automatic retry.
+                    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+                    let allowed = LAST.try_lock().map(|mut last| {
+                        let now = Instant::now();
+                        if last.map(|t| now.duration_since(t) < Duration::from_millis(250)).unwrap_or(false) {
+                            false
+                        } else { *last = Some(now); true }
+                    }).unwrap_or(false);
+                    if allowed {
+                        if let Some(payload) = tri7_core::onion_advertisement::load_response(wallet, &cfg.state_dir) {
+                            peer.sess.send("walletaddr", &payload, stats)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         // read-only inbound noise: announce preferences and compact-block
         // negotiation carry no data we act on
         "getblocks" | "mempool" | "getwalletaddr" | "getsnap" | "getsnapchunk" | "walletaddr"
@@ -20237,6 +20265,8 @@ struct Peer {
     /// are classified from their address (onion/i2p listeners appear as the
     /// local bind's transports; remote clearnet IPs as clearnet)
     transport: Transport,
+    /// At most one explicit public recipient lookup per inbound connection.
+    onion_reply_attempted: bool,
     /// handshake metadata for getpeerinfo
     version: i32,
     subver: String,
@@ -20629,6 +20659,7 @@ fn onetry_dial(adapter: &OpsAdapter, node: &str, host: &str, port: u16) -> Resul
         connected_at: Instant::now(),
         buffered: VecDeque::new(),
         dead: false,
+        onion_reply_attempted: false,
         transport: target.transport,
         version: info.version,
         subver: info.subver.clone(),
@@ -21556,6 +21587,7 @@ fn accept_handshake(
         // a .b32.i2p / .onion store key means the session lives on that
         // transport. A placeholder (loopback) stays Clearnet — honest
         // "unknown", never a fabricated label.
+        onion_reply_attempted: false,
         transport: transport_of_advertised(info.advertised.as_deref()),
         version: info.version,
         subver: info.subver.clone(),
@@ -21688,6 +21720,7 @@ fn dial_one(
                     connected_at: Instant::now(),
                     buffered: VecDeque::new(),
                     dead: false,
+                    onion_reply_attempted: false,
                     transport: target.transport,
                     version: peer.version,
                     subver: peer.subver.clone(),
@@ -29448,6 +29481,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::I2p,
             version: 70206,
             subver: "/tri7:7.0.0/".into(),
@@ -29539,6 +29573,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead,
+            onion_reply_attempted: false,
             transport: Transport::Tor,
             version: 70206,
             subver: "/tri7:7.0.0/".into(),
@@ -35059,6 +35094,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -35347,6 +35383,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -35618,6 +35655,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -35963,6 +36001,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -36062,6 +36101,7 @@ addnode=host:notaport
                 connected_at: Instant::now(),
                 buffered: VecDeque::new(),
                 dead: false,
+                onion_reply_attempted: false,
                 transport: Transport::Clearnet,
                 version: 0,
                 subver: "test".into(),
@@ -36567,6 +36607,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -37017,6 +37058,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
