@@ -180,6 +180,12 @@ pub const NATIVE_METHODS: &[&str] = &[
     "createrawtransaction",
     "settxfee",
     "listreceivedbyaddress",
+    // ---- legacy parity 2026-12-17 (account-model shims): the account
+    // twins of the received-by-address pair, backed by the address-label
+    // map. Passive/pure like their address siblings — NATIVE_METHODS only,
+    // deliberately NOT in OPS_METHODS ----
+    "getreceivedbyaccount",
+    "listreceivedbyaccount",
     "getnewpubkey",
     "addmultisigaddress",
     "addredeemscript",
@@ -2212,6 +2218,70 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                     .partial_cmp(&a["amount"].as_f64())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
+            NativeOutcome::Ok(json!(rows))
+        }
+
+        "getreceivedbyaccount" => {
+            // Legacy getreceivedbyaccount <account> [minconf] (rpcwallet.cpp):
+            // the account-model twin of getreceivedbyaddress. tri7 has no
+            // account model — the address-label map (legacy mapAddressBook)
+            // IS the account dimension, and the legacy default account is ""
+            // (the unlabeled addresses). Sum the same received_regular map
+            // getreceivedbyaddress reads over every wallet address whose
+            // label equals the requested account. minconf is accepted for
+            // daemon-compat; the snapshot is fully confirmed at its coverage
+            // height, so it is informational. Legacy never errors on an
+            // unknown account — it reports 0.
+            let account = match ptry!(p_str(params, 0, "account")) {
+                Some(a) => a,
+                None => return NativeOutcome::Err(-8, "expected account parameter".into()),
+            };
+            let _minconf = ptry!(p_u64(params, 1, "minconf")).unwrap_or(1);
+            let labels = deps.wallet.labels();
+            let mut sum: i64 = 0;
+            for e in deps.wallet.address_entries() {
+                let label = labels.get(&e.address).cloned().unwrap_or_default();
+                if label == account {
+                    sum += deps.wallet.received_regular(&e.address).unwrap_or(0);
+                }
+            }
+            NativeOutcome::Ok(json!(sats_to_tri(sum)))
+        }
+
+        "listreceivedbyaccount" => {
+            // Legacy listreceivedbyaccount [minconf] [include_empty]
+            // (rpcwallet.cpp): one row per account (label), the account-model
+            // twin of listreceivedbyaddress over the same received_regular
+            // map — the two verbs cannot disagree. Accounts with zero
+            // receipts are omitted unless include_empty is true. Row shape is
+            // the legacy account record: account / amount / confirmations
+            // (the snapshot map carries no per-tx heights, so confirmations
+            // is the same honest null listreceivedbyaddress reports).
+            let _minconf = ptry!(p_u64(params, 0, "minconf")).unwrap_or(1);
+            let include_empty = ptry!(p_bool(params, 1, "include_empty")).unwrap_or(false);
+            let tip_h = deps.tip.tip().height;
+            let labels = deps.wallet.labels();
+            let mut sums: std::collections::BTreeMap<String, i64> = Default::default();
+            for e in deps.wallet.address_entries() {
+                let label = labels.get(&e.address).cloned().unwrap_or_default();
+                *sums.entry(label).or_insert(0) += deps.wallet.received_regular(&e.address).unwrap_or(0);
+            }
+            let mut rows: Vec<Value> = Vec::new();
+            for (account, sum) in sums {
+                if sum == 0 && !include_empty {
+                    continue;
+                }
+                rows.push(json!({
+                    "account": account,
+                    "amount": sats_to_tri(sum),
+                    "confirmations": make_confirmations("", tip_h),
+                }));
+            }
+            // Legacy listreceivedbyaccount walks wallet->mapAccount, a
+            // std::map keyed by account name, so rows come back in
+            // account-key order — NOT amount order. `sums` is a BTreeMap, so
+            // the push order above already is that order; re-sorting by
+            // amount would break legacy parity.
             NativeOutcome::Ok(json!(rows))
         }
 
@@ -5273,6 +5343,13 @@ pub(crate) mod tests {
         received: HashMap<String, i64>,
         mine: Vec<String>,
         utxos: Vec<UtxoRow>,
+        /// address-book labels (address → label): the account dimension the
+        /// getreceivedbyaccount / listreceivedbyaccount shims group by
+        /// (default empty = every address is the legacy default account "")
+        labels: HashMap<String, String>,
+        /// wallet address rows the snapshot holds (default = the one-entry
+        /// fixture the older tests rely on; the account-shim tests push more)
+        entries: Vec<AddressEntry>,
         /// live fee setting (what settxfee publishes, what estimatefee reads)
         paytxfee: std::sync::RwLock<Option<i64>>,
         /// live keypool census (what keypoolrefill/getnewaddress publish)
@@ -5301,6 +5378,14 @@ pub(crate) mod tests {
                     height: 2_031_567,
                     tx_time: 1_700_000_000,
                     prev_kind: "regular".into(),
+                }],
+                labels: HashMap::new(),
+                entries: vec![AddressEntry {
+                    address: "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY".into(),
+                    balance_sats: 33_665_763,
+                    utxos: 1,
+                    received_regular_sats: 33_665_763,
+                    received_all_sats: 33_665_763,
                 }],
             }
         }
@@ -5350,13 +5435,7 @@ pub(crate) mod tests {
             )
         }
         fn address_entries(&self) -> Vec<AddressEntry> {
-            vec![AddressEntry {
-                address: "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY".into(),
-                balance_sats: 33_665_763,
-                utxos: 1,
-                received_regular_sats: 33_665_763,
-                received_all_sats: 33_665_763,
-            }]
+            self.entries.clone()
         }
         fn received_regular(&self, addr: &str) -> Option<i64> {
             self.received.get(addr).copied()
@@ -5366,6 +5445,9 @@ pub(crate) mod tests {
         }
         fn utxos(&self) -> Vec<UtxoRow> {
             self.utxos.clone()
+        }
+        fn labels(&self) -> std::collections::HashMap<String, String> {
+            self.labels.clone()
         }
     }
 
@@ -5810,6 +5892,51 @@ pub(crate) mod tests {
             json!(["T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY", 0]),
         );
         assert_eq!(v["result"], json!(0.0));
+    }
+
+    /// Legacy account shim: the label map IS the account dimension. Only
+    /// addresses carrying the requested label count; "" is the default
+    /// account (unlabeled addresses); an unknown account reports 0 like the
+    /// legacy daemon; a missing/non-string account param is a -8 error.
+    #[test]
+    fn getreceivedbyaccount_sums_only_matching_label() {
+        let t = StubTip;
+        let mut w = StubWallet::default();
+        // a second wallet address, deliberately left UNLABELED → the legacy
+        // default account ""
+        let second = "TAD4jcQzsz9bDcAMDcJjsxJaH7schCUk8g";
+        w.entries.push(AddressEntry {
+            address: second.into(),
+            balance_sats: 0,
+            utxos: 0,
+            received_regular_sats: 0,
+            received_all_sats: 0,
+        });
+        w.received.insert(second.into(), 10_000_000);
+        // the default fixture address carries the label "savings"
+        w.labels.insert(
+            "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY".into(),
+            "savings".into(),
+        );
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        // "savings" = only the labeled address
+        let v = call(&d, "getreceivedbyaccount", json!(["savings"]));
+        assert_eq!(v["result"], json!(33.665763));
+        // "" = only the unlabeled address
+        let v = call(&d, "getreceivedbyaccount", json!(["", 1]));
+        assert_eq!(v["result"], json!(10.0));
+        // unknown account → 0 (legacy never errors on unknown accounts)
+        let v = call(&d, "getreceivedbyaccount", json!(["nope"]));
+        assert_eq!(v["result"], json!(0.0));
+        // missing / non-string account → -8
+        let v = call(&d, "getreceivedbyaccount", json!([]));
+        assert_eq!(v["error"]["code"], -8);
+        let v = call(&d, "getreceivedbyaccount", json!([7]));
+        assert_eq!(v["error"]["code"], -8);
     }
 
     /// Engine-backed ownership probe: a key imported after the balances
@@ -9784,6 +9911,63 @@ pub(crate) mod tests {
         assert!(all["result"].as_array().unwrap().len() >= rows.len());
     }
 
+    /// Legacy account shim: one row per account (label), zero-receipt
+    /// accounts omitted unless include_empty, ordered by account key
+    /// (legacy mapAccount is a std::map), legacy account record shape
+    /// (account / amount / confirmations).
+    #[test]
+    fn listreceivedbyaccount_groups_by_account_key_and_omits_empty() {
+        let t = StubTip;
+        let mut w = StubWallet::default();
+        // "savings" (the default fixture address, 33.665763) + "" (unlabeled,
+        // 10.0) + "empty" (labeled, never paid)
+        let second = "TAD4jcQzsz9bDcAMDcJjsxJaH7schCUk8g";
+        let third = "T5K8fZJmQx2VbNcP3WrYhD6sLgA9eU4o7t";
+        for (addr, label) in [(second, None), (third, Some("empty"))] {
+            w.entries.push(AddressEntry {
+                address: addr.into(),
+                balance_sats: 0,
+                utxos: 0,
+                received_regular_sats: 0,
+                received_all_sats: 0,
+            });
+            if let Some(l) = label {
+                w.labels.insert(addr.into(), l.into());
+            }
+        }
+        w.received.insert(second.into(), 10_000_000);
+        w.labels.insert(
+            "T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY".into(),
+            "savings".into(),
+        );
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let d = deps(&t, &w, &b, None);
+        // default: the zero-receipt "empty" account is omitted; rows come back
+        // in legacy account-key order ("" before "savings"), not amount order
+        let v = call(&d, "listreceivedbyaccount", json!([1]));
+        let rows = v["result"].as_array().expect("array");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["account"], "");
+        assert_eq!(rows[0]["amount"], json!(10.0));
+        assert_eq!(rows[0]["confirmations"], Value::Null);
+        assert_eq!(rows[1]["account"], "savings");
+        assert_eq!(rows[1]["amount"], json!(33.665763));
+        assert_eq!(rows[1]["confirmations"], Value::Null);
+        // include_empty=true: the zero-receipt account appears too, in key
+        // order between "" and "savings"
+        let v = call(&d, "listreceivedbyaccount", json!([1, true]));
+        let rows = v["result"].as_array().expect("array");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["account"], "");
+        assert_eq!(rows[1]["account"], "empty");
+        assert_eq!(rows[1]["amount"], json!(0.0));
+        assert_eq!(rows[1]["confirmations"], Value::Null);
+        assert_eq!(rows[2]["account"], "savings");
+    }
+
     #[test]
     fn new_parity_verbs_are_in_native_and_routed() {
         for m in [
@@ -9820,6 +10004,20 @@ pub(crate) mod tests {
             OPS_METHODS.contains(&"keypoolrefill"),
             "missing from OPS_METHODS"
         );
+    }
+
+    /// Account-model shims: passive/pure like their address siblings —
+    /// served natively from the snapshot/label maps, never routed to the
+    /// live ops engine.
+    #[test]
+    fn account_received_verbs_are_native_and_not_ops() {
+        for m in ["getreceivedbyaccount", "listreceivedbyaccount"] {
+            assert!(
+                NATIVE_METHODS.contains(&m),
+                "{m} missing from NATIVE_METHODS"
+            );
+            assert!(!OPS_METHODS.contains(&m), "{m} must NOT be in OPS_METHODS");
+        }
     }
 
     #[test]
