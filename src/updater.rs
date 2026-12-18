@@ -388,11 +388,19 @@ pub fn unix_image_sanity(bytes: &[u8]) -> Result<(), String> {
 
 pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     let f = std::fs::File::open(archive).map_err(|e| format!("open archive: {e}"))?;
-    let gz = flate2::read::GzDecoder::new(f);
+    extract_image(f, dest_dir).map(|(path, _, _)| path)
+}
+
+// Pin the image from the decompressed bytes before writing it to disk.
+// The signed archive's digest and length apply only to the archive.
+fn extract_image(
+    source: impl std::io::Read,
+    dest_dir: &Path,
+) -> Result<(PathBuf, u64, String), String> {
+    let gz = flate2::read::GzDecoder::new(source);
     let mut ar = tar::Archive::new(gz);
     ar.set_overwrite(true);
     let out = dest_dir.join("tri7_wallet_gui");
-    let mut extracted = false;
     for entry in ar.entries().map_err(|e| format!("read archive: {e}"))? {
         let mut e = entry.map_err(|e| format!("archive entry: {e}"))?;
         if !e.header().entry_type().is_file() {
@@ -400,8 +408,16 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
         }
         let mut bytes = Vec::new();
         use std::io::Read as _;
-        e.read_to_end(&mut bytes)
+        // Bound decompressed size: an authenticated gzip bomb must not be able
+        // to exhaust memory (compressed target size is already capped).
+        let limit = crate::update_tuf::MAX_TARGET_BYTES.saturating_add(1);
+        (&mut e)
+            .take(limit)
+            .read_to_end(&mut bytes)
             .map_err(|e| format!("archive read: {e}"))?;
+        if bytes.len() as u64 > crate::update_tuf::MAX_TARGET_BYTES {
+            return Err("extracted payload exceeds size bound".into());
+        }
         if (bytes.len() as u64) < MIN_PAYLOAD_SIZE {
             return Err(format!(
                 "extracted payload below size floor ({} < {} bytes)",
@@ -410,19 +426,16 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
             ));
         }
         unix_image_sanity(&bytes)?;
+        let digest = sha256_hex(&bytes);
         std::fs::write(&out, &bytes).map_err(|e| format!("write payload: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
         }
-        extracted = true;
-        break;
+        return Ok((out, bytes.len() as u64, digest));
     }
-    if !extracted {
-        return Err("archive carries no payload file".into());
-    }
-    Ok(out)
+    Err("archive carries no payload file".into())
 }
 
 pub fn check_payload(flavor: UpdateFlavor, bytes: &[u8]) -> Result<(), String> {
@@ -913,8 +926,8 @@ impl UpdateState {
         if canon_asset.parent() != Some(canon_staging.as_path()) {
             return Err("staged asset escapes the private staging directory".into());
         }
-        verify_file(&asset, rel.length, &rel.sha256)?;
-        let verified_path = match d.flavor {
+        let mut verified = d;
+        match verified.flavor {
             UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
                 // Re-extract the verified archive into a fresh directory at
                 // install time so a modified extracted file cannot be used.
@@ -922,21 +935,36 @@ impl UpdateState {
                 let _ = std::fs::remove_dir_all(&fresh);
                 std::fs::create_dir_all(&fresh)
                     .map_err(|e| format!("create verified extract dir: {e}"))?;
-                extract_tarball_payload(&asset, &fresh)?
+                // Extract only from the exact bytes that passed the archive check.
+                use std::io::Read as _;
+                if rel.length == 0 || rel.length > crate::update_tuf::MAX_TARGET_BYTES {
+                    return Err("invalid authenticated archive length".into());
+                }
+                let mut archive = Vec::new();
+                std::fs::File::open(&asset)
+                    .and_then(|f| f.take(rel.length + 1).read_to_end(&mut archive))
+                    .map_err(|e| format!("read staged archive: {e}"))?;
+                if archive.len() as u64 != rel.length {
+                    return Err("staged archive length mismatch".into());
+                }
+                verify_digest(&archive, Some(&rel.sha256))?;
+                let (path, size, digest) = extract_image(archive.as_slice(), &fresh)?;
+                verified.path = path;
+                verified.size = size;
+                verified.pinned_digest = Some(digest);
             }
             _ => {
-                let canon_d = std::fs::canonicalize(&d.path)
+                verify_file(&asset, rel.length, &rel.sha256)?;
+                let canon_d = std::fs::canonicalize(&verified.path)
                     .map_err(|e| format!("staged payload vanished: {e}"))?;
                 if canon_d != canon_asset {
                     return Err(
                         "staged payload path does not match the authenticated target".into(),
                     );
                 }
-                asset
+                verified.path = asset;
             }
-        };
-        let mut verified = d;
-        verified.path = verified_path;
+        }
         let plan = build_install_plan(&verified);
         self.phase = UpdatePhase::InstallPending;
         Ok(plan)
@@ -1035,6 +1063,9 @@ pub struct InstallPlan {
     pub posix: Option<(PathBuf, PathBuf)>,
     pub relaunch: PathBuf,
     pub backup: PathBuf,
+    /// Authenticated expected payload length + SHA256 for install-time
+    /// re-verification (None for tests/rollback plans that are not new payloads).
+    pub expected: Option<(u64, String)>,
 }
 
 pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
@@ -1048,7 +1079,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("tri7-update.bat");
-            let script = windows_wait_install_script(&d.path, &relaunch);
+            let script = windows_wait_install_script(&d.path, &relaunch, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
                     "run NSIS installer {} /S after GUI exit, relaunch {}",
@@ -1059,6 +1090,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch,
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
         UpdateFlavor::WindowsPortable => {
@@ -1067,7 +1099,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("tri7-update.bat");
-            let script = windows_wait_replace_script(&d.path, &exe, &backup);
+            let script = windows_wait_replace_script(&d.path, &exe, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
                     "replace {} with {} after GUI exit (backup {})",
@@ -1079,6 +1111,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch: exe.clone(),
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
         UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
@@ -1094,6 +1127,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: Some((new_bin, exe.clone())),
                 relaunch: exe.clone(),
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
     }
@@ -1118,19 +1152,28 @@ pub fn backup_digest_path(backup: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String {
+pub fn windows_wait_install_script(
+    installer: &Path,
+    relaunch: &Path,
+    backup: &Path,
+    expected_sha256: &str,
+) -> String {
     format!(
         "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), silent-install, relaunch\r\n\
+         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify payload, silent-install, relaunch on success\r\n\
          set /a n=0\r\n\
          break > \"%~dp0update-tasks.txt\"\r\n\
          :wait\r\n\
          tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 60 (timeout /t 1 /nobreak >nul & goto wait))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
          set /a n=0\r\n\
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
+         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
+         if errorlevel 1 goto :hashfail\r\n\
+         if exist \"{}\" copy /Y \"{}\" \"{}\" >nul\r\n\
+         if exist \"{}\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower(); Set-Content -LiteralPath '{}.sha256' -Value $h\" >nul 2>&1\r\n\
          powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-ScheduledTask | Where-Object {{ (@($_.Actions | ForEach-Object {{ $_.Execute + ' ' + $_.Arguments }}) -join ' ') -match 'follow_tip|ft_run' }} | ForEach-Object {{ ($_.TaskPath + $_.TaskName) | Out-File \"%~dp0update-tasks.txt\" -Append; Stop-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName }}\" >nul 2>&1\r\n\
          taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
          timeout /t 2 /nobreak >nul\r\n\
@@ -1138,31 +1181,66 @@ pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String 
          \"{}\" /S\r\n\
          set /a rc=%errorlevel%\r\n\
          if not %rc%==0 > \"%~dp0install-failed.marker\" echo update-install-failed rc=%rc%\r\n\
+         if not %rc%==0 goto :restart_tasks\r\n\
          start \"\" \"{}\"\r\n\
+         goto :restart_tasks\r\n\
+         :hashfail\r\n\
+         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
+         :restart_tasks\r\n\
          if exist \"%~dp0update-tasks.txt\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-Content '%~dp0update-tasks.txt' | ForEach-Object {{ $id = $_; $i = $id.LastIndexOf('\\'); Start-ScheduledTask -TaskPath $id.Substring(0, $i + 1) -TaskName $id.Substring($i + 1) }}\" >nul 2>&1\r\n\
-         del \"%~f0\"\r\n",
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :timeout\r\n\
+         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
+         goto :restart_tasks\r\n",
+        installer.display(),
+        expected_sha256,
+        relaunch.display(),
+        relaunch.display(),
+        backup.display(),
+        backup.display(),
+        backup.display(),
+        backup.display(),
         installer.display(),
         relaunch.display()
     )
 }
 
-pub fn windows_wait_replace_script(new_payload: &Path, target: &Path, backup: &Path) -> String {
+pub fn windows_wait_replace_script(
+    new_payload: &Path,
+    target: &Path,
+    backup: &Path,
+    expected_sha256: &str,
+) -> String {
     format!(
         "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), backup, stage+move, relaunch\r\n\
+         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify hash, backup, stage+move, relaunch\r\n\
          set /a n=0\r\n\
          :wait\r\n\
          tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 60 (timeout /t 1 /nobreak >nul & goto wait))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
          set /a n=0\r\n\
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
+         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
+         if errorlevel 1 goto :hashfail\r\n\
          copy /Y \"{}\" \"{}\" >nul\r\n\
          copy /Y \"{}\" \"{}.new\" >nul\r\n\
          move /Y \"{}.new\" \"{}\" >nul\r\n\
          start \"\" \"{}\"\r\n\
-         del \"%~f0\"\r\n",
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :hashfail\r\n\
+         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :timeout\r\n\
+         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n",
+        new_payload.display(),
+        expected_sha256,
         target.display(),
         backup.display(),
         new_payload.display(),
@@ -1211,6 +1289,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: None,
             relaunch: exe.to_path_buf(),
             backup,
+            expected: None,
         })
     } else {
         Ok(InstallPlan {
@@ -1223,6 +1302,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: Some((backup.clone(), exe.to_path_buf())),
             relaunch: exe.to_path_buf(),
             backup,
+            expected: None,
         })
     }
 }
@@ -1242,6 +1322,20 @@ fn verify_backup_digest(backup: &Path) -> Result<(), String> {
 /// Only the target executable and its `.bak`/`.bak.sha256` companions are
 /// written; wallet and chainstate paths are never touched.
 pub fn apply_posix_install(new_bin: &Path, target: &Path, backup: &Path) -> Result<(), String> {
+    apply_posix_install_verified(new_bin, target, backup, None)
+}
+
+/// Like `apply_posix_install`, but when `expected` is provided the new binary
+/// is re-verified (exact length + SHA256) immediately before it is copied.
+pub fn apply_posix_install_verified(
+    new_bin: &Path,
+    target: &Path,
+    backup: &Path,
+    expected: Option<(u64, &str)>,
+) -> Result<(), String> {
+    if let Some((len, sha)) = expected {
+        verify_file(new_bin, len, sha)?;
+    }
     // A restore uses the backup as its input. Never overwrite that input with
     // the current executable before copying it. Recheck integrity at execution.
     let restoring = new_bin == backup;
@@ -1425,7 +1519,11 @@ pub mod runtime {
                 Err("windows script on non-windows host".into())
             }
         } else if let Some((new_bin, target)) = &plan.posix {
-            apply_posix_install(new_bin, target, &plan.backup)?;
+            let exp = plan
+                .expected
+                .as_ref()
+                .map(|(len, sha)| (*len, sha.as_str()));
+            apply_posix_install_verified(new_bin, target, &plan.backup, exp)?;
             std::process::Command::new(target)
                 .arg("--relaunched-after-update")
                 .spawn()
@@ -2264,8 +2362,8 @@ mod tests {
         assert!(script.contains("/S"), "silent NSIS flag");
         assert!(script.contains("tasklist"), "wait for GUI exit");
         assert!(script.contains("follow_tip.exe"), "wait for daemon exit");
-        assert!(script.contains("LSS 60"), "GUI wait bounded at 60s");
-        assert!(script.contains("LSS 15"), "daemon wait bounded at 15s");
+        assert!(script.contains("GEQ 60"), "GUI wait bounded at 60s");
+        assert!(script.contains("GEQ 15"), "daemon wait bounded at 15s");
         assert!(script.contains("taskkill /F /IM follow_tip.exe"));
         assert!(script.contains("Get-ScheduledTask") && script.contains("Stop-ScheduledTask"));
         assert!(script.contains("follow_tip|ft_run"));
@@ -2273,6 +2371,9 @@ mod tests {
         assert!(script.contains("set /a rc=%errorlevel%"));
         assert!(script.contains("install-failed.marker"));
         assert!(script.contains("start \"\""));
+        assert!(script.contains("Get-FileHash"));
+        assert!(script.contains("hashfail"));
+        assert!(script.contains(":timeout"));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
     }
@@ -2293,8 +2394,8 @@ mod tests {
         assert!(script.contains(".new\""));
         assert!(script.contains("move /Y"));
         assert!(script.contains("follow_tip.exe"));
-        assert!(script.contains("LSS 60"));
-        assert!(script.contains("LSS 15"));
+        assert!(script.contains("GEQ 60"));
+        assert!(script.contains("GEQ 15"));
         assert!(!script.contains("taskkill"));
         assert_eq!(plan.relaunch, exe);
         assert_eq!(plan.backup, backup_path_for(exe));
@@ -2380,6 +2481,76 @@ mod tests {
         let out = extract_tarball_payload(&tar_path, &dir).expect("extract");
         assert_eq!(out, dir.join("tri7_wallet_gui"));
         assert_eq!(std::fs::read(&out).unwrap(), payload);
+    }
+
+    #[test]
+    fn tarball_install_checks_archive_then_pins_extracted_image() {
+        let (mut st, _wd) = UpdateState::in_memory();
+        let staging = st.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let flavor = if cfg!(target_os = "macos") {
+            UpdateFlavor::MacOsTarball
+        } else {
+            UpdateFlavor::LinuxTarball
+        };
+        st.flavor_override = Some(flavor);
+        let mut image = if cfg!(target_os = "macos") {
+            vec![0xcf, 0xfa, 0xed, 0xfe]
+        } else {
+            b"\x7fELF\x02\x01\x01\x00".to_vec()
+        };
+        image.resize(MIN_PAYLOAD_SIZE as usize + 4096, 0xab);
+        let enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(enc);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(image.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "tri7_wallet_gui", image.as_slice()).unwrap();
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        let mut rel = release_7_0_4();
+        rel.target_name = "fixture.tar.gz".into();
+        rel.platform = flavor.platform().into();
+        rel.package = flavor.package().into();
+        rel.length = archive.len() as u64;
+        rel.sha256 = sha256_hex(&archive);
+        let asset = staging.join(&rel.target_name);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
+        st.request_download(false).unwrap();
+        st.handle_event(UpdateEvent::DownloadDone(Ok(DownloadedUpdate {
+            flavor,
+            version: rel.version.clone(),
+            path: staging.join("tri7_wallet_gui"),
+            size: rel.length,
+            pinned_digest: Some(rel.sha256.clone()),
+        })));
+        let mut altered = archive.clone();
+        altered[0] ^= 1;
+        std::fs::write(&asset, altered).unwrap();
+        assert!(st.request_install(false).unwrap_err().contains("SHA256"));
+        std::fs::write(&asset, &archive).unwrap();
+        let plan = st.request_install(false).unwrap();
+        let (length, digest) = plan.expected.as_ref().unwrap();
+        assert_eq!(*length, image.len() as u64);
+        assert_eq!(digest, &sha256_hex(&image));
+        assert_ne!(digest, &rel.sha256);
+        let staged = &plan.posix.as_ref().unwrap().0;
+        // Never execute the image or use the real install destination.
+        let target = staging.join("disposable-app");
+        let backup = backup_path_for(&target);
+        std::fs::write(&target, b"original").unwrap();
+        let expected = Some((*length, digest.as_str()));
+        let mut changed = image.clone();
+        changed[100] ^= 1;
+        std::fs::write(staged, changed).unwrap();
+        assert!(apply_posix_install_verified(staged, &target, &backup, expected).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!backup.exists());
+        std::fs::write(staged, &image).unwrap();
+        apply_posix_install_verified(staged, &target, &backup, expected).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), image);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"original");
     }
 }
 
