@@ -262,6 +262,7 @@ pub struct Tri7App {
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
+    onion_lookup: super::onion_flow::Flow,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
     exchange: super::exchange_flow::Inspector,
@@ -977,6 +978,9 @@ impl Tri7App {
     // owns the vertical scroll; max readable width 1120 px.
     // -----------------------------------------------------------------------
     fn central(&mut self, ctx: &egui::Context) {
+        if !matches!(self.st.screen, Screen::Send) || !self.st.loaded() || self.st.sweep_flow.is_some() {
+            self.onion_lookup.clear();
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -3360,6 +3364,8 @@ impl Tri7App {
                 });
         });
 
+        self.onion_recipient_panel(ui);
+
         // ---- Coin Control Features (own collapsible card, default closed) ----
         if self.st.options.coin_control {
             self.send_coin_control(ui);
@@ -3404,6 +3410,69 @@ impl Tri7App {
             ui.add_space(8.0);
             th::inline_notice(ui, th::Notice::Error, "That payment is not ready yet", e);
         }
+    }
+
+    /// Read-only recipient lookup via the wallet supervisor's bundled Tor.
+    fn onion_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        use super::node_supervisor::TorStatus;
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            self.onion_lookup.clear();
+            return;
+        }
+        let port = match self.node.as_ref().map(|n| n.status().tor) {
+            Some(TorStatus::Bundled(p)) => p,
+            _ => {
+                self.onion_lookup.clear();
+                ui.collapsing("Onion recipient", |ui| {
+                    ui.label("Recipient lookup requires the wallet's verified bundled Tor service. No network fallback.");
+                });
+                return;
+            }
+        };
+        self.onion_lookup.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(), port,
+        ));
+        self.onion_lookup.poll();
+        if self.onion_lookup.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("Onion recipient (.onion)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Enter a Tor v3 hostname. The recipient must opt in to publish a receiving address.");
+                if ui.checkbox(&mut self.onion_lookup.use_tri7_port, "TRI7 service (24113); unchecked: classic (24112)").changed() {
+                    self.onion_lookup.invalidate();
+                }
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut self.onion_lookup.host).changed() {
+                        self.onion_lookup.invalidate();
+                    }
+                    if ui.add_enabled(!self.onion_lookup.busy(), egui::Button::new("Look up")).clicked() {
+                        self.onion_lookup.start(port);
+                    }
+                    if self.onion_lookup.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.onion_lookup.invalidate(); }
+                    }
+                });
+                if let Some(address) = self.onion_lookup.address.clone() {
+                    ui.label(format!("Verified onion: {}", self.onion_lookup.host));
+                    ui.label(format!("Full TRI address: {address}"));
+                    if ui.button("Use verified address").clicked() {
+                        if let Some(address) = self.onion_lookup.accept() {
+                            self.st.send.dest = address;
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.onion_lookup.invalidate();
+                            self.onion_lookup.error = Some("Recipient confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.onion_lookup.error { ui.label(error); }
+            });
     }
 
     /// Coin Control Features card (coincontroldialog carry-over) — selection
@@ -7763,6 +7832,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             console_open: false,
             poll_ticker: 0,
             send_step: SendStep::Details,
+            onion_lookup: super::onion_flow::Flow::default(),
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
             exchange: super::exchange_flow::Inspector::default(),

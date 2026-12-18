@@ -22,6 +22,7 @@ pub mod exchange_flow;
 pub mod explorer;
 pub mod node_supervisor;
 pub mod notify;
+pub mod onion_flow;
 pub mod plain_words;
 pub mod rpc_client;
 pub mod seed_flow;
