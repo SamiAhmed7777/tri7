@@ -92,6 +92,14 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 ureq = { version = "2.12", default-features = false, features = [
     "tls",
 ], optional = true }
+# Authenticated update verification (src/update_tuf.rs): The Update Framework
+# (TUF 1.x) via the maintained AWS Labs `tough` client. Always compiled so the
+# offline policy/TUF verification tests run headless; HTTP transport is only
+# used at runtime when a trusted root is installed.
+tough = { version = "0.24.1", default-features = false, features = ["http"] }
+tokio = { version = "1", features = ["rt"] }
+url = "2"
+futures-util = "0.3"
 # Tarball payloads for the linux/macos update path (pure rust: miniz_oxide
 # backend, no system tar dependency). Always-on so the extraction path is
 # unit-tested in the headless suite too.

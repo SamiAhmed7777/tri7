@@ -2188,6 +2188,19 @@ fn appstate_starts_with_quiet_updater() {
     assert!(st.updater_rx.is_none());
 }
 
+fn upd_release(version: &str, length: u64) -> crate::updater::Release {
+    crate::updater::Release {
+        version: crate::updater::Version::parse(version).unwrap(),
+        target_name: format!("tri7-{version}-windows-x64-installer.bin"),
+        length,
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        product: "tri7".into(),
+        channel: "stable".into(),
+        platform: "windows-x64".into(),
+        package: "installer".into(),
+    }
+}
+
 #[test]
 fn updater_banner_line_pins_the_offered_jump() {
     use crate::updater::{UpdateEvent, UpdatePhase};
@@ -2195,16 +2208,10 @@ fn updater_banner_line_pins_the_offered_jump() {
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
     st.updater.flavor_override = Some(crate::updater::UpdateFlavor::WindowsInstaller);
     st.updater.request_check().unwrap();
-    let rel = crate::updater::parse_release_json(&serde_json::from_value(serde_json::json!({
-        "tag_name": "v7.0.4",
-        "name": "Cryptographic Triangles 7.0.4",
-        "html_url": "https://github.com/SamiAhmed7777/tri7/releases/tag/v7.0.4",
-        "body": "## SHA256\n",
-        "assets": [{"name": "CryptographicTriangles-7.0.4-win64-setup.exe",
-                    "size": 12345678,
-                    "browser_download_url": "https://example.com/x.exe"}]
-    })).unwrap()).unwrap();
-    st.updater.handle_event(UpdateEvent::Checked(Ok(rel)));
+    let rel = upd_release("7.0.4", 12_345_678);
+    st.updater.handle_event(UpdateEvent::Checked(Ok(
+        crate::updater::CheckResult::Available(rel),
+    )));
     assert_eq!(st.updater.phase, UpdatePhase::Available);
     assert_eq!(
         st.updater_banner_line().as_deref(),
@@ -2215,19 +2222,15 @@ fn updater_banner_line_pins_the_offered_jump() {
     assert!(st.updater_download_action().is_err());
     assert_eq!(st.updater.phase, UpdatePhase::Available);
     st.broadcast.busy = false;
-    // The state machine's transition is pinned WITHOUT spawning a worker: a gui
-    // build's download action starts a thread whose timing would make this
-    // assertion racy, so the pure transition is exercised directly here. The
-    // worker's own flow is covered by src/updater.rs tests.
+    // The state machine's transition is pinned WITHOUT spawning a worker.
     st.updater.request_download(false).unwrap();
     assert_eq!(
         st.updater.phase,
         crate::updater::UpdatePhase::Downloading {
             received: 0,
-            total: 12_345_678, // the asset size the banner offered
+            total: 12_345_678,
         }
     );
-    // and the banner stops offering the jump once the download has started
     assert!(st.updater_banner_line().is_some());
 }
 
@@ -2241,16 +2244,37 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     st.wallet_rw = Some(crate::wallet::WalletHandle::open_readwrite(&wallet).unwrap());
     assert!(st.wallet_writable(), "fixture starts with an open RW session");
 
-    // a verified payload ready to install (content is irrelevant: the plan does
-    // not execute it here)
-    let payload = dir.join("CryptographicTriangles-7.0.2-win64-setup.exe");
-    std::fs::write(&payload, b"p").unwrap();
+    // a verified payload in the private staging dir whose bytes match the
+    // authenticated release (install re-verifies length/SHA256 immediately
+    // before planning, so a stale fixture would now be refused)
+    let fixture_payload = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/update_tuf/fixtures/tri7/valid/targets")
+            .join("tri7-7.0.4-windows-x64-installer.bin"),
+    )
+    .unwrap();
+    let sha = crate::updater::sha256_hex(&fixture_payload);
+    let rel = crate::updater::Release {
+        version: Version::parse("7.0.4").unwrap(),
+        target_name: "tri7-7.0.4-windows-x64-installer.bin".into(),
+        length: fixture_payload.len() as u64,
+        sha256: sha.clone(),
+        product: "tri7".into(),
+        channel: "stable".into(),
+        platform: "windows-x64".into(),
+        package: "installer".into(),
+    };
+    let staging = st.updater.staging_dir();
+    std::fs::create_dir_all(&staging).unwrap();
+    let payload = staging.join(&rel.target_name);
+    std::fs::write(&payload, &fixture_payload).unwrap();
+    st.updater.release = Some(rel.clone());
     st.updater.downloaded = Some(DownloadedUpdate {
         flavor: UpdateFlavor::WindowsInstaller,
-        version: Version::parse("7.0.1").unwrap(),
+        version: rel.version.clone(),
         path: payload.clone(),
-        size: 1,
-        pinned_digest: None,
+        size: rel.length,
+        pinned_digest: Some(sha),
     });
     st.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
 
@@ -2310,19 +2334,28 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
 }
 
 #[test]
+fn updater_restore_refuses_busy_without_closing_wallet() {
+    let dir = gui_test_dir("upd_restore_busy");
+    let wallet = synth_wallet_file(&dir, "wallet.dat");
+    let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
+    st.wallet_rw = Some(crate::wallet::WalletHandle::open_readwrite(&wallet).unwrap());
+    st.broadcast.busy = true;
+    let err = st.updater_restore_previous_action().expect_err("restore while busy");
+    assert!(err.contains("in flight"), "got: {err}");
+    assert!(st.wallet_writable(), "refused restore must preserve the wallet session");
+    assert!(!st.pending_exit, "refused restore must not exit");
+}
+
+#[test]
 fn updater_skip_persists_across_appstate_rebuild() {
     use crate::updater::UpdateEvent;
     let dir = gui_test_dir("upd_skip");
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
     st.updater.request_check().unwrap();
-    let rel = crate::updater::parse_release_json(&serde_json::from_value(serde_json::json!({
-        "tag_name": "v7.0.9",
-        "name": "Cryptographic Triangles 7.0.9",
-        "html_url": "https://example.com/r",
-        "body": "",
-        "assets": []
-    })).unwrap()).unwrap();
-    st.updater.handle_event(UpdateEvent::Checked(Ok(rel)));
+    let rel = upd_release("7.0.9", 1);
+    st.updater.handle_event(UpdateEvent::Checked(Ok(
+        crate::updater::CheckResult::Available(rel),
+    )));
     st.updater_skip_action();
     // a fresh AppState in the same profile stays quiet for the skipped version
     let st2 = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));

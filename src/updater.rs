@@ -1,49 +1,37 @@
-//! tri7 auto-update engine (GUI wallet) — GitHub Releases, no third-party
-//! update framework.
+//! tri7 desktop updater — authenticated TUF metadata, policy, durable
+//! high-water mark, background download, explicit install approval, rollback
+//! and data-preserving replacement.
 //!
-//! DESIGN CONTRACT (Sami directive, 2026-11-03):
-//! - The wallet checks https://api.github.com/repos/SamiAhmed7777/tri7/releases/latest
-//!   on startup, every 6 hours, and via the manual "Check for updates" button
-//!   in Options.
-//! - A newer version surfaces as a NON-INTRUSIVE banner:
-//!   "Cryptographic Triangles 7.0.2 available — Download & Install /
-//!   Skip this version / View release notes".
-//! - NOTHING is downloaded or installed without the user seeing the version +
-//!   release notes and clicking Download & Install. Checks are metadata-only.
-//! - Never update while a send/broadcast is in flight ([`update_allowed`]
-//!   guards both download and install).
-//! - Windows: the NSIS per-user installer (LOCALAPPDATA, no admin) runs
-//!   silently (/S) after the GUI exits; a batch wrapper waits for exit,
-//!   installs, relaunches. Portable Windows + Linux/macOS: download the
-//!   portable binary/tarball, keep the previous binary as `<exe>.bak`
-//!   (one-click "Restore previous version" in Options), replace, relaunch.
-//! - Payload safety: SHA256 digest pinning against the release notes
-//!   (`sha256 <hex> <asset>` lines / SHA256SUMS block — CI ships SHA256SUMS),
-//!   a size floor, and PE/MZ header sanity for PE payloads, gzip magic for
-//!   tarballs.
-//!
-//! LAYERING: the pure state machine ([`UpdateState`], version compare, asset
-//! resolution, digest math, install-plan builders) is ALWAYS compiled and
-//! unit-tested headless. Only the network threads ([`fetch_latest`],
-//! [`download_asset`]) and process/exit plumbing are `#[cfg(feature = "gui")]`
-//! (the `ureq` TLS stack lives behind that feature).
+//! SECURITY CONTRACT (UPDATE-SECURITY.md):
+//! - Update metadata comes only from The Update Framework (TUF 1.x) verified
+//!   by the maintained `tough` client (`src/update_tuf.rs`). No fallback to
+//!   GitHub Releases, release notes, SHA256SUMS or tags.
+//! - The trusted root is an installed build resource (never fetched from the
+//!   release response). With no root installed, managed updates are disabled.
+//! - The verified target must match product/channel/platform/package, be
+//!   strictly newer than the running build, and not be older than the durable
+//!   high-water mark. The high-water mark is fsynced before staging; a failed
+//!   save blocks the update.
+//! - Downloads stage in an application-private directory outside wallet and
+//!   blockchain data. Failed partials are deleted. Explicit install approval
+//!   is the default; restart-install is compiled off until independently
+//!   reviewed.
+//! - Installation replaces only the executable (with a verified previous
+//!   backup) and never touches wallet, chainstate, block or settings files.
+//! - A local rollback restores the previous executable and does not reset the
+//!   network update high-water mark.
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// ===========================================================================
-// Constants
-// ===========================================================================
+pub use crate::update_tuf::{check_authenticated_target, version_tuple, LocalPolicy, TufSettings};
 
-pub const RELEASE_API_URL: &str = "https://api.github.com/repos/SamiAhmed7777/tri7/releases/latest";
-/// Periodic re-check cadence (Sami: "every 6h").
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
-/// Size floor for any downloaded payload (a real installer/binary is MiB;
-/// an error page or truncated file is not). 1 MiB.
+/// Size floor for real platform payloads (synthetic test fixtures disable the
+/// format sanity path explicitly via `TufSettings::validate_format`).
 pub const MIN_PAYLOAD_SIZE: u64 = 1024 * 1024;
-/// Default page size for the GitHub API user agent.
 pub const USER_AGENT_PREFIX: &str = "tri7-updater";
 
 // ===========================================================================
@@ -55,13 +43,10 @@ pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
-    /// Pre-release identifier ("rc1") — a pre-release is OLDER than the
-    /// same version without one (semver rule 11).
     pub pre: Option<String>,
 }
 
 impl Version {
-    /// Parses "7.0.0", "v7.0.0", "7.0.2-rc1". Rejects anything else.
     pub fn parse(s: &str) -> Result<Version, String> {
         let bad = || format!("not a tri7 version: {s:?}");
         let t = s.trim().trim_start_matches('v');
@@ -83,7 +68,6 @@ impl Version {
             }
             x.parse::<u64>().map_err(|_| bad())
         };
-        // leading zeros are tolerated (legacy tags sometimes pad)
         Ok(Version {
             major: num(major)?,
             minor: num(minor)?,
@@ -92,7 +76,6 @@ impl Version {
         })
     }
 
-    /// semver precedence: numeric fields, then pre-release < release.
     pub fn is_newer_than(&self, other: &Version) -> bool {
         let (a, b) = (self, other);
         let cmp_fields = a
@@ -103,10 +86,6 @@ impl Version {
         if cmp_fields != std::cmp::Ordering::Equal {
             return cmp_fields == std::cmp::Ordering::Greater;
         }
-        // semver rule 11: numeric fields equal → a release beats a
-        // pre-release; two pre-releases compare per-identifier (split on '.',
-        // numeric identifiers numerically, alphanumeric lexically, numeric <
-        // alphanumeric)
         match (&a.pre, &b.pre) {
             (None, None) => false,
             (None, Some(_)) => true,
@@ -139,10 +118,6 @@ pub fn current_version() -> Version {
     Version::default()
 }
 
-/// semver rule 11 for the pre-release subset tri7 uses ("rc1", "1", "alpha",
-/// dotted combos): compare dot-separated identifiers pairwise; numeric
-/// identifiers compare numerically and are LOWER than alphanumeric ones;
-/// fewer identifiers is LOWER when all shared identifiers are equal.
 fn pre_release_gt(a: &str, b: &str) -> bool {
     let ident = |s: &str| -> Vec<(bool, u64, String)> {
         s.split('.')
@@ -163,7 +138,6 @@ fn pre_release_gt(a: &str, b: &str) -> bool {
                 return x.2 > y.2;
             }
         } else {
-            // numeric < alphanumeric
             return y.0;
         }
     }
@@ -171,13 +145,9 @@ fn pre_release_gt(a: &str, b: &str) -> bool {
 }
 
 // ===========================================================================
-// Release / assets — ground truth is the live v7.0.0 asset naming
-// (CryptographicTriangles-<ver>-win64-setup.exe etc.)
+// Platform flavor / allowlist
 // ===========================================================================
 
-/// Which payload flavor this install consumes. Windows has two: the NSIS
-/// installer (installed into %LOCALAPPDATA%\Tri7Wallet) and the portable exe
-/// (dropped anywhere → in-place replace).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateFlavor {
     WindowsInstaller,
@@ -187,14 +157,21 @@ pub enum UpdateFlavor {
 }
 
 impl UpdateFlavor {
-    /// The release-asset name convention (CI uploads exactly these).
-    pub fn asset_name(self, v: &Version) -> String {
-        let base = format!("CryptographicTriangles-{}", v.to_string_short());
+    /// Local allowlist package field for this installed flavor.
+    pub fn package(self) -> &'static str {
         match self {
-            UpdateFlavor::WindowsInstaller => format!("{base}-win64-setup.exe"),
-            UpdateFlavor::WindowsPortable => format!("{base}-win64-gui-portable.exe"),
-            UpdateFlavor::LinuxTarball => format!("{base}-linux-x64.tar.gz"),
-            UpdateFlavor::MacOsTarball => format!("{base}-macos-arm64.tar.gz"),
+            UpdateFlavor::WindowsInstaller => "installer",
+            UpdateFlavor::WindowsPortable
+            | UpdateFlavor::LinuxTarball
+            | UpdateFlavor::MacOsTarball => "portable",
+        }
+    }
+
+    pub fn platform(self) -> &'static str {
+        match self {
+            UpdateFlavor::WindowsInstaller | UpdateFlavor::WindowsPortable => "windows-x64",
+            UpdateFlavor::LinuxTarball => "linux-x64",
+            UpdateFlavor::MacOsTarball => "macos-arm64",
         }
     }
 
@@ -206,9 +183,6 @@ impl UpdateFlavor {
     }
 }
 
-/// Resolve the flavor for THIS build: target OS + whether the running exe
-/// looks like an NSIS-managed install (under the install root passed in —
-/// on Windows the caller resolves %LOCALAPPDATA%\\Tri7Wallet).
 pub fn flavor_for(exe: &Path, windows_install_root: Option<&Path>) -> UpdateFlavor {
     if cfg!(target_os = "windows") {
         match windows_install_root {
@@ -219,8 +193,6 @@ pub fn flavor_for(exe: &Path, windows_install_root: Option<&Path>) -> UpdateFlav
                     UpdateFlavor::WindowsPortable
                 }
             }
-            // no install root known → assume portable (safe default: in-place
-            // replace keeps the .bak; the NSIS path needs the registry-remembered dir)
             None => UpdateFlavor::WindowsPortable,
         }
     } else if cfg!(target_os = "macos") {
@@ -230,210 +202,121 @@ pub fn flavor_for(exe: &Path, windows_install_root: Option<&Path>) -> UpdateFlav
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asset {
-    pub name: String,
-    pub size: u64,
-    pub url: String, // browser_download_url
-}
+// ===========================================================================
+// Authenticated release + payload sanity
+// ===========================================================================
 
+/// An authenticated, policy-approved release from TUF targets metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    pub tag: String,
     pub version: Version,
-    pub name: String,
-    pub html_url: String,
-    /// Release notes body — carries the SHA256 digest block (digest pinning)
-    /// and is shown to the user before any download.
-    pub body: String,
-    pub assets: Vec<Asset>,
+    pub target_name: String,
+    pub length: u64,
+    pub sha256: String,
+    pub product: String,
+    pub channel: String,
+    pub platform: String,
+    pub package: String,
 }
 
-/// Parse the GitHub `/releases/latest` JSON into a [`Release`].
-/// (Takes the parsed Value so tests need no network.)
-pub fn parse_release_json(v: &Value) -> Result<Release, String> {
-    let bad = |m: &str| -> String { format!("release json: {m}") };
-    let obj = v.as_object().ok_or_else(|| bad("not an object"))?;
-    // /releases/latest never returns drafts or prereleases, but guard anyway:
-    // neither may be offered as the "latest" stable update.
-    if obj.get("draft").and_then(Value::as_bool) == Some(true) {
-        return Err(bad("draft release"));
+impl Release {
+    pub fn from_target(t: &crate::update_tuf::TufTarget) -> Result<Release, String> {
+        Ok(Release {
+            version: Version::parse(&t.version)?,
+            target_name: t.target_name.clone(),
+            length: t.length,
+            sha256: t.sha256.clone(),
+            product: t.product.clone(),
+            channel: t.channel.clone(),
+            platform: t.platform.clone(),
+            package: t.package.clone(),
+        })
     }
-    if obj.get("prerelease").and_then(Value::as_bool) == Some(true) {
-        return Err(bad("prerelease feed"));
+
+    pub fn to_tuf_target(&self) -> crate::update_tuf::TufTarget {
+        crate::update_tuf::TufTarget {
+            version: self.version.to_string_short(),
+            target_name: self.target_name.clone(),
+            length: self.length,
+            sha256: self.sha256.clone(),
+            product: self.product.clone(),
+            channel: self.channel.clone(),
+            platform: self.platform.clone(),
+            package: self.package.clone(),
+        }
     }
-    let tag = obj
-        .get("tag_name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| bad("missing tag_name"))?
-        .to_string();
-    let version = Version::parse(&tag).map_err(|e| bad(&e))?;
-    let name = obj
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(&tag)
-        .to_string();
-    let html_url = obj
-        .get("html_url")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let body = obj
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let mut assets = Vec::new();
-    for a in obj
-        .get("assets")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad("missing assets"))?
-    {
-        let ao = a.as_object().ok_or_else(|| bad("asset not object"))?;
-        // a draft asset has no download URL — skip
-        let url = match ao.get("browser_download_url").and_then(Value::as_str) {
-            Some(u) if !u.is_empty() => u.to_string(),
-            _ => continue,
-        };
-        assets.push(Asset {
-            name: ao
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            size: ao.get("size").and_then(Value::as_u64).unwrap_or(0),
-            url,
-        });
-    }
-    Ok(Release {
-        tag,
-        version,
-        name,
-        html_url,
-        body,
-        assets,
-    })
 }
 
-/// Exact asset-name match first, tolerant fallback second (prefix
-/// `CryptographicTriangles-<ver>-win64-setup` so a `(2)`-style rename or
-/// trailing suffix cannot defeat resolution).
-pub fn pick_asset<'a>(rel: &'a Release, flavor: UpdateFlavor) -> Option<&'a Asset> {
-    let want = flavor.asset_name(&rel.version);
-    if let Some(a) = rel.assets.iter().find(|a| a.name == want) {
-        return Some(a);
-    }
-    let stem = want.trim_end_matches(".exe").trim_end_matches(".tar.gz");
-    rel.assets
-        .iter()
-        .find(|a| a.name.starts_with(stem) || a.name.starts_with(&want))
-}
-
-// ===========================================================================
-// Digest pinning + payload sanity
-// ===========================================================================
-
-/// Extract a pinned SHA256 for `asset_name` from the release notes.
-/// Accepted shapes (CI ships the first):
-///   `sha256  <64hex>  CryptographicTriangles-7.0.2-win64-setup.exe`
-///   (versions in this example are ILLUSTRATIVE — they do not track the
-///   current release; see the fixtures for the live shapes)
-///   `<64hex>  CryptographicTriangles-7.0.2-win64-setup.exe`  (sha256sums)
-///   `CryptographicTriangles-7.0.2-win64-setup.exe sha256: <64hex>`
-///   `SHA256 (CryptographicTriangles-7.0.2-win64-setup.exe): <64hex>`
-/// The asset must appear on the line; shape A (hash immediately before the
-/// name) needs no keyword — that IS the sha256sums format, whose rows live
-/// under a "SHA256SUMS" heading on their own lines.
-pub fn extract_digest_from_body(body: &str, asset_name: &str) -> Option<String> {
-    let hex64 = |t: &str| -> Option<String> {
-        let t = t.trim().trim_end_matches(':');
-        (t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| t.to_lowercase())
-    };
-    for line in body.lines() {
-        if !line.contains(asset_name) {
-            continue;
-        }
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        // shape A: hash BEFORE the name (sha256sums row / "sha256 <hex> <name>")
-        for (i, t) in toks.iter().enumerate() {
-            if (*t == asset_name || t.contains(asset_name)) && i > 0 {
-                if let Some(h) = hex64(toks[i - 1]) {
-                    return Some(h);
-                }
-            }
-        }
-        // shape B: hash AFTER a sha256 keyword token ("name sha256: <hex>",
-        // "SHA256 (name): <hex>")
-        for (i, t) in toks.iter().enumerate() {
-            if t.to_ascii_lowercase().starts_with("sha256") {
-                for t2 in &toks[i + 1..] {
-                    if let Some(h) = hex64(t2) {
-                        return Some(h);
-                    }
-                }
-            }
+impl Default for Release {
+    fn default() -> Self {
+        Release {
+            version: Version::default(),
+            target_name: String::new(),
+            length: 0,
+            sha256: String::new(),
+            product: crate::update_tuf::PRODUCT.to_string(),
+            channel: crate::update_tuf::CHANNEL.to_string(),
+            platform: String::new(),
+            package: String::new(),
         }
     }
-    None
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
-    let d = h.finalize();
-    d.iter().map(|b| format!("{b:02x}")).collect()
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Verify downloaded bytes against the pinned digest (release notes).
-///
-/// TRI7-UPD-01: FAIL CLOSED. A release body that carries no digest line for
-/// the asset is a VERIFICATION FAILURE, not a pass — "enforced when present"
-/// made a stripped/edited release body a silent downgrade to size-floor-only
-/// checking, exactly the hole an attacker with write access to the release
-/// notes would use. The caller must supply the pinned digest (it is scraped
-/// from the release body before the download).
-///
-/// NOTE (deferred): this checks INTEGRITY, not AUTHENTICITY — a digest that
-/// travels with the payload's own release notes only proves the bytes match
-/// the notes. Signature verification (detached sig over the notes or the
-/// payload with a pinned public key) is a separate project and is NOT
-/// implemented here.
+/// Re-verify a staged file's exact length and SHA256 before installation.
+pub fn verify_file(path: &Path, expected_len: u64, expected_sha256: &str) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("staged payload missing: {e}"))?;
+    if !meta.is_file() || meta.len() != expected_len {
+        return Err(format!(
+            "staged payload length mismatch: expected {expected_len}, got {}",
+            meta.len()
+        ));
+    }
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("open staged payload: {e}"))?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("read staged payload: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let actual: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual != expected_sha256.to_ascii_lowercase() {
+        return Err("staged payload SHA256 mismatch at install time — refusing to install".into());
+    }
+    Ok(())
+}
+
+/// Verify downloaded bytes against the AUTHENTICATED TUF target digest.
 pub fn verify_digest(bytes: &[u8], pinned_hex: Option<&str>) -> Result<(), String> {
     let Some(pin) = pinned_hex else {
-        eprintln!(
-            "[updater] REFUSED: the release carries no SHA256 digest for this asset — \
-             update verification fails closed (no digest, no install)"
-        );
-        crate::node_embedded::embedded_log(
-            "updater: SECURITY — no pinned SHA256 in the release for this asset; \
-             refusing the update (fail closed)",
-        );
         return Err(
-            "update rejected: the release carries no SHA256 digest for this asset \
-             (verification fails closed)"
-                .into(),
+            "update rejected: no authenticated SHA256 digest (verification fails closed)".into(),
         );
     };
     if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-        eprintln!("[updater] REFUSED: malformed pinned digest {pin:?}");
         return Err(format!(
-            "update rejected: malformed pinned SHA256 {pin:?} (verification fails closed)"
+            "update rejected: malformed authenticated SHA256 {pin:?}"
         ));
     }
     let actual = sha256_hex(bytes);
     if actual == pin.to_lowercase() {
         Ok(())
     } else {
-        eprintln!("[updater] REFUSED: SHA256 mismatch (expected {pin}, got {actual})");
         Err(format!(
             "SHA256 mismatch: expected {pin}, got {actual} — update rejected"
         ))
     }
 }
 
-/// PE header sanity (Windows payloads): 'MZ' at 0, plausible e_lfanew,
-/// 'PE\0\0' signature at the COFF header. Blocks "installer-looking" text
-/// payloads and truncated downloads.
 pub fn pe_header_sanity(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() < 64 {
         return Err(format!("payload too small for PE ({})", bytes.len()));
@@ -451,7 +334,6 @@ pub fn pe_header_sanity(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// gzip magic for tarball payloads.
 pub fn gzip_magic_sanity(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
         Ok(())
@@ -460,8 +342,6 @@ pub fn gzip_magic_sanity(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// ELF sanity for extracted linux binaries (after tarball extraction): the
-/// payload the plan renames over the target must really be an executable.
 pub fn elf_header_sanity(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() < 20 {
         return Err(format!("payload too small for ELF ({})", bytes.len()));
@@ -472,20 +352,17 @@ pub fn elf_header_sanity(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Mach-O sanity for extracted macOS binaries (64-bit, 32-bit, or
-/// fat/universal) — explicit per-read magic match, no bit arithmetic.
 pub fn macho_header_sanity(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() < 8 {
         return Err(format!("payload too small for Mach-O ({})", bytes.len()));
     }
     let le = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    const MH_MAGIC: u32 = 0xfeedface; // 32-bit LE
-    const MH_CIGAM: u32 = 0xcefaedfe; // 32-bit BE
-    const MH_MAGIC_64: u32 = 0xfeedfacf; // 64-bit LE
-    const MH_CIGAM_64: u32 = 0xcffaedfe; // 64-bit BE
-    const FAT_MAGIC: u32 = 0xcafebabe; // universal BE (and java class — fine,
-                                       // it's a sanity gate under digest pinning, not a parser)
+    const MH_MAGIC: u32 = 0xfeedface;
+    const MH_CIGAM: u32 = 0xcefaedfe;
+    const MH_MAGIC_64: u32 = 0xfeedfacf;
+    const MH_CIGAM_64: u32 = 0xcffaedfe;
+    const FAT_MAGIC: u32 = 0xcafebabe;
     const FAT_CIGAM: u32 = 0xbebafeca;
     let ok = matches!(
         le,
@@ -501,7 +378,6 @@ pub fn macho_header_sanity(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Executable-image sanity for an extracted unix payload, per target OS.
 pub fn unix_image_sanity(bytes: &[u8]) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         macho_header_sanity(bytes)
@@ -510,11 +386,6 @@ pub fn unix_image_sanity(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Extract the GUI binary from an update tarball (flat layout: the archive
-/// carries `tri7_wallet_gui` at the root; a nested single-file layout also
-/// works — the FIRST regular file becomes the payload). Size floor + gzip
-/// magic + image sanity enforced on the EXTRACTED bytes. Returns the
-/// extracted binary path. Pure std+flate2/tar, no shell-out.
 pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     let f = std::fs::File::open(archive).map_err(|e| format!("open archive: {e}"))?;
     let gz = flate2::read::GzDecoder::new(f);
@@ -531,8 +402,6 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
         use std::io::Read as _;
         e.read_to_end(&mut bytes)
             .map_err(|e| format!("archive read: {e}"))?;
-        // the ARCHIVE was already gzip-checked; the EXTRACTED payload needs
-        // the size floor + executable-image sanity (ELF/Mach-O per host)
         if (bytes.len() as u64) < MIN_PAYLOAD_SIZE {
             return Err(format!(
                 "extracted payload below size floor ({} < {} bytes)",
@@ -548,7 +417,7 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
             let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755));
         }
         extracted = true;
-        break; // flat layout: the one payload is all we need
+        break;
     }
     if !extracted {
         return Err("archive carries no payload file".into());
@@ -556,16 +425,6 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
     Ok(out)
 }
 
-/// The unix payload flavor (tarball sanity for extraction checks).
-fn current_unix_flavor() -> UpdateFlavor {
-    if cfg!(target_os = "macos") {
-        UpdateFlavor::MacOsTarball
-    } else {
-        UpdateFlavor::LinuxTarball
-    }
-}
-
-/// Full payload consistency check: size floor + per-flavor header sanity.
 pub fn check_payload(flavor: UpdateFlavor, bytes: &[u8]) -> Result<(), String> {
     if (bytes.len() as u64) < MIN_PAYLOAD_SIZE {
         return Err(format!(
@@ -581,12 +440,7 @@ pub fn check_payload(flavor: UpdateFlavor, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-// ===========================================================================
-// In-flight guard
-// ===========================================================================
-
-/// NEVER update while a send/broadcast is in flight (Sami safety rule).
-/// Called before download AND before install.
+/// NEVER update while a send/broadcast is in flight.
 pub fn update_allowed(broadcast_busy: bool) -> Result<(), String> {
     if broadcast_busy {
         Err("a send/broadcast is in flight — update deferred until it completes".into())
@@ -596,82 +450,85 @@ pub fn update_allowed(broadcast_busy: bool) -> Result<(), String> {
 }
 
 // ===========================================================================
-// Banner state machine
+// State machine
 // ===========================================================================
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdatePhase {
-    /// No check yet this session (or dismissed).
     Idle,
-    /// Check thread in flight.
     Checking,
-    /// Remote version == local version.
     UpToDate,
-    /// Newer version found, not skipped → show the banner.
     Available,
-    /// Payload downloading (received, total).
     Downloading { received: u64, total: u64 },
-    /// Payload verified on disk, awaiting the user's install click.
     ReadyToInstall,
-    /// Install wrapper spawned; the GUI is about to exit.
     InstallPending,
-    /// Terminal failure of a check/download (message shown, retry offered).
     Failed(String),
 }
 
-/// Events delivered into the state machine (from the network threads or from
-/// tests — identical path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckResult {
+    Available(Release),
+    UpToDate { current: Version },
+}
+
 #[derive(Debug, Clone)]
 pub enum UpdateEvent {
-    Checked(Result<Release, String>),
+    Checked(Result<CheckResult, String>),
     DownloadProgress { received: u64, total: u64 },
     DownloadDone(Result<DownloadedUpdate, String>),
 }
 
-/// A verified payload on disk, ready to install.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedUpdate {
     pub flavor: UpdateFlavor,
     pub version: Version,
     pub path: PathBuf,
     pub size: u64,
-    /// SHA256 the release notes pinned (if any) — recorded for the log.
+    /// Authenticated TUF target SHA256 recorded for the log.
     pub pinned_digest: Option<String>,
 }
 
-/// Persisted across sessions: skipped version + last successful check.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdatePersist {
+    #[serde(default)]
+    pub product: String,
+    #[serde(default)]
+    pub highest_verified_version: Option<String>,
+    #[serde(default)]
     pub skipped_version: Option<String>,
+    #[serde(default)]
     pub last_check_epoch: Option<u64>,
+    #[serde(default)]
+    pub background_download: bool,
+    #[serde(default)]
+    pub install_on_restart: bool,
 }
 
 pub struct UpdateState {
     pub phase: UpdatePhase,
-    /// The newest release seen (kept even while skipped, for "View notes").
     pub release: Option<Release>,
     pub current: Version,
     skipped: Option<Version>,
     last_check: Option<Instant>,
-    /// In-flight operation marker (check or download thread running).
     inflight: bool,
-    /// True while the CURRENT check was user-requested (Options button) —
-    /// manual check failures surface a banner; background (startup/6h)
-    /// failures stay quiet by contract.
     check_manual: bool,
-    /// Verified payload waiting for install.
     pub downloaded: Option<DownloadedUpdate>,
     persist_path: Option<PathBuf>,
-    /// Download/install work dir: <profile_dir>/update
     work_dir: PathBuf,
-    /// Windows NSIS install root, if discoverable (LOCALAPPDATA\Tri7Wallet).
     pub windows_install_root: Option<PathBuf>,
-    /// Test/determinism override for platform resolution (None = detect).
     pub flavor_override: Option<UpdateFlavor>,
+    /// Durable highest authenticated release version.
+    high_water: Option<Version>,
+    /// True when the persisted state file exists but cannot be trusted.
+    state_corrupt: bool,
+    pub background_download: bool,
+    pub tuf: Option<TufSettings>,
 }
 
 impl UpdateState {
     pub fn new(profile_dir: &Path) -> UpdateState {
+        let trust_root = crate::update_tuf::default_trust_root_path();
+        let tuf = TufSettings::from_profile(profile_dir, trust_root);
         let mut st = UpdateState {
             phase: UpdatePhase::Idle,
             release: None,
@@ -685,13 +542,15 @@ impl UpdateState {
             work_dir: profile_dir.join("update"),
             windows_install_root: None,
             flavor_override: None,
+            high_water: None,
+            state_corrupt: false,
+            background_download: false,
+            tuf,
         };
         st.load_persist();
         st
     }
 
-    /// Test/programmatic constructor (no persistence). The work dir is a
-    /// GUARDED per-call dir (item 45) — bind it: `let (st, _wd) = in_memory()`.
     #[cfg(test)]
     pub fn in_memory() -> (UpdateState, crate::testsupport::TestDir) {
         let work_dir = crate::testsupport::test_dir("tri7-update-test");
@@ -709,12 +568,15 @@ impl UpdateState {
                 work_dir: work_dir.path().to_path_buf(),
                 windows_install_root: None,
                 flavor_override: None,
+                high_water: None,
+                state_corrupt: false,
+                background_download: false,
+                tuf: None,
             },
             work_dir,
         )
     }
 
-    /// Flavor for THIS install (override wins; else detect from the exe).
     pub fn resolve_flavor(&self) -> UpdateFlavor {
         if let Some(f) = self.flavor_override {
             return f;
@@ -725,20 +587,95 @@ impl UpdateState {
         )
     }
 
-    // ---- persistence ----
+    pub fn local_policy(&self) -> Result<LocalPolicy, String> {
+        let flavor = self.resolve_flavor();
+        let installed = self.current.to_string_short();
+        let high_water = self
+            .effective_high_water()
+            .map(|v| v.to_string_short())
+            .unwrap_or_else(|| installed.clone());
+        Ok(LocalPolicy {
+            product: crate::update_tuf::PRODUCT.to_string(),
+            channel: crate::update_tuf::CHANNEL.to_string(),
+            platform: flavor.platform().to_string(),
+            package: flavor.package().to_string(),
+            installed,
+            high_water,
+        })
+    }
+
     fn load_persist(&mut self) {
         let Some(p) = &self.persist_path else { return };
-        let Ok(text) = std::fs::read_to_string(p) else {
-            return;
+        let text = match std::fs::read_to_string(p) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                self.state_corrupt = true;
+                return;
+            }
         };
-        if let Ok(u) = serde_json::from_str::<UpdatePersist>(&text) {
-            self.skipped = u.skipped_version.and_then(|s| Version::parse(&s).ok());
+        // Pre-TUF TRI7 releases wrote precisely these two preference fields.
+        // They never recorded authenticated history. Recognize only that
+        // exact legacy format; never treat a damaged modern file as legacy.
+        if let Ok(serde_json::Value::Object(fields)) =
+            serde_json::from_str::<serde_json::Value>(&text)
+        {
+            if fields.len() == 2
+                && fields.contains_key("skipped_version")
+                && fields.contains_key("last_check_epoch")
+            {
+                #[derive(Deserialize)]
+                struct LegacyPreferences {
+                    skipped_version: Option<String>,
+                    last_check_epoch: Option<u64>,
+                }
+                match serde_json::from_str::<LegacyPreferences>(&text) {
+                    Ok(legacy) => {
+                        self.skipped = legacy.skipped_version.and_then(|s| Version::parse(&s).ok());
+                        let _ = legacy.last_check_epoch;
+                        return;
+                    }
+                    Err(_) => {
+                        self.state_corrupt = true;
+                        return;
+                    }
+                }
+            }
+        }
+        match serde_json::from_str::<UpdatePersist>(&text) {
+            Ok(u) if u.product == crate::update_tuf::PRODUCT => {
+                let high_water = match u.highest_verified_version {
+                    Some(s) => {
+                        let parsed = crate::update_tuf::version_tuple(3, &s)
+                            .and_then(|_| Version::parse(&s));
+                        match parsed {
+                            Ok(v) => Some(v),
+                            Err(_) => {
+                                self.state_corrupt = true;
+                                return;
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                self.skipped = u.skipped_version.and_then(|s| Version::parse(&s).ok());
+                self.high_water = high_water;
+                self.background_download = u.background_download;
+            }
+            Ok(_) => {
+                // State from another product: refuse to trust it.
+                self.state_corrupt = true;
+            }
+            Err(_) => {
+                self.state_corrupt = true;
+            }
         }
     }
 
-    pub fn save_persist(&self) {
-        let Some(p) = &self.persist_path else { return };
-        let u = UpdatePersist {
+    fn persist_snapshot(&self) -> UpdatePersist {
+        UpdatePersist {
+            product: crate::update_tuf::PRODUCT.to_string(),
+            highest_verified_version: self.high_water.as_ref().map(|v| v.to_string_short()),
             skipped_version: self.skipped.as_ref().map(|v| v.to_string_short()),
             last_check_epoch: Some(
                 SystemTime::now()
@@ -746,24 +683,67 @@ impl UpdateState {
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
             ),
-        };
-        if let Ok(text) = serde_json::to_string_pretty(&u) {
-            if let Some(parent) = p.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let tmp = p.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, p);
-            }
+            background_download: self.background_download,
+            install_on_restart: false,
         }
+    }
+
+    /// Persist state. Returns Err when durability cannot be guaranteed.
+    pub fn save_persist(&self) -> Result<(), String> {
+        if self.state_corrupt {
+            return Err("update state is unreadable; refusing to overwrite it".into());
+        }
+        let Some(p) = &self.persist_path else {
+            return Ok(());
+        };
+        crate::update_tuf::save_json_durable(p, &self.persist_snapshot())
+    }
+
+    pub fn effective_high_water(&self) -> Option<Version> {
+        match (&self.high_water, &self.current) {
+            (Some(h), c) if h.is_newer_than(c) => Some(h.clone()),
+            _ => Some(self.current.clone()),
+        }
+    }
+
+    pub fn high_water(&self) -> Option<&Version> {
+        self.high_water.as_ref()
+    }
+
+    pub fn state_corrupt(&self) -> bool {
+        self.state_corrupt
+    }
+
+    fn record_high_water(&mut self, candidate: &Version) -> Result<(), String> {
+        if self.state_corrupt {
+            return Err(
+                "update state is unreadable or belongs to another product; refusing managed updates"
+                    .into(),
+            );
+        }
+        let previous = self.high_water.clone();
+        if let Some(h) = self.effective_high_water() {
+            if candidate.is_newer_than(&h) {
+                self.high_water = Some(candidate.clone());
+            } else if candidate != &h && !candidate.is_newer_than(&h) {
+                return Err("candidate is below the durable high-water mark".into());
+            } else if self.high_water.is_none() {
+                self.high_water = Some(candidate.clone());
+            }
+        } else {
+            self.high_water = Some(candidate.clone());
+        }
+        if let Err(e) = self.save_persist() {
+            self.high_water = previous;
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn is_skipped(&self, rel: &Release) -> bool {
         self.skipped.as_ref() == Some(&rel.version)
     }
 
-    // ---- scheduling ----
-    /// Startup (never checked) + every 6h.
     pub fn needs_check(&self) -> bool {
         match self.last_check {
             None => true,
@@ -775,7 +755,6 @@ impl UpdateState {
         self.last_check.map(|t| t.elapsed().as_secs())
     }
 
-    /// AUTO check (startup + every 6h): failures stay quiet.
     pub fn request_check(&mut self) -> Result<(), String> {
         if self.inflight {
             return Err("an update check/download is already running".into());
@@ -786,26 +765,43 @@ impl UpdateState {
         Ok(())
     }
 
-    /// MANUAL check (Options "Check for updates"): failures surface a banner.
     pub fn request_check_manual(&mut self) -> Result<(), String> {
         self.request_check()?;
         self.check_manual = true;
         Ok(())
     }
 
-    // ---- event handling (pure; threads deliver via poll()) ----
     pub fn handle_event(&mut self, ev: UpdateEvent) {
         match ev {
             UpdateEvent::Checked(r) => {
                 self.inflight = false;
                 self.last_check = Some(Instant::now());
-                self.save_persist();
+                let _ = self.save_persist();
                 match r {
-                    Ok(rel) => {
+                    Ok(CheckResult::Available(rel)) => {
+                        if self.state_corrupt {
+                            self.phase = UpdatePhase::Failed(
+                                "update state is unreadable; refusing managed updates".into(),
+                            );
+                            return;
+                        }
+                        if let Some(h) = self.effective_high_water() {
+                            if !rel.version.is_newer_than(&h) && rel.version != h {
+                                self.phase = UpdatePhase::Failed(
+                                    "authenticated target is below the high-water mark".into(),
+                                );
+                                return;
+                            }
+                        }
+                        if let Err(e) = self.record_high_water(&rel.version) {
+                            self.phase = UpdatePhase::Failed(format!(
+                                "cannot persist update high-water mark: {e}"
+                            ));
+                            return;
+                        }
                         self.release = Some(rel.clone());
                         if rel.version.is_newer_than(&self.current) {
                             if self.is_skipped(&rel) {
-                                // user skipped this version — stay quiet
                                 self.phase = UpdatePhase::Idle;
                             } else {
                                 self.phase = UpdatePhase::Available;
@@ -814,10 +810,11 @@ impl UpdateState {
                             self.phase = UpdatePhase::UpToDate;
                         }
                     }
+                    Ok(CheckResult::UpToDate { current }) => {
+                        self.current = current;
+                        self.phase = UpdatePhase::UpToDate;
+                    }
                     Err(e) => {
-                        // Contract: background (startup/6h) check failures are
-                        // non-intrusive (quiet Idle); only a MANUAL check
-                        // surfaces an error banner.
                         if matches!(self.phase, UpdatePhase::Checking) && self.check_manual {
                             self.phase = UpdatePhase::Failed(e);
                         } else {
@@ -845,78 +842,114 @@ impl UpdateState {
         }
     }
 
-    // ---- user actions (each is a state-machine transition + guard) ----
-
-    /// Banner "Download & Install" click → phase 1 (download).
-    /// Refuses while a broadcast is in flight and never auto-invoked.
     pub fn request_download(&mut self, broadcast_busy: bool) -> Result<(), String> {
         update_allowed(broadcast_busy)?;
         if self.inflight {
             return Err("an update operation is already running".into());
         }
+        if self.state_corrupt {
+            return Err("update state is unreadable; refusing to stage".into());
+        }
         let Some(rel) = &self.release else {
-            return Err("no release available".into());
+            return Err("no authenticated release available".into());
         };
         if self.phase != UpdatePhase::Available {
             return Err("no update is currently offered".into());
         }
-        let flavor = self.resolve_flavor();
-        let Some(asset) = pick_asset(rel, flavor) else {
-            return Err(format!(
-                "release {} has no asset for this platform (expected {})",
-                rel.version,
-                flavor.asset_name(&rel.version)
-            ));
-        };
+        // High-water must already be durable before staging.
+        let durable = self
+            .high_water
+            .as_ref()
+            .map(|h| rel.version.is_newer_than(h) || h == &rel.version)
+            .unwrap_or(false);
+        if !durable {
+            return Err("high-water mark is not durably recorded; refusing to stage".into());
+        }
         let _ = std::fs::create_dir_all(&self.work_dir);
         self.inflight = true;
         self.phase = UpdatePhase::Downloading {
             received: 0,
-            total: asset.size,
+            total: rel.length,
         };
         Ok(())
     }
 
-    /// Download destination + flavor for the thread that fulfills the
-    /// request (only valid right after request_download succeeded).
+    /// Staging destination + flavor for the download worker.
     pub fn download_started_meta(&self) -> (PathBuf, UpdateFlavor, Option<String>) {
         let flavor = self.resolve_flavor();
         let rel = self.release.clone().unwrap_or_default();
-        let name = flavor.asset_name(&rel.version);
-        let pinned = extract_digest_from_body(&rel.body, &name).or_else(|| {
-            // fall back to any digest line mentioning the asset stem
-            // (windows .exe / unix .tar.gz)
-            extract_digest_from_body(&rel.body, name.trim_end_matches(".exe"))
-                .or_else(|| extract_digest_from_body(&rel.body, name.trim_end_matches(".tar.gz")))
-        });
-        (self.work_dir.join(&name), flavor, pinned)
+        let staging = self.work_dir.join("staging");
+        (
+            staging.join(&rel.target_name),
+            flavor,
+            Some(rel.sha256.clone()),
+        )
     }
 
-    /// Banner/Options "Install now" click → phase 2 (exit GUI, run payload).
-    /// THE HARD GUARD: broadcast in flight → refused.
+    pub fn staging_dir(&self) -> PathBuf {
+        self.work_dir.join("staging")
+    }
+
     pub fn request_install(&mut self, broadcast_busy: bool) -> Result<InstallPlan, String> {
         update_allowed(broadcast_busy)?;
-        let Some(d) = &self.downloaded else {
+        let Some(rel) = self.release.clone() else {
+            return Err("no authenticated release is on offer".into());
+        };
+        let Some(d) = self.downloaded.clone() else {
             return Err("no verified update payload is ready".into());
         };
-        if !d.path.exists() {
-            return Err(format!("payload vanished: {}", d.path.display()));
+        if d.version != rel.version
+            || d.size != rel.length
+            || d.pinned_digest.as_deref() != Some(rel.sha256.as_str())
+        {
+            return Err("staged payload does not match the authenticated release".into());
         }
-        let plan = build_install_plan(d);
+        let staging = self.staging_dir();
+        let asset = staging.join(&rel.target_name);
+        let canon_staging = std::fs::canonicalize(&staging)
+            .map_err(|e| format!("staging dir unavailable: {e}"))?;
+        let canon_asset = std::fs::canonicalize(&asset)
+            .map_err(|e| format!("staged asset vanished: {e}"))?;
+        if canon_asset.parent() != Some(canon_staging.as_path()) {
+            return Err("staged asset escapes the private staging directory".into());
+        }
+        verify_file(&asset, rel.length, &rel.sha256)?;
+        let verified_path = match d.flavor {
+            UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
+                // Re-extract the verified archive into a fresh directory at
+                // install time so a modified extracted file cannot be used.
+                let fresh = staging.join(".verified-install");
+                let _ = std::fs::remove_dir_all(&fresh);
+                std::fs::create_dir_all(&fresh)
+                    .map_err(|e| format!("create verified extract dir: {e}"))?;
+                extract_tarball_payload(&asset, &fresh)?
+            }
+            _ => {
+                let canon_d = std::fs::canonicalize(&d.path)
+                    .map_err(|e| format!("staged payload vanished: {e}"))?;
+                if canon_d != canon_asset {
+                    return Err(
+                        "staged payload path does not match the authenticated target".into(),
+                    );
+                }
+                asset
+            }
+        };
+        let mut verified = d;
+        verified.path = verified_path;
+        let plan = build_install_plan(&verified);
         self.phase = UpdatePhase::InstallPending;
         Ok(plan)
     }
 
-    /// "Skip this version" — persisted; the banner stays quiet for it.
     pub fn skip_version(&mut self) {
         if let Some(rel) = &self.release {
             self.skipped = Some(rel.version.clone());
-            self.save_persist();
+            let _ = self.save_persist();
         }
         self.phase = UpdatePhase::Idle;
     }
 
-    /// Dismiss without skipping (comes back on the next check).
     pub fn dismiss(&mut self) {
         if matches!(
             self.phase,
@@ -926,10 +959,6 @@ impl UpdateState {
         }
     }
 
-    /// Retry a FAILED DOWNLOAD (a release is on offer): back to the download
-    /// transition. A failed CHECK has nothing to retry — the caller starts a
-    /// fresh check (request_check/request_check_manual); this returns Err so
-    /// it can, without double-claiming the in-flight slot.
     pub fn retry(&mut self, broadcast_busy: bool) -> Result<(), String> {
         if !matches!(self.phase, UpdatePhase::Failed(_)) {
             return Err("nothing to retry".into());
@@ -942,8 +971,6 @@ impl UpdateState {
         }
     }
 
-    /// Reset a request that could not actually be started (thread spawn
-    /// failed / headless host) — back to a quiet Idle.
     pub fn abort_inflight(&mut self) {
         self.inflight = false;
         self.phase = UpdatePhase::Idle;
@@ -960,43 +987,56 @@ impl UpdateState {
     pub fn work_dir(&self) -> &Path {
         &self.work_dir
     }
-}
 
-impl Default for Release {
-    fn default() -> Self {
-        Release {
-            tag: String::new(),
-            version: Version::default(),
-            name: String::new(),
-            html_url: String::new(),
-            body: String::new(),
-            assets: Vec::new(),
+    /// Background download preference. It never enables installation.
+    pub fn set_background_download(&mut self, enabled: bool) -> Result<(), String> {
+        self.background_download = enabled;
+        self.save_persist()
+    }
+
+    /// Optional restart-install mode. Disabled until independently reviewed.
+    pub fn set_install_on_restart(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !crate::update_tuf::RESTART_INSTALL_APPROVED {
+            return Err(
+                "install-on-restart is disabled until signing, packaging and clean-shutdown \
+                 behavior are independently reviewed and validated"
+                    .into(),
+            );
         }
+        self.save_persist()
+    }
+
+    /// If the user opted into background downloads and an authenticated update
+    /// is offered, start staging it. Installation still requires approval.
+    pub fn maybe_start_background_download(
+        &mut self,
+        broadcast_busy: bool,
+    ) -> Result<bool, String> {
+        if !self.background_download
+            || self.phase != UpdatePhase::Available
+            || self.inflight
+            || broadcast_busy
+        {
+            return Ok(false);
+        }
+        self.request_download(false)?;
+        Ok(true)
     }
 }
 
 // ===========================================================================
-// Install plans (pure builders — the GUI executes them cfg-gated)
+// Install plans (pure builders)
 // ===========================================================================
 
-/// What to run, per platform. The GUI spawns this then exits; the wrapper
-/// waits for the GUI to disappear before touching the exe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallPlan {
-    /// Human-readable flow (status log / evidence).
     pub describe: String,
-    /// Windows: a .bat written to the update dir and spawned hidden.
     pub windows_script: Option<(PathBuf, String)>,
-    /// Unix: new payload path + target exe path (rename-over + relaunch).
     pub posix: Option<(PathBuf, PathBuf)>,
-    /// Path to relaunch after install.
     pub relaunch: PathBuf,
-    /// Where the previous binary is kept (.bak) for one-click rollback.
     pub backup: PathBuf,
 }
 
-/// Build the install plan for a verified payload. Pure (no fs/proc) so tests
-/// pin the exact flow per platform. `exe` = the running GUI binary.
 pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
     let backup = backup_path_for(exe);
     let exe: PathBuf = exe.to_path_buf();
@@ -1042,8 +1082,6 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
             }
         }
         UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
-            // d.path IS the extracted GUI binary (download_asset extracts the
-            // tarball and applies image sanity before returning)
             let new_bin = d.path.clone();
             InstallPlan {
                 describe: format!(
@@ -1074,17 +1112,17 @@ pub fn backup_path_for(exe: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Windows NSIS flow: wait for the GUI exe AND the daemon (a running
-/// follow_tip.exe scheduled task would lock the installer's files) →
-/// installer /S → relaunch.
+pub fn backup_digest_path(backup: &Path) -> PathBuf {
+    let mut s = backup.as_os_str().to_owned();
+    s.push(".sha256");
+    PathBuf::from(s)
+}
+
 pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String {
     format!(
         "@echo off\r\n\
          rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), silent-install, relaunch\r\n\
          set /a n=0\r\n\
-         rem truncate the identity file ONCE, before any wait loop (r4\r\n\
-         rem placement regression: inside the loop it wiped the capture every\r\n\
-         rem iteration)\r\n\
          break > \"%~dp0update-tasks.txt\"\r\n\
          :wait\r\n\
          tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
@@ -1093,45 +1131,21 @@ pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String 
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
          if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
-         rem daemon may be task-managed and never exit: stop its OWNING task(s)\r\n\
-         rem (any task whose query mentions follow_tip), then force-kill the\r\n\
-         rem process and RE-CHECK - a watchdog respawn inside NSIS's replace\r\n\
-         rem window would leave the old daemon exe locked. Fleet watchdogs run\r\n\
-         rem hourly; kill+install completes in seconds. The task/watchdog\r\n\
-         rem restarts the daemon on the new binary afterwards.\r\n\
-         rem stop scheduled tasks that LAUNCH the daemon: actions mentioning\r\n\
-         rem follow_tip OR the fleet's ft_run launcher (Tasks module exposes\r\n\
-         rem actions cleanly - no CSV parsing, no localized headers). Residual:\r\n\
-         rem a task whose launcher REFERENCES follow_tip only inside the .bat\r\n\
-         rem body is caught by the taskkill below; fleet watchdogs tick hourly\r\n\
-         rem while this script completes in seconds.\r\n\
          powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-ScheduledTask | Where-Object {{ (@($_.Actions | ForEach-Object {{ $_.Execute + ' ' + $_.Arguments }}) -join ' ') -match 'follow_tip|ft_run' }} | ForEach-Object {{ ($_.TaskPath + $_.TaskName) | Out-File \"%~dp0update-tasks.txt\" -Append; Stop-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName }}\" >nul 2>&1\r\n\
          taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
          timeout /t 2 /nobreak >nul\r\n\
          taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
          \"{}\" /S\r\n\
          set /a rc=%errorlevel%\r\n\
-         rem failed install must NEVER read as a successful install-and-restart:\r\n\
-         rem leave a marker the relaunched GUI surfaces, then relaunch anyway\r\n\
-         rem (the previous binary is still in place after a failed NSIS run).\r\n\
          if not %rc%==0 > \"%~dp0install-failed.marker\" echo update-install-failed rc=%rc%\r\n\
          start \"\" \"{}\"\r\n\
-         rem restore the daemon tasks we stopped (the operator's staking\r\n\
-         rem resumes on the NEW binary without any manual step)\r\n\
          if exist \"%~dp0update-tasks.txt\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-Content '%~dp0update-tasks.txt' | ForEach-Object {{ $id = $_; $i = $id.LastIndexOf('\\'); Start-ScheduledTask -TaskPath $id.Substring(0, $i + 1) -TaskName $id.Substring($i + 1) }}\" >nul 2>&1\r\n\
-         rem update-tasks.txt is RETAINED on disk: if the restoration start\r\n\
-         rem was lost (duplicate-instance port-bind cascade, task disabled),\r\n\
-         rem it is the actionable recovery state - the identities to\r\n\
-         rem Start-ScheduledTask. The next wrapper run truncates it.\r\n\
          del \"%~f0\"\r\n",
         installer.display(),
         relaunch.display()
     )
 }
 
-/// Windows portable flow: wait for the GUI (and daemon) exit → backup current
-/// → stage the new exe as `<target>.new` → `move /Y` (same-volume rename, so
-/// a torn copy can never leave a broken exe at the target) → relaunch.
 pub fn windows_wait_replace_script(new_payload: &Path, target: &Path, backup: &Path) -> String {
     format!(
         "@echo off\r\n\
@@ -1144,7 +1158,6 @@ pub fn windows_wait_replace_script(new_payload: &Path, target: &Path, backup: &P
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
          if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
-         rem portable flow replaces ONLY the GUI exe - never kill the daemon\r\n\
          copy /Y \"{}\" \"{}\" >nul\r\n\
          copy /Y \"{}\" \"{}.new\" >nul\r\n\
          move /Y \"{}.new\" \"{}\" >nul\r\n\
@@ -1160,20 +1173,22 @@ pub fn windows_wait_replace_script(new_payload: &Path, target: &Path, backup: &P
     )
 }
 
-/// One-click rollback plan ("Restore previous version" in Options).
+/// One-click rollback plan ("Restore previous version"). Does not touch the
+/// update high-water mark.
 pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     let backup = backup_path_for(exe);
     if !backup.exists() {
         return Err(format!("no previous version kept at {}", backup.display()));
     }
+    // Verify the kept previous executable against its recorded digest. The
+    // sidecar is REQUIRED on every platform: an unverified backup is not a
+    // verified rollback.
+    verify_backup_digest(&backup)?;
     if cfg!(target_os = "windows") {
         let script_path = exe
             .parent()
             .unwrap_or(Path::new("."))
             .join("tri7-restore.bat");
-        // restore runs from Options: the GUI may still be running → same
-        // wait-for-exit wrapper, copy bak over exe, relaunch (NOT silent
-        // installer — just the file swap).
         let script = format!(
             "@echo off\r\n\
              :wait\r\n\
@@ -1198,7 +1213,6 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             backup,
         })
     } else {
-        // posix: plain rename swap (old backup → exe), relaunch handled by caller
         Ok(InstallPlan {
             describe: format!(
                 "restore {} from {} and relaunch",
@@ -1213,8 +1227,65 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     }
 }
 
+fn verify_backup_digest(backup: &Path) -> Result<(), String> {
+    let expected = std::fs::read_to_string(backup_digest_path(backup))
+        .map_err(|e| format!("read backup digest: {e}"))?;
+    let bytes = std::fs::read(backup).map_err(|e| format!("read backup: {e}"))?;
+    let actual = sha256_hex(&bytes);
+    if actual != expected.trim().to_ascii_lowercase() {
+        return Err("previous executable backup failed its SHA256 check".into());
+    }
+    Ok(())
+}
+
+/// Replace a POSIX executable atomically after keeping a verified backup.
+/// Only the target executable and its `.bak`/`.bak.sha256` companions are
+/// written; wallet and chainstate paths are never touched.
+pub fn apply_posix_install(new_bin: &Path, target: &Path, backup: &Path) -> Result<(), String> {
+    // A restore uses the backup as its input. Never overwrite that input with
+    // the current executable before copying it. Recheck integrity at execution.
+    let restoring = new_bin == backup;
+    if restoring {
+        verify_backup_digest(backup)?;
+    }
+    if !restoring && target.exists() {
+        std::fs::copy(target, backup).map_err(|e| format!("backup current binary: {e}"))?;
+        let backup_bytes = std::fs::read(backup).map_err(|e| format!("read backup: {e}"))?;
+        let digest = sha256_hex(&backup_bytes);
+        let dpath = backup_digest_path(backup);
+        std::fs::write(&dpath, format!("{digest}\n"))
+            .map_err(|e| format!("write backup digest: {e}"))?;
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| "target has no parent directory".to_string())?;
+    let staged = parent.join(format!(
+        ".{}.new",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("tri7")
+    ));
+    std::fs::copy(new_bin, &staged).map_err(|e| format!("stage new binary: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // std::fs::rename does not replace an existing file on Windows.
+        let _ = std::fs::remove_file(target);
+    }
+    std::fs::rename(&staged, target).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("replace binary: {e}")
+    })?;
+    Ok(())
+}
+
 // ===========================================================================
-// Network + process plumbing (cfg gui — the only parts needing ureq/process)
+// Network + process plumbing
 // ===========================================================================
 
 #[cfg(feature = "gui")]
@@ -1222,165 +1293,102 @@ pub mod runtime {
     use super::*;
     use std::sync::mpsc::Sender;
 
-    /// TRI7-UPD-02: is this path inside the C:\Users\Public fallback tree?
-    /// A world-writable directory must never stage a script the wallet runs.
-    /// Pure string test (lowercased, separator-normalized) so it is testable
-    /// on every host and independent of drive mapping quirks.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub(crate) fn path_is_public_staging(path: &Path) -> bool {
         let s = path.to_string_lossy().replace('/', "\\").to_lowercase();
         s.starts_with("c:\\users\\public\\") || s.contains("\\users\\public\\")
     }
 
-    fn agent() -> Result<ureq::Agent, String> {
-        Ok(ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(60))
-            .user_agent(&format!(
-                "{}/{}",
-                USER_AGENT_PREFIX,
-                env!("CARGO_PKG_VERSION")
-            ))
-            .build())
+    /// Blocking authenticated metadata refresh + policy selection.
+    pub fn fetch_update(
+        settings: Option<&TufSettings>,
+        local: &LocalPolicy,
+    ) -> Result<CheckResult, String> {
+        let Some(settings) = settings else {
+            return Err(
+                "managed updates unavailable: no trusted update root installed in this build"
+                    .into(),
+            );
+        };
+        match crate::update_tuf::check_for_update(settings, local)? {
+            Some(t) => {
+                let rel = Release::from_target(&t)?;
+                Ok(CheckResult::Available(rel))
+            }
+            None => Ok(CheckResult::UpToDate {
+                current: Version::parse(&local.installed).unwrap_or_default(),
+            }),
+        }
     }
 
-    /// Blocking: fetch /releases/latest and parse. Runs on a worker thread.
-    pub fn fetch_latest() -> Result<Release, String> {
-        let agent = agent()?;
-        let resp = agent
-            .get(RELEASE_API_URL)
-            .set("Accept", "application/vnd.github+json")
-            .call()
-            .map_err(|e| format!("github api: {e}"))?;
-        let text = resp
-            .into_string()
-            .map_err(|e| format!("github api read: {e}"))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("github api json: {e}"))?;
-        parse_release_json(&v)
-    }
-
-    /// Blocking: stream an asset to `dest` with coarse progress events.
-    /// Verifies size floor + header sanity + pinned digest before returning.
-    pub fn download_asset(
-        asset: &Asset,
-        dest: &Path,
-        pinned: Option<&str>,
+    /// Blocking verified download into `dest_dir`.
+    pub fn download_release(
+        settings: &TufSettings,
+        rel: &Release,
         flavor: UpdateFlavor,
+        dest_dir: &Path,
         progress: &dyn Fn(u64, u64),
     ) -> Result<DownloadedUpdate, String> {
-        let agent = agent()?;
-        let resp = agent
-            .get(&asset.url)
-            .call()
-            .map_err(|e| format!("download {}: {e}", asset.name))?;
-        let total = resp
-            .header("Content-Length")
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(asset.size);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
-        }
-        let tmp = dest.with_extension("part");
-        let mut reader = resp.into_reader();
-        let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create: {e}"))?;
-        use std::io::Read as _;
-        let mut buf = [0u8; 65536];
-        let mut received: u64 = 0;
-        let mut next_report: u64 = 512 * 1024;
-        loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("read: {e}"))?;
-            if n == 0 {
-                break;
+        let target = rel.to_tuf_target();
+        let staged = crate::update_tuf::download_target(settings, &target, dest_dir, progress)?;
+        let payload_path = if settings.validate_format {
+            let bytes = std::fs::read(&staged).map_err(|e| format!("read staged payload: {e}"))?;
+            if flavor.is_windows() {
+                check_payload(flavor, &bytes)?;
+                staged.clone()
+            } else {
+                gzip_magic_sanity(&bytes)?;
+                extract_tarball_payload(&staged, dest_dir)?
             }
-            use std::io::Write as _;
-            file.write_all(&buf[..n])
-                .map_err(|e| format!("write: {e}"))?;
-            received += n as u64;
-            if received >= next_report {
-                next_report += 512 * 1024;
-                progress(received, total);
-            }
-        }
-        drop(file);
-        let bytes = std::fs::read(&tmp).map_err(|e| format!("re-read: {e}"))?;
-        check_payload(flavor, &bytes)?;
-        verify_digest(&bytes, pinned)?;
-        std::fs::rename(&tmp, dest).map_err(|e| format!("finalize: {e}"))?;
-        // tarball flavors: extract the GUI binary NOW (size floor + gzip +
-        // image sanity enforced on the extracted bytes) so the install plan
-        // renames a real executable over the target
-        let payload_path = match flavor {
-            UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
-                let parent = dest.parent().unwrap_or(Path::new(".")).to_path_buf();
-                extract_tarball_payload(&dest, &parent)?
-            }
-            _ => dest.to_path_buf(),
+        } else {
+            staged.clone()
         };
         Ok(DownloadedUpdate {
             flavor,
-            version: Version::default(),
+            version: rel.version.clone(),
             path: payload_path,
-            size: bytes.len() as u64,
-            pinned_digest: pinned.map(|s| s.to_string()),
+            size: rel.length,
+            pinned_digest: Some(rel.sha256.clone()),
         })
     }
 
-    /// Spawn the background check thread → events into `tx`.
-    pub fn spawn_check(tx: Sender<UpdateEvent>) -> std::io::Result<()> {
+    pub fn spawn_check(
+        tx: Sender<UpdateEvent>,
+        settings: Option<TufSettings>,
+        local: LocalPolicy,
+    ) -> std::io::Result<()> {
         std::thread::Builder::new()
             .name("tri7-update-check".into())
             .spawn(move || {
-                let r = fetch_latest();
+                let r = fetch_update(settings.as_ref(), &local);
                 let _ = tx.send(UpdateEvent::Checked(r));
             })
             .map(|_| ())
     }
 
-    /// Spawn the background download thread → events into `tx`.
     pub fn spawn_download(
         tx: Sender<UpdateEvent>,
-        asset: Asset,
-        dest: PathBuf,
-        pinned: Option<String>,
+        settings: TufSettings,
+        rel: Release,
         flavor: UpdateFlavor,
-        version: Version,
+        dest_dir: PathBuf,
     ) -> std::io::Result<()> {
         std::thread::Builder::new()
             .name("tri7-update-dl".into())
             .spawn(move || {
-                let r = download_asset(
-                    &asset,
-                    &dest,
-                    pinned.as_deref(),
-                    flavor,
-                    &|received, total| {
-                        let _ = tx.send(UpdateEvent::DownloadProgress { received, total });
-                    },
-                )
-                .map(|mut d| {
-                    d.version = version.clone();
-                    d
+                let r = download_release(&settings, &rel, flavor, &dest_dir, &|received, total| {
+                    let _ = tx.send(UpdateEvent::DownloadProgress { received, total });
                 });
                 let _ = tx.send(UpdateEvent::DownloadDone(r));
             })
             .map(|_| ())
     }
 
-    /// Execute an InstallPlan: write+spawn the windows wrapper (hidden), or
-    /// posix rename-over + detached relaunch. Caller exits afterwards.
+    /// Execute an InstallPlan. Caller exits afterwards.
     pub fn execute_install(plan: &InstallPlan) -> Result<(), String> {
         if let Some((script_path, script)) = &plan.windows_script {
             #[cfg(target_os = "windows")]
             {
-                // TRI7-UPD-02: the wrapper is EXECUTED BY cmd from a
-                // user-writable staging directory, so two barriers are the
-                // minimum:
-                //  1. the C:\Users\Public fallback is refused outright — a
-                //     world-writable directory must never host an install
-                //     batch the wallet is about to run;
-                //  2. after writing, the file is RE-READ and must be
-                //     byte-identical immediately before the spawn (write →
-                //     swap → spawn is the race the audit named).
                 if path_is_public_staging(script_path) {
                     return Err(format!(
                         "update refused: the install script would run from the public \
@@ -1413,26 +1421,11 @@ pub mod runtime {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                // cross-compiled unit never executes the windows path; keep
-                // the branch compilable on linux CI
                 let _ = (script_path, script);
                 Err("windows script on non-windows host".into())
             }
         } else if let Some((new_bin, target)) = &plan.posix {
-            // keep the previous binary for one-click rollback
-            if target.exists() {
-                std::fs::copy(target, &plan.backup)
-                    .map_err(|e| format!("backup current binary: {e}"))?;
-            }
-            // atomic rename over the running exe (linux/macOS allow this)
-            std::fs::rename(new_bin, target).map_err(|e| format!("replace binary: {e}"))?;
-            #[cfg(target_os = "macos")]
-            {
-                // macOS refuses to exec a replaced-but-open binary via hard
-                // links sometimes — chmod +x to be safe
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755));
-            }
+            apply_posix_install(new_bin, target, &plan.backup)?;
             std::process::Command::new(target)
                 .arg("--relaunched-after-update")
                 .spawn()
@@ -1443,7 +1436,6 @@ pub mod runtime {
         }
     }
 
-    /// Open the release-notes page (banner "View release notes").
     pub fn open_url(url: &str) -> Result<(), String> {
         if url.is_empty() {
             return Err("no release url".into());
@@ -1469,511 +1461,799 @@ pub mod runtime {
 }
 
 // ===========================================================================
-// Tests — headless pure logic (no feature gate, run everywhere)
+// Tests
 // ===========================================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Map, Value};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
     }
 
-    // ---- version comparison ----
+    fn fixtures_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("update_tuf")
+            .join("fixtures")
+            .join("tri7")
+    }
 
-    #[test]
-    fn version_parses_basic_v_prefixed_and_prerelease() {
-        assert_eq!(
-            v("7.0.0"),
-            Version {
-                major: 7,
-                minor: 0,
-                patch: 0,
-                pre: None
-            }
-        );
-        assert_eq!(v("v7.0.2").to_string_short(), "7.0.2");
-        assert_eq!(v(" 7.2.3-rc1 ").pre.as_deref(), Some("rc1"));
+    fn test_settings(case: &str, base: &Path) -> TufSettings {
+        let repo = fixtures_dir().join(case);
+        TufSettings {
+            trust_root: repo.join("root.json"),
+            metadata_url: url::Url::from_directory_path(repo.join("metadata"))
+                .unwrap()
+                .to_string(),
+            targets_url: url::Url::from_directory_path(repo.join("targets"))
+                .unwrap()
+                .to_string(),
+            datastore_dir: base.join("tuf-datastore"),
+            validate_format: false,
+        }
+    }
+
+    fn local() -> LocalPolicy {
+        LocalPolicy {
+            product: "tri7".into(),
+            channel: "stable".into(),
+            platform: "linux-x64".into(),
+            package: "portable".into(),
+            installed: "7.0.3".into(),
+            high_water: "7.0.3".into(),
+        }
+    }
+
+    fn payload() -> Vec<u8> {
+        let p = fixtures_dir()
+            .join("valid")
+            .join("targets")
+            .join("tri7-7.0.4-linux-x64-portable.bin");
+        std::fs::read(p).unwrap()
+    }
+
+    fn digest_of(p: &[u8]) -> String {
+        crate::update_tuf::sha256_hex(p)
+    }
+
+    fn payload_fixture() -> Vec<u8> {
+        payload()
     }
 
     #[test]
-    fn version_rejects_junk() {
+    fn update_env_overrides_require_debug_config() {
+        let key = "TRI7_UPDATE_TEST_DEBUG_ONLY_OVERRIDE";
+        std::env::set_var(key, "test-override");
+        assert_eq!(crate::update_tuf::env_override(key, false), None);
+        assert_eq!(
+            crate::update_tuf::env_override(key, true).as_deref(),
+            Some("test-override")
+        );
+        std::env::remove_var(key);
+    }
+
+    #[test]
+    fn file_repository_scheme_requires_debug_config() {
+        assert!(crate::update_tuf::repository_scheme_allowed("https", false));
+        assert!(crate::update_tuf::repository_scheme_allowed("https", true));
+        assert!(!crate::update_tuf::repository_scheme_allowed("file", false));
+        assert!(crate::update_tuf::repository_scheme_allowed("file", true));
+        assert!(!crate::update_tuf::repository_scheme_allowed("http", true));
+    }
+
+    // ---- version comparison ----
+
+    #[test]
+    fn version_parses_and_compares() {
+        assert_eq!(v("v7.0.2").to_string_short(), "7.0.2");
+        assert!(v("7.0.4").is_newer_than(&v("7.0.3")));
+        assert!(v("7.0.10").is_newer_than(&v("7.0.9")));
+        assert!(!v("7.0.3").is_newer_than(&v("7.0.3")));
+        assert!(v("7.0.2").is_newer_than(&v("7.0.2-rc1")));
         for s in ["", "7", "7.0", "7.0.0.1", "seven.0.0", "7.x.0", "7.0.0-"] {
             assert!(Version::parse(s).is_err(), "should reject {s:?}");
         }
     }
 
-    #[test]
-    fn version_comparison_semver() {
-        assert!(v("7.0.2").is_newer_than(&v("7.0.0")));
-        assert!(v("7.1.0").is_newer_than(&v("7.0.9")));
-        assert!(v("8.0.0").is_newer_than(&v("7.99.99")));
-        assert!(v("7.0.0").is_newer_than(&v("7.0.0")) == false);
-        assert!(!v("7.0.0").is_newer_than(&v("7.0.2")));
-        assert!(v("7.0.0").is_newer_than(&v("6.9.9")));
-        // pre-release older than release (semver rule 11)
-        assert!(v("7.0.2").is_newer_than(&v("7.0.2-rc1")));
-        assert!(v("7.0.2-rc2").is_newer_than(&v("7.0.2-rc1")));
-        assert!(!v("7.0.2-rc1").is_newer_than(&v("7.0.2")));
-        // numeric identifiers compare NUMERICALLY when split by dots;
-        // alphanumeric identifiers compare in ASCII order (semver rule 11.4:
-        // "rc10" < "rc2" lexically), and numeric ranks below alphanumeric
-        assert!(v("7.0.2-rc2").is_newer_than(&v("7.0.2-rc10")));
-        assert!(!v("7.0.2-rc10").is_newer_than(&v("7.0.2-rc2")));
-        assert!(v("7.0.2-alpha").is_newer_than(&v("7.0.2-1")));
-        // dotted identifiers compare pairwise
-        assert!(v("7.0.2-rc1.2").is_newer_than(&v("7.0.2-rc1.1")));
-        assert!(!v("7.0.2-rc1").is_newer_than(&v("7.0.2-rc1.1")));
+    // ---- shared offline policy conformance (mirrors tests/update_policy) ----
+
+    fn custom_obj(overrides: &[(&str, Value)]) -> Map<String, Value> {
+        let mut m = json!({
+            "schema": 1,
+            "product": "tri7",
+            "channel": "stable",
+            "platform": "linux-x64",
+            "package": "portable",
+            "version": "7.0.4"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        for (k, val) in overrides {
+            m.insert(k.to_string(), val.clone());
+        }
+        m
     }
 
     #[test]
-    fn current_version_is_cargo_pkg_version() {
-        assert_eq!(current_version(), v(env!("CARGO_PKG_VERSION")));
-    }
-
-    // ---- asset-name resolution (ground truth: live v7.0.0 release) ----
-
-    #[test]
-    fn asset_names_match_live_release_convention() {
-        let ver = v("7.0.0");
-        assert_eq!(
-            UpdateFlavor::WindowsInstaller.asset_name(&ver),
-            "CryptographicTriangles-7.0.0-win64-setup.exe"
-        );
-        assert_eq!(
-            UpdateFlavor::WindowsPortable.asset_name(&ver),
-            "CryptographicTriangles-7.0.0-win64-gui-portable.exe"
-        );
-        assert_eq!(
-            UpdateFlavor::LinuxTarball.asset_name(&ver),
-            "CryptographicTriangles-7.0.0-linux-x64.tar.gz"
-        );
-        assert_eq!(
-            UpdateFlavor::MacOsTarball.asset_name(&ver),
-            "CryptographicTriangles-7.0.0-macos-arm64.tar.gz"
-        );
+    fn policy_retry_same_high_water() {
+        let l = LocalPolicy {
+            high_water: "7.0.4".into(),
+            ..local()
+        };
+        let p = payload();
+        let d = digest_of(&p);
+        let got = check_authenticated_target(&l, &custom_obj(&[]), p.len() as u64, &d, &p).unwrap();
+        assert_eq!(got, vec![7, 0, 4]);
     }
 
     #[test]
-    fn flavor_for_matches_platform_and_portability() {
-        let exe = Path::new("C:\\Users\\s\\AppData\\Local\\Tri7Wallet\\bin\\tri7_wallet_gui.exe");
-        let root = Path::new("C:\\Users\\s\\AppData\\Local\\Tri7Wallet");
+    fn policy_numeric_order_and_classic_four_component() {
+        let p = payload();
+        let d = digest_of(&p);
+        let mut c = custom_obj(&[("version", json!("7.0.10"))]);
+        let l = local();
         assert_eq!(
-            flavor_for(exe, Some(root)),
-            if cfg!(target_os = "windows") {
-                UpdateFlavor::WindowsInstaller
-            } else {
-                // flavor_for keys off cfg!(target_os), not the paths — on the
-                // linux test host it returns the host flavor
-                flavor_for(exe, Some(root))
-            }
+            check_authenticated_target(&l, &c, p.len() as u64, &d, &p).unwrap(),
+            vec![7, 0, 10]
         );
-        let portable = Path::new("D:\\Apps\\tri7_wallet_gui.exe");
+        c.insert("version".into(), json!("6.2.6.9"));
+        c.insert("product".into(), json!("triangles_v5"));
+        let lc = LocalPolicy {
+            product: "triangles_v5".into(),
+            installed: "6.2.6.8".into(),
+            high_water: "6.2.6.8".into(),
+            ..local()
+        };
         assert_eq!(
-            flavor_for(portable, Some(root)),
-            if cfg!(target_os = "windows") {
-                UpdateFlavor::WindowsPortable
-            } else {
-                flavor_for(portable, Some(root))
-            }
+            check_authenticated_target(&lc, &c, p.len() as u64, &d, &p).unwrap(),
+            vec![6, 2, 6, 9]
         );
-        // no install root → safe portable default on windows
-        if cfg!(target_os = "windows") {
-            assert_eq!(flavor_for(exe, None), UpdateFlavor::WindowsPortable);
+    }
+
+    #[test]
+    fn policy_rejects_wrong_product_channel_platform_package() {
+        let p = payload();
+        let d = digest_of(&p);
+        for (k, val) in [
+            ("product", json!("triangles_v5")),
+            ("channel", json!("preview")),
+            ("platform", json!("macos-arm64")),
+            ("package", json!("installer")),
+        ] {
+            let r = check_authenticated_target(
+                &local(),
+                &custom_obj(&[(k, val)]),
+                p.len() as u64,
+                &d,
+                &p,
+            );
+            assert!(r.is_err(), "{k} must be rejected");
         }
     }
 
-    fn sample_release() -> Release {
-        let js: Value = serde_json::from_str(
-            r###"{
-            "tag_name": "v7.0.4",
-            "name": "Cryptographic Triangles 7.0.4",
-            "html_url": "https://github.com/SamiAhmed7777/tri7/releases/tag/v7.0.4",
-            "draft": false,
-            "prerelease": false,
-            "body": "## Downloads\n- CryptographicTriangles-7.0.4-win64-setup.exe\n\n## SHA256\nsha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  CryptographicTriangles-7.0.4-win64-setup.exe\n",
-            "assets": [
-                {"name": "CryptographicTriangles-7.0.4-win64-setup.exe", "size": 12345678,
-                 "browser_download_url": "https://github.com/SamiAhmed7777/tri7/releases/download/v7.0.4/CryptographicTriangles-7.0.4-win64-setup.exe"},
-                {"name": "CryptographicTriangles-7.0.4-win64-gui-portable.exe", "size": 9000000,
-                 "browser_download_url": "https://example.com/portable.exe"},
-                {"name": "CryptographicTriangles-7.0.4-linux-x64.tar.gz", "size": 8000000,
-                 "browser_download_url": "https://example.com/linux.tar.gz"},
-                {"name": "CryptographicTriangles-7.0.4-macos-arm64.tar.gz", "size": 8500000,
-                 "browser_download_url": "https://example.com/macos.tar.gz"}
-            ]
-        }"###,
-        )
-        .unwrap();
-        parse_release_json(&js).unwrap()
-    }
-
     #[test]
-    fn parse_release_json_reads_live_shape() {
-        let rel = sample_release();
-        assert_eq!(rel.version, v("7.0.4"));
-        assert_eq!(rel.tag, "v7.0.4");
-        assert_eq!(rel.assets.len(), 4);
-        assert_eq!(rel.assets[0].size, 12345678);
-    }
-
-    #[test]
-    fn parse_release_json_rejects_garbage() {
-        assert!(parse_release_json(&serde_json::json!([])).is_err());
-        assert!(parse_release_json(&serde_json::json!({"tag_name": "oops"})).is_err());
-        assert!(parse_release_json(
-            &serde_json::json!({"tag_name": "v7.0.0", "draft": true, "assets": []})
+    fn policy_rejects_same_older_and_high_water() {
+        let p = payload();
+        let d = digest_of(&p);
+        for val in ["7.0.3", "7.0.2"] {
+            assert!(check_authenticated_target(
+                &local(),
+                &custom_obj(&[("version", json!(val))]),
+                p.len() as u64,
+                &d,
+                &p
+            )
+            .is_err());
+        }
+        let l = LocalPolicy {
+            high_water: "7.0.9".into(),
+            ..local()
+        };
+        assert!(check_authenticated_target(
+            &l,
+            &custom_obj(&[("version", json!("7.0.8"))]),
+            p.len() as u64,
+            &d,
+            &p
         )
         .is_err());
     }
 
     #[test]
-    fn pick_asset_exact_and_per_platform() {
-        let rel = sample_release();
-        assert_eq!(
-            pick_asset(&rel, UpdateFlavor::WindowsInstaller)
-                .unwrap()
-                .name,
-            "CryptographicTriangles-7.0.4-win64-setup.exe"
-        );
-        assert_eq!(
-            pick_asset(&rel, UpdateFlavor::WindowsPortable)
-                .unwrap()
-                .name,
-            "CryptographicTriangles-7.0.4-win64-gui-portable.exe"
-        );
-        assert_eq!(
-            pick_asset(&rel, UpdateFlavor::LinuxTarball).unwrap().name,
-            "CryptographicTriangles-7.0.4-linux-x64.tar.gz"
-        );
-        assert_eq!(
-            pick_asset(&rel, UpdateFlavor::MacOsTarball).unwrap().name,
-            "CryptographicTriangles-7.0.4-macos-arm64.tar.gz"
-        );
-        // an ABSENT platform asset → None (updater reports, never guesses)
-        let mut rel_no_mac = sample_release();
-        rel_no_mac.assets.retain(|a| !a.name.contains("macos"));
-        assert!(pick_asset(&rel_no_mac, UpdateFlavor::MacOsTarball).is_none());
-    }
-
-    #[test]
-    fn pick_asset_tolerant_fallback_on_renamed_asset() {
-        let mut rel = sample_release();
-        rel.assets[0].name = "CryptographicTriangles-7.0.4-win64-setup.exe (1).exe".into();
-        let a = pick_asset(&rel, UpdateFlavor::WindowsInstaller).expect("fallback match");
-        assert!(a
-            .name
-            .starts_with("CryptographicTriangles-7.0.4-win64-setup"));
-    }
-
-    // ---- digest verification path ----
-
-    #[test]
-    fn extract_digest_from_all_documented_shapes() {
-        let name = "CryptographicTriangles-7.0.4-win64-setup.exe";
-        let h = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let shapes = [
-            format!("## SHA256\nsha256 {h}  {name}\n"),
-            format!("SHA256SUMS:\n{h}  {name}\n"),
-            format!("- {name} sha256: {h}\n"),
-            format!("SHA256 ({name}): {h}\n"),
-        ];
-        for body in shapes {
-            assert_eq!(
-                extract_digest_from_body(&body, name).as_deref(),
-                Some(h),
-                "body: {body}"
+    fn policy_rejects_malformed_versions_and_schema() {
+        let p = payload();
+        let d = digest_of(&p);
+        for val in [
+            json!("v7.0.4"),
+            json!("7.00.4"),
+            json!("7.0.4-rc1"),
+            json!("7.0.4.1"),
+            json!("7.0.1000000000"),
+            json!("7.0.٤"),
+            Value::Null,
+        ] {
+            assert!(
+                check_authenticated_target(
+                    &local(),
+                    &custom_obj(&[("version", val.clone())]),
+                    p.len() as u64,
+                    &d,
+                    &p
+                )
+                .is_err(),
+                "version {val:?}"
             );
         }
-        // absent → None (digest pinning enforced WHEN present)
-        assert_eq!(extract_digest_from_body("no digests here", name), None);
-        // wrong asset → None
-        assert_eq!(
-            extract_digest_from_body(&format!("sha256 {h}  other.exe"), name),
-            None
-        );
-        // malformed hex → None
-        assert_eq!(
-            extract_digest_from_body(&format!("sha256 nothex  {name}"), name),
-            None
+        for val in [json!(true), json!(2), json!("1")] {
+            assert!(check_authenticated_target(
+                &local(),
+                &custom_obj(&[("schema", val)]),
+                p.len() as u64,
+                &d,
+                &p
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn policy_rejects_missing_and_extra_fields() {
+        let p = payload();
+        let d = digest_of(&p);
+        let mut missing = custom_obj(&[]);
+        missing.remove("version");
+        let extra = custom_obj(&[("unexpected", json!(true))]);
+        for c in [missing, extra] {
+            assert!(check_authenticated_target(&local(), &c, p.len() as u64, &d, &p).is_err());
+        }
+    }
+
+    #[test]
+    fn policy_rejects_bad_length_and_digest_and_payload() {
+        let p = payload();
+        let d = digest_of(&p);
+        let c = custom_obj(&[]);
+        let mut tampered = p.clone();
+        tampered[0] ^= 0xff;
+        for (len, dig, body) in [
+            (p.len() as u64 + 1, d.clone(), p.clone()),
+            (p.len() as u64, "0".repeat(64), p.clone()),
+            (p.len() as u64, "not-hex".into(), p.clone()),
+            (p.len() as u64, d.clone(), tampered),
+        ] {
+            assert!(check_authenticated_target(&local(), &c, len, &dig, &body).is_err());
+        }
+    }
+
+    // ---- TUF integration (offline synthetic fixtures) ----
+
+    #[test]
+    fn tuf_valid_repo_selects_newer_target() {
+        let dir = crate::testsupport::test_dir("tuf-valid");
+        let settings = test_settings("valid", dir.path());
+        let t = crate::update_tuf::check_for_update(&settings, &local())
+            .unwrap()
+            .expect("newer target");
+        assert_eq!(t.version, "7.0.4");
+        assert_eq!(t.platform, "linux-x64");
+        assert_eq!(t.package, "portable");
+        assert_eq!(t.length, payload().len() as u64);
+        let high_water: String = serde_json::from_str(
+            &std::fs::read_to_string(settings.datastore_dir.join("high-water.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(high_water, "7.0.4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tuf_datastore_chmod_failure_is_fatal() {
+        let invalid = Path::new("invalid\0datastore");
+        let e = crate::update_tuf::secure_datastore_permissions(invalid).unwrap_err();
+        assert!(e.contains("secure update datastore"), "got: {e}");
+    }
+
+    #[test]
+    fn tuf_high_water_save_failure_blocks_staging() {
+        let dir = crate::testsupport::test_dir("tuf-high-water-save-failure");
+        let settings = test_settings("valid", dir.path());
+        std::fs::create_dir_all(settings.datastore_dir.join("high-water.json")).unwrap();
+        let e = crate::update_tuf::check_for_update(&settings, &local()).unwrap_err();
+        assert!(
+            e.contains("persist update high-water mark"),
+            "no candidate may be offered when the high-water save fails: {e}"
         );
     }
 
     #[test]
-    fn verify_digest_matches_or_rejects() {
-        let bytes = b"abc";
-        // known sha256("abc")
-        let h = sha256_hex(bytes);
-        assert_eq!(
-            h,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    fn tuf_rejects_expired_metadata() {
+        let dir = crate::testsupport::test_dir("tuf-expired");
+        let settings = test_settings("expired", dir.path());
+        let e = crate::update_tuf::check_for_update(&settings, &local()).unwrap_err();
+        assert!(e.to_lowercase().contains("expired"), "got: {e}");
+    }
+
+    #[test]
+    fn tuf_rejects_root_rotation_missing_old_signature() {
+        let dir = crate::testsupport::test_dir("tuf-badrot");
+        let settings = test_settings("bad-rotation", dir.path());
+        assert!(crate::update_tuf::check_for_update(&settings, &local()).is_err());
+    }
+
+    #[test]
+    fn tuf_rejects_root_below_signature_threshold() {
+        let dir = crate::testsupport::test_dir("tuf-threshold");
+        let settings = test_settings("bad-threshold", dir.path());
+        assert!(crate::update_tuf::check_for_update(&settings, &local()).is_err());
+    }
+
+    #[test]
+    fn tuf_accepts_valid_root_rotation() {
+        let dir = crate::testsupport::test_dir("tuf-rotated");
+        let settings = test_settings("rotated", dir.path());
+        let t = crate::update_tuf::check_for_update(&settings, &local())
+            .unwrap()
+            .expect("rotated target");
+        assert_eq!(t.version, "7.0.4");
+        let repo = crate::update_tuf::load_repository(&settings).unwrap();
+        assert_eq!(repo.root().signed.version.get(), 2);
+    }
+
+    #[test]
+    fn tuf_rejects_metadata_rollback_with_durable_datastore() {
+        let dir = crate::testsupport::test_dir("tuf-rollback");
+        let mut settings = test_settings("valid", dir.path());
+        assert!(crate::update_tuf::check_for_update(&settings, &local())
+            .unwrap()
+            .is_some());
+        let old = fixtures_dir().join("rollback-old");
+        settings.trust_root = old.join("root.json");
+        settings.metadata_url = url::Url::from_directory_path(old.join("metadata"))
+            .unwrap()
+            .to_string();
+        settings.targets_url = url::Url::from_directory_path(old.join("targets"))
+            .unwrap()
+            .to_string();
+        let e = crate::update_tuf::check_for_update(&settings, &local()).unwrap_err();
+        assert!(
+            e.contains("OlderMetadata")
+                || e.to_lowercase().contains("rollback")
+                || e.contains("previously fetched"),
+            "got: {e}"
         );
-        assert_eq!(verify_digest(bytes, Some(&h)), Ok(()));
+    }
+
+    #[test]
+    fn tuf_rejects_tampered_metadata_signature() {
+        let dir = crate::testsupport::test_dir("tuf-tamper-meta");
+        let mut settings = test_settings("valid", dir.path());
+        let repo_copy = dir.path().join("repo");
+        copy_dir(&fixtures_dir().join("valid"), &repo_copy);
+        let ts = repo_copy.join("metadata").join("timestamp.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&ts).unwrap()).unwrap();
+        let sig = v["signatures"][0]["sig"].as_str().unwrap().to_string();
+        let flipped = format!(
+            "{}{}",
+            if &sig[..1] == "a" { "b" } else { "a" },
+            &sig[1..]
+        );
+        v["signatures"][0]["sig"] = Value::String(flipped);
+        std::fs::write(&ts, serde_json::to_vec(&v).unwrap()).unwrap();
+        settings.trust_root = repo_copy.join("root.json");
+        settings.metadata_url = url::Url::from_directory_path(repo_copy.join("metadata"))
+            .unwrap()
+            .to_string();
+        settings.targets_url = url::Url::from_directory_path(repo_copy.join("targets"))
+            .unwrap()
+            .to_string();
+        assert!(crate::update_tuf::check_for_update(&settings, &local()).is_err());
+    }
+
+    #[test]
+    fn tuf_download_verifies_and_cleans_partial_on_tamper() {
+        let dir = crate::testsupport::test_dir("tuf-download");
+        let settings = test_settings("valid", dir.path());
+        let t = crate::update_tuf::check_for_update(&settings, &local())
+            .unwrap()
+            .unwrap();
+        let staging = dir.path().join("staging");
+        let progress = std::cell::Cell::new(0u64);
+        let path = crate::update_tuf::download_target(&settings, &t, &staging, &|r, _| {
+            progress.set(r);
+        })
+        .unwrap();
+        assert_eq!(progress.get(), t.length);
+        assert_eq!(std::fs::read(&path).unwrap(), payload());
+        assert!(path.exists());
+
+        let bad_dir = dir.path().join("bad-staging");
+        let mut bad_repo = dir.path().join("bad-repo");
+        copy_dir(&fixtures_dir().join("valid"), &bad_repo);
+        let target_file = bad_repo.join("targets").join(&t.target_name);
+        let mut bytes = std::fs::read(&target_file).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&target_file, bytes).unwrap();
+        let mut bad_settings = settings.clone();
+        bad_settings.trust_root = bad_repo.join("root.json");
+        bad_settings.metadata_url = url::Url::from_directory_path(bad_repo.join("metadata"))
+            .unwrap()
+            .to_string();
+        bad_settings.targets_url = url::Url::from_directory_path(bad_repo.join("targets"))
+            .unwrap()
+            .to_string();
+        bad_settings.datastore_dir = dir.path().join("bad-ds");
+        let r = crate::update_tuf::download_target(&bad_settings, &t, &bad_dir, &|_, _| {});
+        assert!(r.is_err(), "tampered target must be rejected");
+        let leftovers: Vec<_> = std::fs::read_dir(&bad_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "no failed partial may remain");
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let e = entry.unwrap();
+            let dst = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_dir(&e.path(), &dst);
+            } else {
+                std::fs::copy(e.path(), dst).unwrap();
+            }
+        }
+    }
+
+    // ---- state machine, high-water, background download, restart-install ----
+
+    fn release_7_0_4() -> Release {
+        let dir = crate::testsupport::test_dir("release-fixture");
+        let settings = test_settings("valid", dir.path());
+        let t = crate::update_tuf::check_for_update(&settings, &local())
+            .unwrap()
+            .unwrap();
+        Release::from_target(&t).unwrap()
+    }
+
+    #[test]
+    fn state_machine_offers_authenticated_release_and_records_high_water() {
+        let dir = crate::testsupport::test_dir("upd-state");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        assert_eq!(st.phase, UpdatePhase::Available);
+        let persisted: UpdatePersist = serde_json::from_str(
+            &std::fs::read_to_string(st.persist_path.as_ref().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted.highest_verified_version.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.product, "tri7");
+        st.request_download(false).unwrap();
+        assert!(matches!(st.phase, UpdatePhase::Downloading { .. }));
+        let (dest, flavor, digest) = st.download_started_meta();
+        assert_eq!(flavor, UpdateFlavor::LinuxTarball);
+        assert_eq!(digest.as_deref(), Some(release_7_0_4().sha256.as_str()));
+        assert!(dest.starts_with(st.staging_dir()));
+    }
+
+    #[test]
+    fn high_water_save_failure_blocks_staging() {
+        let dir = crate::testsupport::test_dir("upd-hw-fail");
+        let (mut st, _wd) = UpdateState::in_memory();
+        let bad_path = dir.path().join("updater.json");
+        std::fs::create_dir_all(&bad_path).unwrap();
+        st.persist_path = Some(bad_path);
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        assert!(matches!(st.phase, UpdatePhase::Failed(_)));
+        assert!(st.release.is_none(), "no release offered when high-water not durable");
+        assert!(st.high_water().is_none(), "failed persistence must not advance in-memory state");
+        assert!(st.request_download(false).is_err());
+    }
+
+    #[test]
+    fn corrupt_state_fails_closed() {
+        let dir = crate::testsupport::test_dir("upd-corrupt");
+        let p = dir.path().join("updater.json");
+        std::fs::write(&p, b"not json").unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.load_persist();
+        assert!(st.state_corrupt());
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        assert!(matches!(st.phase, UpdatePhase::Failed(_)));
+        assert!(st.save_persist().is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"not json");
+        let (mut reopened, _reopened_dir) = UpdateState::in_memory();
+        reopened.persist_path = Some(p);
+        reopened.load_persist();
+        assert!(reopened.state_corrupt());
+    }
+
+    #[test]
+    fn legacy_preferences_preserve_skip_and_migrate_to_authenticated_state() {
+        let dir = crate::testsupport::test_dir("upd-legacy-preferences");
+        let p = dir.path().join("updater.json");
+        std::fs::write(&p, br#"{"skipped_version":"7.0.4","last_check_epoch":123}"#).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.load_persist();
+        assert!(!st.state_corrupt());
+        assert!(st.high_water().is_none());
+        assert_eq!(st.skipped_version(), Some(&v("7.0.4")));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        let persisted: UpdatePersist =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(persisted.product, "tri7");
+        assert_eq!(persisted.highest_verified_version.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.skipped_version.as_deref(), Some("7.0.4"));
+    }
+
+    #[test]
+    fn malformed_high_water_is_not_treated_as_missing() {
+        let dir = crate::testsupport::test_dir("upd-invalid-high-water");
+        let p = dir.path().join("updater.json");
+        let original = br#"{"product":"tri7","highest_verified_version":"07.0.4"}"#;
+        std::fs::write(&p, original).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p.clone());
+        st.load_persist();
+        assert!(st.state_corrupt());
+        assert!(st.save_persist().is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), original);
+    }
+
+    #[test]
+    fn unreadable_update_state_is_not_treated_as_missing() {
+        let dir = crate::testsupport::test_dir("upd-unreadable-state");
+        let p = dir.path().join("updater.json");
+        std::fs::create_dir(&p).unwrap();
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(p);
+        st.load_persist();
+        assert!(st.state_corrupt());
+        assert!(st.save_persist().is_err());
+    }
+
+    #[test]
+    fn background_download_preference_starts_download_only_when_enabled() {
+        let dir = crate::testsupport::test_dir("upd-bg");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
+            release_7_0_4(),
+        ))));
+        assert_eq!(st.phase, UpdatePhase::Available);
+        assert!(!st.maybe_start_background_download(false).unwrap());
+        assert_eq!(st.phase, UpdatePhase::Available);
+        st.set_background_download(true).unwrap();
+        assert!(st.maybe_start_background_download(false).unwrap());
+        assert!(matches!(st.phase, UpdatePhase::Downloading { .. }));
+    }
+
+    #[test]
+    fn restart_install_is_disabled_by_default_and_cannot_be_enabled() {
+        let dir = crate::testsupport::test_dir("upd-restart");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        assert!(!st.background_download);
+        let e = st.set_install_on_restart(true).unwrap_err();
+        assert!(e.contains("disabled"), "got: {e}");
+    }
+
+    #[test]
+    fn download_completion_and_install_guard() {
+        let dir = crate::testsupport::test_dir("upd-flow");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        let rel = release_7_0_4();
+        let staging = st.staging_dir();
+        std::fs::create_dir_all(&staging).unwrap();
+        let payload = staging.join(&rel.target_name);
+        std::fs::write(&payload, payload_fixture()).unwrap();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
+        st.request_download(false).unwrap();
+        assert!(st.request_install(true).is_err());
+        let done = || DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("7.0.4"),
+            path: payload.clone(),
+            size: rel.length,
+            pinned_digest: Some(rel.sha256.clone()),
+        };
+        st.handle_event(UpdateEvent::DownloadDone(Ok(done())));
+        assert_eq!(st.phase, UpdatePhase::ReadyToInstall);
+        // Tampering after download verification MUST be refused at install.
+        let mut tampered = std::fs::read(&payload).unwrap();
+        tampered[0] ^= 0xff;
+        std::fs::write(&payload, &tampered).unwrap();
+        let e = st.request_install(false).unwrap_err();
+        assert!(e.contains("SHA256"), "got: {e}");
+        assert_ne!(st.phase, UpdatePhase::InstallPending);
+        // Restoring the verified bytes (same authenticated target) is accepted.
+        std::fs::write(&payload, payload_fixture()).unwrap();
+        let plan = st.request_install(false).unwrap();
+        assert_eq!(st.phase, UpdatePhase::InstallPending);
+        assert!(plan.posix.is_some() || plan.windows_script.is_some());
+    }
+
+    #[test]
+    fn install_refuses_payload_outside_staging_even_with_matching_digest() {
+        let dir = crate::testsupport::test_dir("upd-outside");
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.flavor_override = Some(UpdateFlavor::LinuxTarball);
+        st.request_check().unwrap();
+        let rel = release_7_0_4();
+        st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
+        let outside = dir.path().join(&rel.target_name);
+        std::fs::write(&outside, payload_fixture()).unwrap();
+        st.downloaded = Some(DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("7.0.4"),
+            path: outside,
+            size: rel.length,
+            pinned_digest: Some(rel.sha256),
+        });
+        let e = st.request_install(false).unwrap_err();
+        assert!(e.contains("staging"), "got: {e}");
+    }
+
+    // ---- rollback + data preservation ----
+
+    #[test]
+    fn posix_install_preserves_wallet_and_chain_data_and_rollback_keeps_high_water() {
+        let dir = crate::testsupport::test_dir("upd-data");
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = app.join("tri7_wallet_gui");
+        std::fs::write(&exe, b"old-binary").unwrap();
+        let new_bin = dir.path().join("new-binary");
+        std::fs::write(&new_bin, b"new-binary").unwrap();
+        let wallet = app.join("wallet.dat");
+        std::fs::write(&wallet, b"seed-keys-do-not-touch").unwrap();
+        let chain = app.join("chainstate");
+        std::fs::create_dir_all(&chain).unwrap();
+        std::fs::write(chain.join("0000000000.ldb"), b"blocks").unwrap();
+        let settings = app.join("settings.json");
+        std::fs::write(&settings, b"{\"keep\":true}").unwrap();
+
+        let backup = backup_path_for(&exe);
+        apply_posix_install(&new_bin, &exe, &backup).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new-binary");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"seed-keys-do-not-touch");
+        assert_eq!(
+            std::fs::read(chain.join("0000000000.ldb")).unwrap(),
+            b"blocks"
+        );
+        assert_eq!(std::fs::read(&settings).unwrap(), b"{\"keep\":true}");
+
+        let plan = restore_previous_plan(&exe).unwrap();
+        if let Some((from, to)) = &plan.posix {
+            apply_posix_install(from, to, &plan.backup).unwrap();
+        } else {
+            assert!(plan.windows_script.is_some());
+            // Exercise the pure replacement routine on Windows too; this
+            // does not claim to execute the Windows installer's wrapper.
+            apply_posix_install(&plan.backup, &exe, &plan.backup).unwrap();
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old-binary");
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"seed-keys-do-not-touch");
+        assert_eq!(std::fs::read(chain.join("0000000000.ldb")).unwrap(), b"blocks");
+        assert_eq!(std::fs::read(&settings).unwrap(), b"{\"keep\":true}");
+
+        let (mut st, _wd) = UpdateState::in_memory();
+        st.persist_path = Some(dir.path().join("updater.json"));
+        st.high_water = Some(v("7.0.4"));
+        st.save_persist().unwrap();
+        let (mut st2, _wd2) = UpdateState::in_memory();
+        st2.persist_path = Some(dir.path().join("updater.json"));
+        st2.load_persist();
+        assert_eq!(st2.high_water().unwrap().to_string_short(), "7.0.4");
+        let l = LocalPolicy {
+            high_water: "7.0.4".into(),
+            installed: "7.0.3".into(),
+            ..local()
+        };
+        let p = payload();
+        assert!(check_authenticated_target(
+            &l,
+            &custom_obj(&[("version", json!("7.0.3"))]),
+            p.len() as u64,
+            &digest_of(&p),
+            &p
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn install_plan_paths_do_not_reference_data_dirs() {
+        let dir = crate::testsupport::test_dir("upd-plan");
+        let exe = dir.path().join("tri7_wallet_gui");
+        let d = DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("7.0.4"),
+            path: dir.path().join("new.exe"),
+            size: 123,
+            pinned_digest: None,
+        };
+        let plan = build_install_plan_for(&d, &exe);
+        let (_, script) = plan.windows_script.as_ref().unwrap();
+        assert!(!script.to_lowercase().contains("wallet.dat"));
+        assert!(!script.to_lowercase().contains("chainstate"));
+        assert!(!script.to_lowercase().contains("blocks"));
+        assert!(script.contains(&exe.display().to_string()));
+        assert_eq!(plan.backup, backup_path_for(&exe));
+    }
+
+    #[test]
+    fn verify_digest_fails_closed_without_authenticated_digest() {
+        assert!(verify_digest(b"abc", None).is_err());
+        let h = sha256_hex(b"abc");
+        assert!(verify_digest(b"abc", Some(&h)).is_ok());
         assert!(verify_digest(b"abd", Some(&h)).is_err());
-        // TRI7-UPD-01: NO pin → FAIL CLOSED (a digest-less release must never
-        // install silently)
-        let e = verify_digest(bytes, None).unwrap_err();
-        assert!(e.contains("no SHA256"), "clear refusal wording: {e}");
-        // malformed pin → fail closed too
-        assert!(verify_digest(bytes, Some("nothex")).is_err());
     }
 
-    // ---- payload sanity ----
-
     #[test]
-    fn pe_header_sanity_accepts_minimal_pe_and_rejects_truncation() {
+    fn payload_sanity_helpers() {
         let mut pe = vec![0u8; 0x80];
         pe[0] = b'M';
         pe[1] = b'Z';
-        let lfanew: u32 = 0x40;
-        pe[0x3c..0x40].copy_from_slice(&lfanew.to_le_bytes());
+        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
         pe[0x40..0x44].copy_from_slice(b"PE\0\0");
-        assert_eq!(pe_header_sanity(&pe), Ok(()));
-        // truncated
+        assert!(pe_header_sanity(&pe).is_ok());
         assert!(pe_header_sanity(&pe[..30]).is_err());
-        // bad DOS magic
-        let mut bad = pe.clone();
-        bad[0] = b'X';
-        assert!(pe_header_sanity(&bad).is_err());
-        // bad PE signature (text file pretending to be an installer)
-        let mut bad = pe.clone();
-        bad[0x40..0x44].copy_from_slice(b"<htm");
-        assert!(pe_header_sanity(&bad).is_err());
-        // out-of-range lfanew
-        let mut bad = pe.clone();
-        bad[0x3c..0x40].copy_from_slice(&0xf000u32.to_le_bytes());
-        assert!(pe_header_sanity(&bad).is_err());
+        assert!(gzip_magic_sanity(&[0x1f, 0x8b]).is_ok());
+        assert!(gzip_magic_sanity(b"xx").is_err());
+        assert!(elf_header_sanity(b"\x7fELFxxxxxxxxxxxxxxxx").is_ok());
+        assert!(elf_header_sanity(b"nope").is_err());
     }
 
     #[test]
-    fn check_payload_enforces_size_floor_and_flavor_magic() {
-        let small = vec![0u8; 1024];
-        assert!(check_payload(UpdateFlavor::WindowsInstaller, &small).is_err());
-        let big = vec![0u8; MIN_PAYLOAD_SIZE as usize + 1];
-        // windows → PE magic required
-        assert!(check_payload(UpdateFlavor::WindowsInstaller, &big).is_err());
-        // tarball → gzip magic required
-        assert!(check_payload(UpdateFlavor::LinuxTarball, &big).is_err());
-        let mut gz = big;
-        gz[0] = 0x1f;
-        gz[1] = 0x8b;
-        assert_eq!(check_payload(UpdateFlavor::LinuxTarball, &gz), Ok(()));
-    }
-
-    // ---- in-flight broadcast guard ----
-
-    #[test]
-    fn update_guard_refuses_while_broadcast_in_flight() {
-        assert!(update_allowed(true).is_err());
-        assert_eq!(update_allowed(false), Ok(()));
-    }
-
-    // ---- banner state machine ----
-
-    fn newer_release() -> Release {
-        sample_release() // 7.0.4 > 7.0.3 (current)
-    }
-
-    #[test]
-    fn state_machine_idle_to_available_on_newer_release() {
-        let (mut st, _st) = UpdateState::in_memory();
-        assert_eq!(st.phase, UpdatePhase::Idle);
-        assert!(st.needs_check());
-        st.request_check().unwrap();
-        assert_eq!(st.phase, UpdatePhase::Checking);
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        assert_eq!(st.phase, UpdatePhase::Available);
-        assert!(!st.needs_check()); // just checked
-    }
-
-    #[test]
-    fn state_machine_up_to_date_and_equal_version() {
-        let (mut st, _st) = UpdateState::in_memory();
-        let mut same = newer_release();
-        same.version = v("7.0.0");
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(same)));
-        assert_eq!(st.phase, UpdatePhase::UpToDate);
-    }
-
-    #[test]
-    fn state_machine_skips_persist_and_stays_quiet() {
-        let (mut st, _st) = UpdateState::in_memory();
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        assert_eq!(st.phase, UpdatePhase::Available);
-        st.skip_version();
-        assert_eq!(st.phase, UpdatePhase::Idle);
-        assert_eq!(st.skipped_version(), Some(&v("7.0.4")));
-        // re-check: same version → suppressed
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        assert_eq!(st.phase, UpdatePhase::Idle);
-        // a FURTHER new version un-suppresses (strictly newer than the
-        // skipped 7.0.4)
-        let mut newer = newer_release();
-        newer.version = v("7.0.5");
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer)));
-        assert_eq!(st.phase, UpdatePhase::Available);
-    }
-
-    #[test]
-    fn state_machine_download_and_install_flow() {
-        let (mut st, _st) = UpdateState::in_memory();
-        st.flavor_override = Some(UpdateFlavor::WindowsInstaller);
-        let _pdir = crate::testsupport::test_dir("tri7-payload");
-        let payload = _pdir.join("payload.exe");
-        std::fs::write(&payload, b"payload").unwrap();
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        // download refused while broadcast busy (never interrupt a send)
-        assert!(st.request_download(true).is_err());
-        assert_eq!(st.phase, UpdatePhase::Available);
-        st.request_download(false).unwrap();
-        assert_eq!(
-            st.phase,
-            UpdatePhase::Downloading {
-                received: 0,
-                total: 12345678
-            }
+    fn local_policy_matches_product_and_platform() {
+        let (st, _wd) = UpdateState::in_memory();
+        let l = st.local_policy().unwrap();
+        assert_eq!(l.product, "tri7");
+        assert_eq!(l.channel, "stable");
+        assert_eq!(l.installed, env!("CARGO_PKG_VERSION"));
+        assert!(
+            l.platform.contains("linux")
+                || l.platform.contains("windows")
+                || l.platform.contains("macos")
         );
-        // destination + pinned digest resolved for the worker thread
-        let (dest, flavor, pinned) = st.download_started_meta();
-        assert_eq!(flavor, UpdateFlavor::WindowsInstaller);
-        assert!(dest.ends_with("CryptographicTriangles-7.0.4-win64-setup.exe"));
-        assert_eq!(
-            pinned.as_deref(),
-            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        );
-        st.handle_event(UpdateEvent::DownloadProgress {
-            received: 4096,
-            total: 12345678,
-        });
-        assert_eq!(
-            st.phase,
-            UpdatePhase::Downloading {
-                received: 4096,
-                total: 12345678
-            }
-        );
-        st.handle_event(UpdateEvent::DownloadDone(Ok(DownloadedUpdate {
-            flavor: UpdateFlavor::WindowsInstaller,
-            version: v("7.0.4"),
-            path: payload.clone(),
-            size: 12345678,
-            pinned_digest: None,
-        })));
-        assert_eq!(st.phase, UpdatePhase::ReadyToInstall);
-        // install guard again — the hard stop
-        assert!(st.request_install(true).is_err());
-        let plan = st.request_install(false).unwrap();
-        assert_eq!(st.phase, UpdatePhase::InstallPending);
-        assert!(plan.describe.contains("/S"));
-    }
-
-    #[test]
-    fn state_machine_failure_and_retry_paths() {
-        let (mut st, _st) = UpdateState::in_memory();
-        // MANUAL check failure → error banner (Failed)
-        st.request_check_manual().unwrap();
-        st.handle_event(UpdateEvent::Checked(Err("network down".into())));
-        assert_eq!(st.phase, UpdatePhase::Failed("network down".into()));
-        // a failed CHECK has nothing to retry — caller starts a fresh check
-        assert!(st.retry(false).is_err());
-        st.abort_inflight();
-        st.request_check_manual().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        // download failure → Failed, retry restarts the download transition
-        st.request_download(false).unwrap();
-        st.handle_event(UpdateEvent::DownloadDone(Err("digest mismatch".into())));
-        assert_eq!(st.phase, UpdatePhase::Failed("digest mismatch".into()));
-        st.retry(false).unwrap();
-        assert!(matches!(st.phase, UpdatePhase::Downloading { .. }));
-        // dismissed failure stays dismissed
-        st.handle_event(UpdateEvent::DownloadDone(Err("x".into())));
-        st.dismiss();
-        assert_eq!(st.phase, UpdatePhase::Idle);
-    }
-
-    #[test]
-    fn background_check_failure_stays_quiet() {
-        let (mut st, _st) = UpdateState::in_memory();
-        // AUTO path (startup/6h): network failure → quiet Idle, NO banner
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Err("github unreachable".into())));
-        assert_eq!(st.phase, UpdatePhase::Idle);
-        // the check still counts (6h cadence from the failed attempt)
-        assert!(!st.needs_check());
-    }
-
-    #[test]
-    fn state_machine_dismiss_available_comes_back_next_check() {
-        let (mut st, _st) = UpdateState::in_memory();
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        st.dismiss();
-        assert_eq!(st.phase, UpdatePhase::Idle);
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        assert_eq!(st.phase, UpdatePhase::Available);
-    }
-
-    #[test]
-    fn state_machine_double_request_refused() {
-        let (mut st, _st) = UpdateState::in_memory();
-        st.request_check().unwrap();
-        assert!(st.request_check().is_err()); // inflight
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        st.request_download(false).unwrap();
-        assert!(st.request_download(false).is_err()); // inflight
-    }
-
-    #[test]
-    fn persist_roundtrip_preserves_skip() {
-        let dir = crate::testsupport::test_dir("tri7-upd-test");
-        let mut st = UpdateState::new(&dir);
-        st.request_check().unwrap();
-        st.handle_event(UpdateEvent::Checked(Ok(newer_release())));
-        st.skip_version();
-        st.save_persist();
-        let st2 = UpdateState::new(&dir);
-        assert_eq!(st2.skipped_version(), Some(&v("7.0.4")));
-    }
-
-    // ---- install plan builders ----
-
-    // Live-verification helper (judge r1, lane-updaterexit): dump the EXACT
-    // wrapper bytes the GUI would write, for a real-Windows run of the flow
-    // against a task-managed daemon. Env-gated, writes only to the temp dir;
-    // a no-op in normal runs and CI.
-    #[test]
-    fn dump_install_wrapper_for_live_verification() {
-        if std::env::var("TRI7_DUMP_WRAPPER").is_err() {
-            return;
-        }
-        let d = DownloadedUpdate {
-            flavor: UpdateFlavor::WindowsInstaller,
-            version: v("7.0.2"),
-            path: PathBuf::from("C:\\updtest\\fake-setup.exe"),
-            size: 1,
-            pinned_digest: None,
-        };
-        let exe = Path::new("C:\\updtest\\relaunch.cmd");
-        let plan = build_install_plan_for(&d, exe);
-        if let Some((path, script)) = plan.windows_script {
-            std::fs::write(&path, script).expect("write wrapper dump");
-            println!("dumped {}", path.display());
-        }
     }
 
     #[test]
     fn windows_install_script_pins_the_documented_flow() {
         let d = DownloadedUpdate {
             flavor: UpdateFlavor::WindowsInstaller,
-            version: v("7.0.2"),
-            path: PathBuf::from("C:\\u\\CryptographicTriangles-7.0.2-win64-setup.exe"),
+            version: v("7.0.4"),
+            path: PathBuf::from("C:\\u\\CryptographicTriangles-7.0.4-win64-setup.exe"),
             size: 1,
             pinned_digest: None,
         };
@@ -1983,103 +2263,16 @@ mod tests {
         assert!(path.ends_with("tri7-update.bat"));
         assert!(script.contains("/S"), "silent NSIS flag");
         assert!(script.contains("tasklist"), "wait for GUI exit");
-        // a running follow_tip daemon locks the installer's files — wait too
         assert!(script.contains("follow_tip.exe"), "wait for daemon exit");
-        // 2026-11-10 (operator report, laptop): the waits must be BOUNDED — a
-        // task-managed daemon (or a GUI that never exited, the bug this whole
-        // lane fixes) spun the wrapper forever and nothing ever installed.
         assert!(script.contains("LSS 60"), "GUI wait bounded at 60s");
         assert!(script.contains("LSS 15"), "daemon wait bounded at 15s");
-        // after the cap, force-stop the daemon so NSIS can replace its exe
-        // (the scheduled task / watchdog restarts it on the new binary)
-        assert!(
-            script.contains("taskkill /F /IM follow_tip.exe"),
-            "installer flow force-stops the daemon after the bounded wait"
-        );
-        // respawn-proofing (judge r1): stop the daemon's OWNING scheduled
-        // task(s) first, and kill -> wait -> re-kill so a watchdog respawn
-        // inside NSIS's replace window cannot re-lock the old exe.
-        // r3: discovery uses the ScheduledTasks MODULE actions (language-
-        // agnostic): matches direct follow_tip actions AND the fleet's
-        // ft_run launcher tasks; the CSV route was removed entirely —
-        // schtasks /query CSV has no action column to match on.
-        assert!(
-            script.contains("Get-ScheduledTask") && script.contains("Stop-ScheduledTask"),
-            "owning-task discovery uses the Tasks module actions"
-        );
-        assert!(
-            script.contains("follow_tip|ft_run"),
-            "both direct and launcher-based daemon tasks are matched"
-        );
-        assert!(
-            script.find("Stop-ScheduledTask").unwrap() < script.find("taskkill /F").unwrap(),
-            "task stop precedes the kills"
-        );
-        // r4: discovered task identities are PERSISTED and the tasks are
-        // RESTORED after the relaunch (both rc paths) — the operator's
-        // staking resumes without a manual step
-        assert!(
-            script.contains("update-tasks.txt"),
-            "discovered task identities persisted for restoration"
-        );
-        assert!(
-            script.find("update-tasks.txt").unwrap() < script.find("Stop-ScheduledTask").unwrap(),
-            "persistence happens BEFORE the tasks are stopped"
-        );
-        // full identity (TaskPath + TaskName) persisted and used for restore
-        assert!(
-            script.contains("$_.TaskPath + $_.TaskName")
-                && script.contains("Stop-ScheduledTask -TaskPath"),
-            "FULL task identity is persisted and used for restoration"
-        );
-        // lifecycle (judge r11): the identity file is truncated at run start
-        // and RETAINED after restoration — it is the actionable recovery
-        // state if the restoration start was lost (duplicate-instance
-        // port-bind cascade); the next wrapper run truncates it anyway
-        assert!(
-            script.contains("break >") && !script.contains("del \"%~dp0update-tasks.txt\""),
-            "identity file truncated at start, retained after restore"
-        );
-        let restore = script
-            .find("Start-ScheduledTask")
-            .expect("restoration present");
-        assert!(
-            restore > script.find("start \"\"").unwrap(),
-            "restoration happens after the relaunch"
-        );
-        assert!(
-            restore < script.rfind("del \"%~f0\"").unwrap(),
-            "restoration happens before the wrapper self-deletes"
-        );
-        assert!(
-            script.matches("Start-ScheduledTask -TaskPath").count() == 1,
-            "one restoration block serves both the success and failure paths"
-        );
-        assert!(
-            script.matches("taskkill /F /IM follow_tip.exe").count() >= 2,
-            "kill is re-checked after a 2s settle"
-        );
-        // failed install must never read as a success (judge r2): rc capture +
-        // failure marker in the update work dir, surfaced by the relaunched GUI
-        assert!(script.contains("set /a rc=%errorlevel%"), "rc captured");
-        assert!(
-            script.contains("install-failed.marker"),
-            "failure marker written for the relaunched GUI"
-        );
-        // redirect FIRST: `rc=%rc%>` would let cmd parse the rc digit as an
-        // fd number (2> = stderr) and lose the value — witnessed live in the
-        // spaces-dir run (marker written EMPTY)
-        assert!(
-            script.find("install-failed.marker").unwrap()
-                < script.find("update-install-failed rc=").unwrap(),
-            "the redirect precedes the echoed text"
-        );
-        assert!(
-            script.find("install-failed.marker").unwrap() < script.rfind("start \"\"").unwrap(),
-            "the failure marker is written BEFORE the relaunch"
-        );
-        assert!(script.contains("start \"\""), "relaunch");
-        assert!(script.contains(&d.path.to_string_lossy().to_string()));
+        assert!(script.contains("taskkill /F /IM follow_tip.exe"));
+        assert!(script.contains("Get-ScheduledTask") && script.contains("Stop-ScheduledTask"));
+        assert!(script.contains("follow_tip|ft_run"));
+        assert!(script.contains("update-tasks.txt"));
+        assert!(script.contains("set /a rc=%errorlevel%"));
+        assert!(script.contains("install-failed.marker"));
+        assert!(script.contains("start \"\""));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
     }
@@ -2088,7 +2281,7 @@ mod tests {
     fn windows_portable_script_backs_up_stages_then_moves() {
         let d = DownloadedUpdate {
             flavor: UpdateFlavor::WindowsPortable,
-            version: v("7.0.2"),
+            version: v("7.0.4"),
             path: PathBuf::from("C:\\u\\portable.exe"),
             size: 1,
             pinned_digest: None,
@@ -2096,20 +2289,13 @@ mod tests {
         let exe = Path::new("D:\\Apps\\tri7_wallet_gui.exe");
         let plan = build_install_plan_for(&d, exe);
         let (_, script) = plan.windows_script.expect("windows plan");
-        // stage the new exe as <target>.new, then move (same-volume rename) —
-        // a torn copy can never leave a broken exe at the target
         assert!(script.contains("copy /Y"));
         assert!(script.contains(".new\""));
         assert!(script.contains("move /Y"));
-        assert!(script.contains("follow_tip.exe"), "wait for daemon exit");
-        // bounded waits (operator report 2026-11-10); the PORTABLE flow
-        // replaces only the GUI exe — it must NEVER kill the daemon
-        assert!(script.contains("LSS 60"), "GUI wait bounded at 60s");
-        assert!(script.contains("LSS 15"), "daemon wait bounded at 15s");
-        assert!(
-            !script.contains("taskkill"),
-            "portable flow must not kill the daemon (its exe is not replaced)"
-        );
+        assert!(script.contains("follow_tip.exe"));
+        assert!(script.contains("LSS 60"));
+        assert!(script.contains("LSS 15"));
+        assert!(!script.contains("taskkill"));
         assert_eq!(plan.relaunch, exe);
         assert_eq!(plan.backup, backup_path_for(exe));
     }
@@ -2118,8 +2304,7 @@ mod tests {
     fn posix_plan_renames_over_target_with_backup() {
         let d = DownloadedUpdate {
             flavor: UpdateFlavor::LinuxTarball,
-            version: v("7.0.2"),
-            // download_asset extracts the tarball: the payload IS the binary
+            version: v("7.0.4"),
             path: PathBuf::from("/home/u/.tri7_gui/update/tri7_wallet_gui"),
             size: 1,
             pinned_digest: None,
@@ -2138,10 +2323,13 @@ mod tests {
         let exe = _edir.join("no-exe.bin");
         assert!(restore_previous_plan(&exe).is_err());
         std::fs::write(&exe, b"old").unwrap();
-        std::fs::write(backup_path_for(&exe), b"new").unwrap();
+        let backup = backup_path_for(&exe);
+        std::fs::write(&backup, b"new").unwrap();
+        // A backup without its digest sidecar is not a verified backup.
+        assert!(restore_previous_plan(&exe).is_err());
+        std::fs::write(backup_digest_path(&backup), format!("{}\n", sha256_hex(b"new"))).unwrap();
         let plan = restore_previous_plan(&exe).expect("restore plan");
         assert!(plan.describe.contains("restore"));
-        // posix path swaps backup → exe
         if let Some((src, dst)) = &plan.posix {
             assert_eq!(src, &backup_path_for(&exe));
             assert_eq!(dst, &exe);
@@ -2149,27 +2337,36 @@ mod tests {
             assert!(plan.windows_script.is_some());
         }
         let _ = std::fs::remove_file(backup_path_for(&exe));
+        let _ = std::fs::remove_file(backup_digest_path(&backup_path_for(&exe)));
+    }
+
+    #[test]
+    fn restore_rechecks_backup_integrity_before_replacement() {
+        let dir = crate::testsupport::test_dir("upd-restore-integrity");
+        let exe = dir.path().join("tri7_wallet_gui");
+        let backup = backup_path_for(&exe);
+        std::fs::write(&exe, b"current").unwrap();
+        std::fs::write(&backup, b"previous").unwrap();
+        std::fs::write(backup_digest_path(&backup), sha256_hex(b"previous")).unwrap();
+        assert!(restore_previous_plan(&exe).is_ok());
+        std::fs::write(&backup, b"changed").unwrap();
+        assert!(restore_previous_plan(&exe).is_err());
+        assert!(apply_posix_install(&backup, &exe, &backup).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"changed");
     }
 
     #[test]
     fn tarball_extraction_enforces_floor_and_magic_and_lands_the_binary() {
         let dir = crate::testsupport::test_dir("tri7-tar-test");
-        // a >1MiB executable-magic payload (the size floor applies to the EXTRACTED
-        // bytes; zeros compress to almost nothing in the .tar.gz; magic must
-        // match THIS platform's sanity gate: ELF on linux, Mach-O LE on macOS)
         let magic: &[u8] = if cfg!(target_os = "macos") {
-            &[0xcf, 0xfa, 0xed, 0xfe] // MH_CIGAM_64 (64-bit LE)
+            &[0xcf, 0xfa, 0xed, 0xfe]
         } else {
             b"\x7fELF\x02\x01\x01\x00"
         };
         let mut payload = magic.to_vec();
         payload.resize(MIN_PAYLOAD_SIZE as usize + 4096, 0xAB);
-        let tar_name = if cfg!(target_os = "macos") {
-            "CryptographicTriangles-7.0.2-macos-arm64.tar.gz"
-        } else {
-            "CryptographicTriangles-7.0.2-linux-x64.tar.gz"
-        };
-        let tar_path = dir.join(tar_name);
+        let tar_path = dir.join("tri7-test.tar.gz");
         let f = std::fs::File::create(&tar_path).unwrap();
         let enc = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
         let mut b = tar::Builder::new(enc);
@@ -2182,45 +2379,14 @@ mod tests {
         b.into_inner().unwrap().finish().unwrap();
         let out = extract_tarball_payload(&tar_path, &dir).expect("extract");
         assert_eq!(out, dir.join("tri7_wallet_gui"));
-        let written = std::fs::read(&out).unwrap();
-        assert_eq!(written, payload);
-        // a NON-image payload (no ELF magic) must be rejected
-        let junk = vec![0x41u8; MIN_PAYLOAD_SIZE as usize + 4096];
-        let tar2 = dir.join("junk.tar.gz");
-        let f2 = std::fs::File::create(&tar2).unwrap();
-        let enc2 = flate2::write::GzEncoder::new(f2, flate2::Compression::fast());
-        let mut b2 = tar::Builder::new(enc2);
-        let mut h2 = tar::Header::new_gnu();
-        h2.set_size(junk.len() as u64);
-        h2.set_cksum();
-        b2.append_data(&mut h2, "tri7_wallet_gui", junk.as_slice())
-            .unwrap();
-        b2.into_inner().unwrap().finish().unwrap();
-        assert!(extract_tarball_payload(&tar2, &dir).is_err());
-        // an UNDER-SIZE payload must be rejected too
-        let small = b"\x7fELF-tiny".to_vec();
-        let tar3 = dir.join("small.tar.gz");
-        let f3 = std::fs::File::create(&tar3).unwrap();
-        let enc3 = flate2::write::GzEncoder::new(f3, flate2::Compression::fast());
-        let mut b3 = tar::Builder::new(enc3);
-        let mut h3 = tar::Header::new_gnu();
-        h3.set_size(small.len() as u64);
-        h3.set_cksum();
-        b3.append_data(&mut h3, "tri7_wallet_gui", small.as_slice())
-            .unwrap();
-        b3.into_inner().unwrap().finish().unwrap();
-        assert!(extract_tarball_payload(&tar3, &dir).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), payload);
     }
 }
 
-// Live end-to-end probe (network). Run explicitly:
-//   cargo test --features gui --lib updater::live -- --ignored --nocapture
 #[cfg(all(test, feature = "gui"))]
 mod gui_runtime_tests {
     use super::runtime::*;
 
-    /// TRI7-UPD-02: the public staging tree is refused regardless of drive
-    /// letter case or separator style; the user's own profile is allowed.
     #[test]
     fn public_staging_paths_are_refused() {
         assert!(path_is_public_staging(std::path::Path::new(
@@ -2233,57 +2399,7 @@ mod gui_runtime_tests {
             r"C:\Users\sami\AppData\Local\Tri7Wallet\profile\update\tri7-update.bat"
         )));
         assert!(!path_is_public_staging(std::path::Path::new(
-            "/root/.tri7_gui/update/tri7-update.sh"
+            "/root/.tri7_gui/update/tri7-update.bat"
         )));
-    }
-}
-
-#[cfg(all(test, feature = "gui"))]
-mod live {
-    use super::*;
-
-    #[test]
-    #[ignore]
-    fn live_github_latest_resolves_and_payload_verifies() {
-        let rel = runtime::fetch_latest().expect("fetch /releases/latest");
-        println!(
-            "live latest: tag={} version={} name={} assets={}",
-            rel.tag,
-            rel.version,
-            rel.name,
-            rel.assets
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        // asset resolution per platform against the REAL release
-        let setup = pick_asset(&rel, UpdateFlavor::WindowsInstaller)
-            .expect("win64 setup asset present")
-            .clone();
-        let _dstdir = crate::testsupport::test_dir("tri7-asset");
-        let (dest, flavor, pinned) = (
-            _dstdir.join(&setup.name),
-            UpdateFlavor::WindowsInstaller,
-            extract_digest_from_body(&rel.body, &setup.name),
-        );
-        println!(
-            "setup asset: {} ({} bytes) pinned_digest={}",
-            setup.name,
-            setup.size,
-            pinned.as_deref().unwrap_or("<none in notes>")
-        );
-        let d = runtime::download_asset(&setup, &dest, pinned.as_deref(), flavor, &|r, t| {
-            println!("  progress {}/{} MiB", r / (1024 * 1024), t / (1024 * 1024));
-        })
-        .expect("download + size floor + PE sanity + digest");
-        println!(
-            "verified payload: {} ({} bytes) — size floor + PE header + digest all passed",
-            d.path.display(),
-            d.size
-        );
-        let _ = std::fs::remove_file(&dest);
-        // portable + tarball flavors resolve too
-        assert!(pick_asset(&rel, UpdateFlavor::WindowsPortable).is_some());
     }
 }

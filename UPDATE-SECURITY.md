@@ -5,17 +5,14 @@ Scope: `SamiAhmed7777/triangles_v5` (classic C++/Qt) and
 tests do not enable a downloader or installer, change any release job,
 or authorize a production signing key.
 
-## Current implementations
+## Implementations before this branch (superseded)
 
-- TRI7: `src/updater.rs` checks GitHub Releases at startup and every six
-  hours; the download requires a user action. It checks the release-note
-  SHA256 and payload format, provides platform-specific installation paths
-  and has a previous-executable restore path. Its own documentation
-  explicitly distinguishes integrity checks from signature authentication.
-- Classic: `scripts/sign-release.sh` and `doc/release-process.md`
-  describe detached PGP signatures and SHA256SUMS. The desktop code does
-  not expose an identified equivalent of the TRI7 updater. Release
-  distribution workflows are not in-wallet update clients.
+Before the authenticated-updater branch, TRI7's `src/updater.rs` checked
+GitHub Releases and release-note SHA256 digests (integrity, not signature
+authentication), and the classic desktop code had no in-wallet updater
+(only detached PGP release signing scripts). Both are superseded by the
+TUF-based implementation described under "Implementation status" below; no
+GitHub/release-note authentication fallback remains.
 
 ## Shared signed manifest specification
 
@@ -85,3 +82,43 @@ validate real package mappings. Before enabling restart installation:
 exercise interruption, restart, failed install, restore and data preservation
 on disposable Windows, macOS and Linux profiles. Use synthetic files only;
 no real wallets, funds, broadcast, or release publication.
+
+## Implementation status (authenticated updater branch)
+
+- **TRI7** now verifies update metadata with The Update Framework 1.x via the
+  maintained AWS Labs `tough` client (`src/update_tuf.rs`). The client selects a
+  target only from the authenticated targets metadata by matching the local
+  allowlist (`product=tri7`, `channel=stable`, platform, package), enforces
+  strictly-newer-than-installed and durable high-water policy, records the
+  high-water mark with fsync before staging, downloads into a private staging
+  directory with bounded length/SHA256 verification, and deletes failed
+  partials. GitHub Releases / release-note digests are no longer consulted.
+- **Classic** (`triangles_v5`) adds `src/update/updateclient.{h,cpp}` and
+  `updatepolicy.{h,cpp}` plus the native `contrib/tri-update-verifier` helper
+  (also `tough` 0.24.1, since no maintained C++ TUF client exists). The Qt
+  options dialog exposes explicit Check / Download / Install / Restore
+  actions, a background-download preference and a disabled restart-install
+  control. The C++ layer re-checks the shared post-authentication policy,
+  durable high-water, staged length/SHA256, install safety guards and
+  data-preserving replacement/rollback.
+- **Disabled until review:** optional installation upon restart is exposed as
+  a separate preference surface only, but it is compiled off in TRI7
+  (`RESTART_INSTALL_APPROVED = false`) and always refused by the classic
+  manager until signing, platform packaging and clean-shutdown behavior are
+  independently reviewed and validated. No production trust root is shipped in
+  either repository; without an installed root, managed updates report
+  unavailable and stage nothing.
+- **Tests:** synthetic TUF fixtures generated with `python-tuf` 6.0.0
+  (`tests/update_tuf/generate_fixtures.py`) cover valid selection, expiry,
+  root rotation (valid and missing old signature), signature thresholds,
+  metadata rollback, tampered metadata/payloads, high-water persistence
+  failure, corrupt state, background download preference, restart-install
+  refusal, rollback and wallet/blockchain data preservation. CI runs the
+  updater suites on Linux, Windows and macOS.
+- **Remaining blockers before production enablement:** offline production
+  root/release key ceremony and threshold policy, real TUF repository hosting
+  at the configured endpoints, reviewed production package/asset mappings,
+  independent review of restart-install and clean shutdown, and real
+  platform installer validation with production keys. The synthetic tests
+  validate the verification and replacement logic, not a production signing
+  ceremony.
