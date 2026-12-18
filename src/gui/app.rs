@@ -262,6 +262,7 @@ pub struct Tri7App {
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
+    ens: super::ens_flow::Flow,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
     exchange: super::exchange_flow::Inspector,
@@ -977,6 +978,9 @@ impl Tri7App {
     // owns the vertical scroll; max readable width 1120 px.
     // -----------------------------------------------------------------------
     fn central(&mut self, ctx: &egui::Context) {
+        if !matches!(self.st.screen, Screen::Send) || !self.st.loaded() || self.st.sweep_flow.is_some() {
+            self.ens.clear();
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -3360,6 +3364,8 @@ impl Tri7App {
                 });
         });
 
+        self.ens_recipient_panel(ui);
+
         // ---- Coin Control Features (own collapsible card, default closed) ----
         if self.st.options.coin_control {
             self.send_coin_control(ui);
@@ -3404,6 +3410,62 @@ impl Tri7App {
             ui.add_space(8.0);
             th::inline_notice(ui, th::Notice::Error, "That payment is not ready yet", e);
         }
+    }
+
+    /// Opt-in read-only ENS bridge; never invokes wallet signing or broadcast.
+    fn ens_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        // External daemons may use a different chain. Only the built-in
+        // mainnet node configuration is eligible for this first adapter.
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            self.ens.clear();
+            return;
+        }
+        self.ens.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(),
+        ));
+        self.ens.poll();
+        if self.ens.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("ENS recipient (.eth)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Optional: a separately configured trusted Ethereum provider sees your lookup. No transaction is sent.");
+                ui.horizontal(|ui| {
+                    let edited = ui.text_edit_singleline(&mut self.ens.name).changed();
+                    if edited { self.ens.invalidate(); }
+                    if ui.add_enabled(!self.ens.busy(), egui::Button::new("Look up")).clicked() {
+                        self.ens.start(false);
+                    }
+                    if self.ens.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.ens.invalidate(); }
+                    }
+                });
+                if let Some(c) = self.ens.candidate.clone() {
+                    ui.label(format!("ENS name: {}", c.name));
+                    ui.label(format!("Full TRI address: {}", c.address));
+                    ui.label(format!("Ethereum safe block: {}", c.block_number));
+                    if !self.ens.checked {
+                        if ui.add_enabled(!self.ens.busy(), egui::Button::new("Confirm address and recheck")).clicked() {
+                            self.ens.start(true);
+                        }
+                    } else if ui.button("Use checked address").clicked() {
+                        if let Some(address) = self.ens.accept() {
+                            self.st.send.dest = address;
+                            // A previous signed review must never survive a recipient change.
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.ens.invalidate();
+                            self.ens.error = Some("Confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.ens.error { ui.label(error); }
+            });
     }
 
     /// Coin Control Features card (coincontroldialog carry-over) — selection
@@ -7763,6 +7825,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             console_open: false,
             poll_ticker: 0,
             send_step: SendStep::Details,
+            ens: super::ens_flow::Flow::default(),
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
             exchange: super::exchange_flow::Inspector::default(),

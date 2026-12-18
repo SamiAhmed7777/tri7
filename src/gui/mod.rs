@@ -18,6 +18,7 @@
 pub mod app_state;
 pub mod autostart;
 pub mod embedded_i2p;
+pub mod ens_flow;
 pub mod exchange_flow;
 pub mod explorer;
 pub mod node_supervisor;
