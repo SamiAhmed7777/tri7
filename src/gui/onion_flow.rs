@@ -59,15 +59,18 @@ fn write_all(io: &mut impl Write, bytes: &[u8]) -> Result<(), String> {
 /// Only a successful SOCKS CONNECT to the canonical hostname supplied here
 /// establishes the connected identity used below. The caller has already
 /// selected the supervisor's attributed bundled Tor port.
-fn tor_connect(io: &mut (impl Read + Write), host: &str) -> Result<(), String> {
+fn tor_connect(io: &mut (impl Read + Write), host: &str, service_port: u16) -> Result<(), String> {
     let host = onion_recipient::canonical_onion(host)?;
+    if ![p2p::DEFAULT_PORT, crate::onion::ONION_SERVICE_PORT].contains(&service_port) {
+        return Err("Unsupported TRI onion service port.".into());
+    }
     write_all(io, &[5, 1, 0])?;
     let mut method = [0; 2];
     read_exact(io, &mut method)?;
     if method != [5, 0] { return Err("Tor proxy refused recipient lookup.".into()); }
     let mut request = vec![5, 1, 0, 3, host.len() as u8];
     request.extend_from_slice(host.as_bytes());
-    request.extend_from_slice(&p2p::DEFAULT_PORT.to_be_bytes());
+    request.extend_from_slice(&service_port.to_be_bytes());
     write_all(io, &request)?;
     let mut reply = [0; 4];
     read_exact(io, &mut reply)?;
@@ -148,7 +151,7 @@ fn exchange(io: &mut (impl Read + Write), host: &str, nonce: u64) -> Result<Stri
     Err("Recipient did not return a verified address.".into())
 }
 
-fn lookup(host: &str, bundled_port: u16, cancel: &AtomicBool) -> Result<String, String> {
+fn lookup(host: &str, bundled_port: u16, service_port: u16, cancel: &AtomicBool) -> Result<String, String> {
     let host = onion_recipient::canonical_onion(host)?;
     if bundled_port == 0 || cancel.load(Ordering::Relaxed) { return Err("Bundled Tor is unavailable.".into()); }
     let deadline = Instant::now() + DEADLINE;
@@ -158,7 +161,7 @@ fn lookup(host: &str, bundled_port: u16, cancel: &AtomicBool) -> Result<String, 
     socket.set_read_timeout(Some(Duration::from_millis(250))).map_err(|_| "Tor timeout unavailable.")?;
     socket.set_write_timeout(Some(Duration::from_millis(250))).map_err(|_| "Tor timeout unavailable.")?;
     let mut io = TimedSocket { socket, deadline, cancel };
-    tor_connect(&mut io, &host)?;
+    tor_connect(&mut io, &host, service_port)?;
     let mut nonce = [0; 8];
     getrandom::getrandom(&mut nonce).map_err(|_| "Could not prepare recipient lookup.")?;
     exchange(&mut io, &host, u64::from_le_bytes(nonce))
@@ -173,6 +176,7 @@ impl Drop for Pending { fn drop(&mut self) { self.cancel.store(true, Ordering::R
 #[derive(Default)]
 pub struct Flow {
     pub host: String,
+    pub use_tri7_port: bool,
     pub address: Option<String>,
     pub error: Option<String>,
     confirmed_at: Option<Instant>,
@@ -194,10 +198,11 @@ impl Flow {
         let host = match onion_recipient::canonical_onion(&self.host) {
             Ok(h) => h, Err(e) => { self.error = Some(e); return; }
         };
+        let service_port = if self.use_tri7_port { crate::onion::ONION_SERVICE_PORT } else { p2p::DEFAULT_PORT };
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || { let _ = tx.send(lookup(&host, port, &worker_cancel)); });
+        std::thread::spawn(move || { let _ = tx.send(lookup(&host, port, service_port, &worker_cancel)); });
         self.pending = Some(Pending { cancel, rx });
     }
     pub fn poll(&mut self) {
@@ -263,11 +268,15 @@ mod tests {
     #[test]
     fn tor_contract_uses_exact_host_and_fixed_mainnet_port() {
         let mut io = Mock { read: Cursor::new(vec![5,0,5,0,0,1,0,0,0,0,0,0]), ..Default::default() };
-        tor_connect(&mut io, &host()).unwrap();
+        tor_connect(&mut io, &host(), p2p::DEFAULT_PORT).unwrap();
         assert_eq!(&io.written[..8], &[5,1,0,5,1,0,3,62]);
         assert_eq!(&io.written[8..70], host().as_bytes());
         assert_eq!(&io.written[70..], &p2p::DEFAULT_PORT.to_be_bytes());
-        assert!(tor_connect(&mut Mock::default(), "example.com").is_err());
+        let mut tri7 = Mock { read: Cursor::new(vec![5,0,5,0,0,1,0,0,0,0,0,0]), ..Default::default() };
+        tor_connect(&mut tri7, &host(), crate::onion::ONION_SERVICE_PORT).unwrap();
+        assert_eq!(&tri7.written[70..], &crate::onion::ONION_SERVICE_PORT.to_be_bytes());
+        assert!(tor_connect(&mut Mock::default(), "example.com", p2p::DEFAULT_PORT).is_err());
+        assert!(tor_connect(&mut Mock::default(), &host(), 80).is_err());
     }
     #[test]
     fn rejects_early_response_and_oversized_frame() {

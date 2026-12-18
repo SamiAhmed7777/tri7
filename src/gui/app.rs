@@ -3441,6 +3441,9 @@ impl Tri7App {
             .default_open(false)
             .show(ui, |ui| {
                 ui.label("Enter a Tor v3 hostname. The recipient must opt in to publish a receiving address.");
+                if ui.checkbox(&mut self.onion_lookup.use_tri7_port, "TRI7 service (24113); unchecked: classic (24112)").changed() {
+                    self.onion_lookup.invalidate();
+                }
                 ui.horizontal(|ui| {
                     if ui.text_edit_singleline(&mut self.onion_lookup.host).changed() {
                         self.onion_lookup.invalidate();
