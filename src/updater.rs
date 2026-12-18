@@ -1523,6 +1523,27 @@ mod tests {
         payload()
     }
 
+    #[test]
+    fn update_env_overrides_require_debug_config() {
+        let key = "TRI7_UPDATE_TEST_DEBUG_ONLY_OVERRIDE";
+        std::env::set_var(key, "test-override");
+        assert_eq!(crate::update_tuf::env_override(key, false), None);
+        assert_eq!(
+            crate::update_tuf::env_override(key, true).as_deref(),
+            Some("test-override")
+        );
+        std::env::remove_var(key);
+    }
+
+    #[test]
+    fn file_repository_scheme_requires_debug_config() {
+        assert!(crate::update_tuf::repository_scheme_allowed("https", false));
+        assert!(crate::update_tuf::repository_scheme_allowed("https", true));
+        assert!(!crate::update_tuf::repository_scheme_allowed("file", false));
+        assert!(crate::update_tuf::repository_scheme_allowed("file", true));
+        assert!(!crate::update_tuf::repository_scheme_allowed("http", true));
+    }
+
     // ---- version comparison ----
 
     #[test]
@@ -1721,6 +1742,31 @@ mod tests {
         assert_eq!(t.platform, "linux-x64");
         assert_eq!(t.package, "portable");
         assert_eq!(t.length, payload().len() as u64);
+        let high_water: String = serde_json::from_str(
+            &std::fs::read_to_string(settings.datastore_dir.join("high-water.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(high_water, "7.0.4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tuf_datastore_chmod_failure_is_fatal() {
+        let invalid = Path::new("invalid\0datastore");
+        let e = crate::update_tuf::secure_datastore_permissions(invalid).unwrap_err();
+        assert!(e.contains("secure update datastore"), "got: {e}");
+    }
+
+    #[test]
+    fn tuf_high_water_save_failure_blocks_staging() {
+        let dir = crate::testsupport::test_dir("tuf-high-water-save-failure");
+        let settings = test_settings("valid", dir.path());
+        std::fs::create_dir_all(settings.datastore_dir.join("high-water.json")).unwrap();
+        let e = crate::update_tuf::check_for_update(&settings, &local()).unwrap_err();
+        assert!(
+            e.contains("persist update high-water mark"),
+            "no candidate may be offered when the high-water save fails: {e}"
+        );
     }
 
     #[test]

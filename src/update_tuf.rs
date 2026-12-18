@@ -38,14 +38,25 @@ pub const DEFAULT_TARGETS_URL: &str =
 /// clean-shutdown behavior are independently reviewed and validated.
 pub const RESTART_INSTALL_APPROVED: bool = false;
 
+fn insecure_update_config_allowed() -> bool {
+    cfg!(debug_assertions)
+}
+
+pub(crate) fn env_override(name: &str, enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 /// Resolve the installed trust root. Never fetched from the network.
 /// Production builds install `trust/tri7-update-root.json` next to the binary;
-/// `TRI7_UPDATE_TRUST_ROOT` is a test/ops override.
+/// `TRI7_UPDATE_TRUST_ROOT` is available only in debug/test builds.
 pub fn default_trust_root_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("TRI7_UPDATE_TRUST_ROOT") {
-        if !p.trim().is_empty() {
-            return Some(PathBuf::from(p));
-        }
+    if let Some(p) = env_override("TRI7_UPDATE_TRUST_ROOT", insecure_update_config_allowed()) {
+        return Some(PathBuf::from(p));
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -54,17 +65,19 @@ pub fn default_trust_root_path() -> Option<PathBuf> {
 }
 
 pub fn metadata_url() -> String {
-    std::env::var("TRI7_UPDATE_METADATA_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_METADATA_URL.to_string())
+    env_override(
+        "TRI7_UPDATE_METADATA_URL",
+        insecure_update_config_allowed(),
+    )
+    .unwrap_or_else(|| DEFAULT_METADATA_URL.to_string())
 }
 
 pub fn targets_url() -> String {
-    std::env::var("TRI7_UPDATE_TARGETS_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_TARGETS_URL.to_string())
+    env_override(
+        "TRI7_UPDATE_TARGETS_URL",
+        insecure_update_config_allowed(),
+    )
+    .unwrap_or_else(|| DEFAULT_TARGETS_URL.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -277,12 +290,23 @@ pub struct TufTarget {
     pub package: String,
 }
 
+pub(crate) fn repository_scheme_allowed(scheme: &str, allow_file: bool) -> bool {
+    scheme == "https" || (allow_file && scheme == "file")
+}
+
+#[cfg(unix)]
+pub(crate) fn secure_datastore_permissions(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("secure update datastore: {e}"))
+}
+
 pub fn load_repository(settings: &TufSettings) -> Result<tough::Repository, String> {
     let meta_url = Url::parse(&settings.metadata_url).map_err(|e| format!("metadata url: {e}"))?;
     let targets_url =
         Url::parse(&settings.targets_url).map_err(|e| format!("targets url: {e}"))?;
     for u in [&meta_url, &targets_url] {
-        if u.scheme() != "https" && u.scheme() != "file" {
+        if !repository_scheme_allowed(u.scheme(), insecure_update_config_allowed()) {
             return Err(format!("refusing non-https update repository: {}", u.scheme()));
         }
     }
@@ -296,13 +320,7 @@ pub fn load_repository(settings: &TufSettings) -> Result<tough::Repository, Stri
     std::fs::create_dir_all(&settings.datastore_dir)
         .map_err(|e| format!("create update datastore: {e}"))?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            &settings.datastore_dir,
-            std::fs::Permissions::from_mode(0o700),
-        );
-    }
+    secure_datastore_permissions(&settings.datastore_dir)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -330,7 +348,8 @@ fn target_sha256(t: &tough::schema::Target) -> String {
 
 /// Refresh TUF metadata and select the highest-version target that matches the
 /// local allowlist and downgrade policy. Returns `Ok(None)` when the
-/// authenticated repository has no newer compatible target.
+/// authenticated repository has no newer compatible target. A candidate is
+/// returned only after its high-water mark has been durably recorded.
 pub fn check_for_update(
     settings: &TufSettings,
     local: &LocalPolicy,
@@ -373,7 +392,15 @@ pub fn check_for_update(
             best = Some((key, t));
         }
     }
-    Ok(best.map(|(_, t)| t))
+    let Some((_, target)) = best else {
+        return Ok(None);
+    };
+    save_json_durable(
+        &settings.datastore_dir.join("high-water.json"),
+        &target.version,
+    )
+    .map_err(|e| format!("persist update high-water mark: {e}"))?;
+    Ok(Some(target))
 }
 
 // ===========================================================================
