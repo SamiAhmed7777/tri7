@@ -400,8 +400,16 @@ pub fn extract_tarball_payload(archive: &Path, dest_dir: &Path) -> Result<PathBu
         }
         let mut bytes = Vec::new();
         use std::io::Read as _;
-        e.read_to_end(&mut bytes)
+        // Bound decompressed size: an authenticated gzip bomb must not be able
+        // to exhaust memory (compressed target size is already capped).
+        let limit = crate::update_tuf::MAX_TARGET_BYTES.saturating_add(1);
+        (&mut e)
+            .take(limit)
+            .read_to_end(&mut bytes)
             .map_err(|e| format!("archive read: {e}"))?;
+        if bytes.len() as u64 > crate::update_tuf::MAX_TARGET_BYTES {
+            return Err("extracted payload exceeds size bound".into());
+        }
         if (bytes.len() as u64) < MIN_PAYLOAD_SIZE {
             return Err(format!(
                 "extracted payload below size floor ({} < {} bytes)",
@@ -1035,6 +1043,9 @@ pub struct InstallPlan {
     pub posix: Option<(PathBuf, PathBuf)>,
     pub relaunch: PathBuf,
     pub backup: PathBuf,
+    /// Authenticated expected payload length + SHA256 for install-time
+    /// re-verification (None for tests/rollback plans that are not new payloads).
+    pub expected: Option<(u64, String)>,
 }
 
 pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
@@ -1048,7 +1059,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("tri7-update.bat");
-            let script = windows_wait_install_script(&d.path, &relaunch);
+            let script = windows_wait_install_script(&d.path, &relaunch, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
                     "run NSIS installer {} /S after GUI exit, relaunch {}",
@@ -1059,6 +1070,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch,
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
         UpdateFlavor::WindowsPortable => {
@@ -1067,7 +1079,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("tri7-update.bat");
-            let script = windows_wait_replace_script(&d.path, &exe, &backup);
+            let script = windows_wait_replace_script(&d.path, &exe, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
                     "replace {} with {} after GUI exit (backup {})",
@@ -1079,6 +1091,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch: exe.clone(),
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
         UpdateFlavor::LinuxTarball | UpdateFlavor::MacOsTarball => {
@@ -1094,6 +1107,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: Some((new_bin, exe.clone())),
                 relaunch: exe.clone(),
                 backup,
+                expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
     }
@@ -1118,19 +1132,28 @@ pub fn backup_digest_path(backup: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String {
+pub fn windows_wait_install_script(
+    installer: &Path,
+    relaunch: &Path,
+    backup: &Path,
+    expected_sha256: &str,
+) -> String {
     format!(
         "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), silent-install, relaunch\r\n\
+         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify payload, silent-install, relaunch on success\r\n\
          set /a n=0\r\n\
          break > \"%~dp0update-tasks.txt\"\r\n\
          :wait\r\n\
          tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 60 (timeout /t 1 /nobreak >nul & goto wait))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
          set /a n=0\r\n\
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
+         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
+         if errorlevel 1 goto :hashfail\r\n\
+         if exist \"{}\" copy /Y \"{}\" \"{}\" >nul\r\n\
+         if exist \"{}\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower(); Set-Content -LiteralPath '{}.sha256' -Value $h\" >nul 2>&1\r\n\
          powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-ScheduledTask | Where-Object {{ (@($_.Actions | ForEach-Object {{ $_.Execute + ' ' + $_.Arguments }}) -join ' ') -match 'follow_tip|ft_run' }} | ForEach-Object {{ ($_.TaskPath + $_.TaskName) | Out-File \"%~dp0update-tasks.txt\" -Append; Stop-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName }}\" >nul 2>&1\r\n\
          taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
          timeout /t 2 /nobreak >nul\r\n\
@@ -1138,31 +1161,66 @@ pub fn windows_wait_install_script(installer: &Path, relaunch: &Path) -> String 
          \"{}\" /S\r\n\
          set /a rc=%errorlevel%\r\n\
          if not %rc%==0 > \"%~dp0install-failed.marker\" echo update-install-failed rc=%rc%\r\n\
+         if not %rc%==0 goto :restart_tasks\r\n\
          start \"\" \"{}\"\r\n\
+         goto :restart_tasks\r\n\
+         :hashfail\r\n\
+         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
+         :restart_tasks\r\n\
          if exist \"%~dp0update-tasks.txt\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-Content '%~dp0update-tasks.txt' | ForEach-Object {{ $id = $_; $i = $id.LastIndexOf('\\'); Start-ScheduledTask -TaskPath $id.Substring(0, $i + 1) -TaskName $id.Substring($i + 1) }}\" >nul 2>&1\r\n\
-         del \"%~f0\"\r\n",
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :timeout\r\n\
+         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
+         goto :restart_tasks\r\n",
+        installer.display(),
+        expected_sha256,
+        relaunch.display(),
+        relaunch.display(),
+        backup.display(),
+        backup.display(),
+        backup.display(),
+        backup.display(),
         installer.display(),
         relaunch.display()
     )
 }
 
-pub fn windows_wait_replace_script(new_payload: &Path, target: &Path, backup: &Path) -> String {
+pub fn windows_wait_replace_script(
+    new_payload: &Path,
+    target: &Path,
+    backup: &Path,
+    expected_sha256: &str,
+) -> String {
     format!(
         "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), backup, stage+move, relaunch\r\n\
+         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify hash, backup, stage+move, relaunch\r\n\
          set /a n=0\r\n\
          :wait\r\n\
          tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 60 (timeout /t 1 /nobreak >nul & goto wait))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
          set /a n=0\r\n\
          :waitd\r\n\
          tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% LSS 15 (timeout /t 1 /nobreak >nul & goto waitd))\r\n\
+         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
+         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
+         if errorlevel 1 goto :hashfail\r\n\
          copy /Y \"{}\" \"{}\" >nul\r\n\
          copy /Y \"{}\" \"{}.new\" >nul\r\n\
          move /Y \"{}.new\" \"{}\" >nul\r\n\
          start \"\" \"{}\"\r\n\
-         del \"%~f0\"\r\n",
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :hashfail\r\n\
+         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n\
+         :timeout\r\n\
+         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
+         del \"%~f0\"\r\n\
+         exit /b 0\r\n",
+        new_payload.display(),
+        expected_sha256,
         target.display(),
         backup.display(),
         new_payload.display(),
@@ -1211,6 +1269,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: None,
             relaunch: exe.to_path_buf(),
             backup,
+            expected: None,
         })
     } else {
         Ok(InstallPlan {
@@ -1223,6 +1282,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: Some((backup.clone(), exe.to_path_buf())),
             relaunch: exe.to_path_buf(),
             backup,
+            expected: None,
         })
     }
 }
@@ -1242,6 +1302,20 @@ fn verify_backup_digest(backup: &Path) -> Result<(), String> {
 /// Only the target executable and its `.bak`/`.bak.sha256` companions are
 /// written; wallet and chainstate paths are never touched.
 pub fn apply_posix_install(new_bin: &Path, target: &Path, backup: &Path) -> Result<(), String> {
+    apply_posix_install_verified(new_bin, target, backup, None)
+}
+
+/// Like `apply_posix_install`, but when `expected` is provided the new binary
+/// is re-verified (exact length + SHA256) immediately before it is copied.
+pub fn apply_posix_install_verified(
+    new_bin: &Path,
+    target: &Path,
+    backup: &Path,
+    expected: Option<(u64, &str)>,
+) -> Result<(), String> {
+    if let Some((len, sha)) = expected {
+        verify_file(new_bin, len, sha)?;
+    }
     // A restore uses the backup as its input. Never overwrite that input with
     // the current executable before copying it. Recheck integrity at execution.
     let restoring = new_bin == backup;
@@ -1425,7 +1499,11 @@ pub mod runtime {
                 Err("windows script on non-windows host".into())
             }
         } else if let Some((new_bin, target)) = &plan.posix {
-            apply_posix_install(new_bin, target, &plan.backup)?;
+            let exp = plan
+                .expected
+                .as_ref()
+                .map(|(len, sha)| (*len, sha.as_str()));
+            apply_posix_install_verified(new_bin, target, &plan.backup, exp)?;
             std::process::Command::new(target)
                 .arg("--relaunched-after-update")
                 .spawn()
@@ -2264,8 +2342,8 @@ mod tests {
         assert!(script.contains("/S"), "silent NSIS flag");
         assert!(script.contains("tasklist"), "wait for GUI exit");
         assert!(script.contains("follow_tip.exe"), "wait for daemon exit");
-        assert!(script.contains("LSS 60"), "GUI wait bounded at 60s");
-        assert!(script.contains("LSS 15"), "daemon wait bounded at 15s");
+        assert!(script.contains("GEQ 60"), "GUI wait bounded at 60s");
+        assert!(script.contains("GEQ 15"), "daemon wait bounded at 15s");
         assert!(script.contains("taskkill /F /IM follow_tip.exe"));
         assert!(script.contains("Get-ScheduledTask") && script.contains("Stop-ScheduledTask"));
         assert!(script.contains("follow_tip|ft_run"));
@@ -2273,6 +2351,9 @@ mod tests {
         assert!(script.contains("set /a rc=%errorlevel%"));
         assert!(script.contains("install-failed.marker"));
         assert!(script.contains("start \"\""));
+        assert!(script.contains("Get-FileHash"));
+        assert!(script.contains("hashfail"));
+        assert!(script.contains(":timeout"));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
     }
@@ -2293,8 +2374,8 @@ mod tests {
         assert!(script.contains(".new\""));
         assert!(script.contains("move /Y"));
         assert!(script.contains("follow_tip.exe"));
-        assert!(script.contains("LSS 60"));
-        assert!(script.contains("LSS 15"));
+        assert!(script.contains("GEQ 60"));
+        assert!(script.contains("GEQ 15"));
         assert!(!script.contains("taskkill"));
         assert_eq!(plan.relaunch, exe);
         assert_eq!(plan.backup, backup_path_for(exe));
