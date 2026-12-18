@@ -262,6 +262,8 @@ pub struct Tri7App {
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
+    ens: super::ens_flow::Flow,
+    onion_lookup: super::onion_flow::Flow,
     onion_receive_notice: Option<String>,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
@@ -978,6 +980,10 @@ impl Tri7App {
     // owns the vertical scroll; max readable width 1120 px.
     // -----------------------------------------------------------------------
     fn central(&mut self, ctx: &egui::Context) {
+        if !matches!(self.st.screen, Screen::Send) || !self.st.loaded() || self.st.sweep_flow.is_some() {
+            self.ens.clear();
+            self.onion_lookup.clear();
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -3361,6 +3367,9 @@ impl Tri7App {
                 });
         });
 
+        self.ens_recipient_panel(ui);
+        self.onion_recipient_panel(ui);
+
         // ---- Coin Control Features (own collapsible card, default closed) ----
         if self.st.options.coin_control {
             self.send_coin_control(ui);
@@ -3405,6 +3414,130 @@ impl Tri7App {
             ui.add_space(8.0);
             th::inline_notice(ui, th::Notice::Error, "That payment is not ready yet", e);
         }
+    }
+
+    /// Opt-in read-only ENS bridge; never invokes wallet signing or broadcast.
+    fn ens_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        // External daemons may use a different chain. Only the built-in
+        // mainnet node configuration is eligible for this first adapter.
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            self.ens.clear();
+            return;
+        }
+        self.ens.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(),
+        ));
+        self.ens.poll();
+        if self.ens.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("ENS recipient (.eth)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Optional: a separately configured trusted Ethereum provider sees your lookup. No transaction is sent.");
+                ui.horizontal(|ui| {
+                    let edited = ui.text_edit_singleline(&mut self.ens.name).changed();
+                    if edited { self.ens.invalidate(); }
+                    if ui.add_enabled(!self.ens.busy(), egui::Button::new("Look up")).clicked() {
+                        self.onion_lookup.invalidate();
+                        self.ens.start(false);
+                    }
+                    if self.ens.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.ens.invalidate(); }
+                    }
+                });
+                if let Some(c) = self.ens.candidate.clone() {
+                    ui.label(format!("ENS name: {}", c.name));
+                    ui.label(format!("Full TRI address: {}", c.address));
+                    ui.label(format!("Ethereum safe block: {}", c.block_number));
+                    if !self.ens.checked {
+                        if ui.add_enabled(!self.ens.busy(), egui::Button::new("Confirm address and recheck")).clicked() {
+                            self.onion_lookup.invalidate();
+                            self.ens.start(true);
+                        }
+                    } else if ui.button("Use checked address").clicked() {
+                        if let Some(address) = self.ens.accept() {
+                            self.onion_lookup.invalidate();
+                            self.st.send.dest = address;
+                            // A previous signed review must never survive a recipient change.
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.ens.invalidate();
+                            self.ens.error = Some("Confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.ens.error { ui.label(error); }
+            });
+    }
+
+    /// Read-only recipient lookup via the wallet supervisor's bundled Tor.
+    fn onion_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        use super::node_supervisor::TorStatus;
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            self.onion_lookup.clear();
+            return;
+        }
+        let port = match self.node.as_ref().map(|n| n.status().tor) {
+            Some(TorStatus::Bundled(p)) => p,
+            _ => {
+                self.onion_lookup.clear();
+                ui.collapsing("Onion recipient", |ui| {
+                    ui.label("Recipient lookup requires the wallet's verified bundled Tor service. No network fallback.");
+                });
+                return;
+            }
+        };
+        self.onion_lookup.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(), port,
+        ));
+        self.onion_lookup.poll();
+        if self.onion_lookup.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("Onion recipient (.onion)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Enter a Tor v3 hostname. The recipient must opt in to publish a receiving address.");
+                if ui.checkbox(&mut self.onion_lookup.use_tri7_port, "TRI7 service (24113); unchecked: classic (24112)").changed() {
+                    self.onion_lookup.invalidate();
+                }
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut self.onion_lookup.host).changed() {
+                        self.onion_lookup.invalidate();
+                    }
+                    if ui.add_enabled(!self.onion_lookup.busy(), egui::Button::new("Look up")).clicked() {
+                        self.ens.invalidate();
+                        self.onion_lookup.start(port);
+                    }
+                    if self.onion_lookup.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.onion_lookup.invalidate(); }
+                    }
+                });
+                if let Some(address) = self.onion_lookup.address.clone() {
+                    ui.label(format!("Verified onion: {}", self.onion_lookup.host));
+                    ui.label(format!("Full TRI address: {address}"));
+                    if ui.button("Use verified address").clicked() {
+                        if let Some(address) = self.onion_lookup.accept() {
+                            self.ens.invalidate();
+                            self.st.send.dest = address;
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.onion_lookup.invalidate();
+                            self.onion_lookup.error = Some("Recipient confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.onion_lookup.error { ui.label(error); }
+            });
     }
 
     /// Coin Control Features card (coincontroldialog carry-over) — selection
@@ -7836,6 +7969,8 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             console_open: false,
             poll_ticker: 0,
             send_step: SendStep::Details,
+            ens: super::ens_flow::Flow::default(),
+            onion_lookup: super::onion_flow::Flow::default(),
             onion_receive_notice: None,
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
