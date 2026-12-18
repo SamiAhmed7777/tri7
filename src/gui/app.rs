@@ -4065,6 +4065,18 @@ impl Tri7App {
                 ui.label("Publishing links your selected TRI address to your onion identity. The proof is public; revoking cannot recall copies already shared.");
                 if exists {
                     ui.label("A local proof file is configured. Network reachability is not established by this file.");
+                    if ui.button("Copy published onion address").clicked() {
+                        self.onion_receive_notice = Some(match (
+                            advert::local_hostname(&state_dir),
+                            advert::load_response(&wallet_path, &state_dir)
+                        ) {
+                            (Some(host), Some(payload)) if crate::onion_recipient::verify_response(&host, &host, &payload, false).is_ok() => {
+                                ui.output_mut(|o| o.copied_text = host);
+                                format!("Copied public onion address. Sender must choose TRI7 port {}.", crate::onion::ONION_SERVICE_PORT)
+                            }
+                            _ => "No valid local proof to share. Check the hostname and proof first.".into(),
+                        });
+                    }
                     if ui.button("Check local proof").clicked() {
                         self.onion_receive_notice = Some(if advert::load_response(&wallet_path, &state_dir).is_some() {
                             "The local proof validates against the current hostname.".into()

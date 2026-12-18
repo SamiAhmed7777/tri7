@@ -266,6 +266,27 @@ mod tests {
         assert!(p2p::encode_message("getwalletaddr", &[]).is_err());
     }
     #[test]
+    fn synthetic_published_proof_roundtrips_through_sender() {
+        use crate::onion_advertisement as advert;
+        let dir = crate::testsupport::test_dir("onion-sender-receiver");
+        let wallet = dir.path().join("placeholder.dat");
+        std::fs::write(&wallet, b"not a wallet").unwrap();
+        std::fs::write(dir.path().join("onion_address.txt"), host()).unwrap();
+        let (address, _) = fixture();
+        let signature = crate::gui::state::sign_message(&[9; 32], &host()).unwrap();
+        assert!(advert::load_response(&wallet, dir.path()).is_none());
+        advert::publish(&wallet, dir.path(), &address, &signature, &host()).unwrap();
+        let payload = advert::load_response(&wallet, dir.path()).unwrap();
+        let mut incoming = p2p::encode_message("version", &p2p::encode_version(&version(2))).unwrap();
+        incoming.extend(p2p::encode_message("verack", &[]).unwrap());
+        incoming.extend(p2p::encode_message("walletaddr", &payload).unwrap());
+        let mut io = Mock { read: Cursor::new(incoming), ..Default::default() };
+        assert_eq!(exchange(&mut io, &host(), 1).unwrap(), address);
+        advert::revoke(&wallet).unwrap();
+        assert!(advert::load_response(&wallet, dir.path()).is_none());
+        assert_eq!(std::fs::read(wallet).unwrap(), b"not a wallet");
+    }
+    #[test]
     fn tor_contract_uses_exact_host_and_fixed_mainnet_port() {
         let mut io = Mock { read: Cursor::new(vec![5,0,5,0,0,1,0,0,0,0,0,0]), ..Default::default() };
         tor_connect(&mut io, &host(), p2p::DEFAULT_PORT).unwrap();

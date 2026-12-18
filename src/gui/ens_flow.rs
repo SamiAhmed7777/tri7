@@ -80,13 +80,60 @@ fn decode_reply(bytes: &[u8], name: &str, previous: Option<&Candidate>) -> Resul
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Config { node: PathBuf, script: PathBuf, endpoint: String }
+struct Config {
+    node: PathBuf,
+    script: PathBuf,
+    endpoint: String,
+    bundled_pins: Option<(&'static str, &'static str)>,
+}
+
+fn valid_pin(pin: &str) -> bool { pin.len() == 64 && lower_hex(pin) }
+
+fn verify_bundle_file(path: &std::path::Path, pin: &str, max: u64) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let error = || "Bundled ENS runtime is missing, modified or invalid.".to_string();
+    let meta = std::fs::symlink_metadata(path).map_err(|_| error())?;
+    if !valid_pin(pin) || !meta.is_file() || meta.len() == 0 || meta.len() > max {
+        return Err(error());
+    }
+    let file = std::fs::File::open(path).map_err(|_| error())?;
+    if !file.metadata().map_err(|_| error())?.is_file() { return Err(error()); }
+    let mut reader = file.take(max + 1);
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 65536];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|_| error())?;
+        if n == 0 { break; }
+        total += n as u64;
+        if total > max { return Err(error()); }
+        hash.update(&buf[..n]);
+    }
+    if total != meta.len() || format!("{:x}", hash.finalize()) != pin {
+        return Err(error());
+    }
+    Ok(())
+}
 
 impl Config {
     fn read() -> Result<Self, String> {
-        let error = "Configure a trusted Node executable, ENS bridge script and HTTPS RPC endpoint first.";
-        let node = PathBuf::from(std::env::var_os("TRI_ENS_NODE").ok_or(error)?);
-        let script = PathBuf::from(std::env::var_os("TRI_ENS_BRIDGE").ok_or(error)?);
+        let error = "Configure an explicit HTTPS ENS RPC endpoint and a trusted runtime.";
+        let (node, script, bundled_pins) = match (
+            std::env::var_os("TRI_ENS_NODE"), std::env::var_os("TRI_ENS_BRIDGE")
+        ) {
+            (Some(node), Some(script)) => (PathBuf::from(node), PathBuf::from(script), None),
+            (None, None) => {
+                let pins = match (option_env!("TRI_ENS_NODE_SHA256"), option_env!("TRI_ENS_BRIDGE_SHA256")) {
+                    (Some(n), Some(s)) if valid_pin(n) && valid_pin(s) => (n, s),
+                    _ => return Err("No build-pinned ENS runtime; configure the explicit development paths.".into()),
+                };
+                let exe = std::env::current_exe().map_err(|_| error)?;
+                let dir = exe.parent().ok_or(error)?.join("ens-runtime");
+                (dir.join(if cfg!(windows) { "node.exe" } else { "node" }),
+                    dir.join("ens-desktop.mjs"), Some(pins))
+            }
+            _ => return Err("Set both explicit ENS development paths or neither.".into()),
+        };
         let endpoint = std::env::var("TRI_ENS_RPC_URL").map_err(|_| error)?;
         if !node.is_absolute() || !script.is_absolute() || !node.is_file() || !script.is_file()
             || !matches!(node.file_name().and_then(|s| s.to_str()), Some("node" | "nodejs" | "node.exe"))
@@ -94,12 +141,17 @@ impl Config {
             || !endpoint.starts_with("https://") || endpoint.len() > 2048 {
             return Err(error.into());
         }
-        Ok(Self { node, script, endpoint })
+        Ok(Self { node, script, endpoint, bundled_pins })
     }
 }
 
 fn run(config: Config, request: Vec<u8>, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     if cancel.load(Ordering::Relaxed) { return Err("ENS lookup cancelled.".into()); }
+    if let Some((node_pin, script_pin)) = config.bundled_pins {
+        verify_bundle_file(&config.node, node_pin, 256 * 1024 * 1024)?;
+        verify_bundle_file(&config.script, script_pin, 64 * 1024 * 1024)?;
+        if cancel.load(Ordering::Relaxed) { return Err("ENS lookup cancelled.".into()); }
+    }
     let mut cmd = Command::new(&config.node);
     cmd.arg(&config.script).env_clear().env("TRI_ENS_RPC_URL", &config.endpoint);
     #[cfg(windows)]
@@ -248,6 +300,19 @@ mod tests {
         Candidate { name: "example.eth".into(), address: "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6".into(),
             record: "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac".into(),
             chain_id: 1, coin_type: 2223, block_number: "123".into(), block_hash: format!("0x{}", "12".repeat(32)) }
+    }
+    #[test]
+    fn bundled_runtime_file_requires_exact_build_pin() {
+        let dir = crate::testsupport::test_dir("ens-runtime-pin");
+        let path = dir.path().join("fixture.mjs");
+        let pin = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(verify_bundle_file(&path, pin, 3).is_ok());
+        assert!(verify_bundle_file(&path, pin, 2).is_err());
+        assert!(verify_bundle_file(&path, &pin.to_ascii_uppercase(), 3).is_err());
+        std::fs::write(&path, b"abd").unwrap();
+        assert!(verify_bundle_file(&path, pin, 3).is_err());
+        assert!(verify_bundle_file(dir.path(), pin, 3).is_err());
     }
     #[test]
     fn reply_and_recheck_are_native_validated() {
