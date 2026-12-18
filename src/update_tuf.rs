@@ -397,11 +397,20 @@ pub fn check_for_update(
     let Some((_, target)) = best else {
         return Ok(None);
     };
-    save_json_durable(
-        &settings.datastore_dir.join("high-water.json"),
-        &target.version,
-    )
-    .map_err(|e| format!("persist update high-water mark: {e}"))?;
+    let hw_path = settings.datastore_dir.join("high-water.json");
+    let components = if local.product == "triangles_v5" { 4 } else { 3 };
+    let candidate_tuple = version_tuple(components, &target.version).unwrap_or_default();
+    let mut hw = target.version.clone();
+    if let Ok(prev_raw) = std::fs::read_to_string(&hw_path) {
+        if let Ok(prev) = serde_json::from_str::<String>(&prev_raw) {
+            if let Ok(pv) = version_tuple(components, &prev) {
+                if pv > candidate_tuple {
+                    hw = prev;
+                }
+            }
+        }
+    }
+    save_json_durable(&hw_path, &hw).map_err(|e| format!("persist update high-water mark: {e}"))?;
     Ok(Some(target))
 }
 
@@ -555,9 +564,8 @@ pub fn save_json_durable<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
     })?;
     #[cfg(unix)]
     {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
+        let dir = File::open(parent).map_err(|e| format!("open state dir for sync: {e}"))?;
+        dir.sync_all().map_err(|e| format!("sync state dir: {e}"))?;
     }
     Ok(())
 }
