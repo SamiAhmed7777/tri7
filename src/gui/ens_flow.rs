@@ -160,7 +160,12 @@ fn run(config: Config, request: Vec<u8>, cancel: &AtomicBool) -> Result<Vec<u8>,
         .spawn().map_err(|_| "Could not start the configured ENS bridge.")?;
     let mut input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
-    std::thread::spawn(move || { let _ = input.write_all(&request); });
+    let mut writer = Some(std::thread::spawn(move || -> std::io::Result<()> {
+        input.write_all(&request)?;
+        input.flush()?;
+        drop(input);
+        Ok(())
+    }));
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -174,6 +179,15 @@ fn run(config: Config, request: Vec<u8>, cancel: &AtomicBool) -> Result<Vec<u8>,
         if cancel.load(Ordering::Relaxed) || start.elapsed() >= DEADLINE {
             let _ = child.kill(); let _ = child.wait();
             return Err("ENS lookup cancelled or timed out.".into());
+        }
+        if let Some(handle) = writer.as_ref() {
+            if handle.is_finished() {
+                let joined = writer.take().unwrap().join();
+                if !matches!(joined, Ok(Ok(()))) {
+                    let _ = child.kill(); let _ = child.wait();
+                    return Err("ENS bridge failed.".into());
+                }
+            }
         }
         if !exited {
             match child.try_wait() {
