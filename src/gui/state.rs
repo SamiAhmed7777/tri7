@@ -1832,7 +1832,8 @@ fn push_compact_size(w: &mut Vec<u8>, n: u64) {
 /// std::string(msg) → compact-size-prefixed string, Hash() = dsha256.
 /// (main.cpp strMessageMagic; wallet.cpp signmessage RPC.)
 pub fn message_hash(message: &str) -> Hash {
-    let mut buf = Vec::with_capacity(MESSAGE_MAGIC.len() + message.len() + 9);
+    let mut buf = Vec::with_capacity(MESSAGE_MAGIC.len() + message.len() + 12);
+    push_compact_size(&mut buf, MESSAGE_MAGIC.len() as u64);
     buf.extend_from_slice(MESSAGE_MAGIC.as_bytes());
     push_compact_size(&mut buf, message.len() as u64);
     buf.extend_from_slice(message.as_bytes());

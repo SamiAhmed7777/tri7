@@ -262,6 +262,9 @@ pub struct Tri7App {
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
+    ens: super::ens_flow::Flow,
+    onion_lookup: super::onion_flow::Flow,
+    onion_receive_notice: Option<String>,
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
     exchange: super::exchange_flow::Inspector,
@@ -611,6 +614,13 @@ impl Tri7App {
         if resp.clicked() {
             if screen == Screen::Options && self.st.screen != Screen::Options {
                 self.options_return = Some(self.st.screen);
+            }
+            // The onion notice belongs to the Receive screen: clear it when
+            // the operator navigates away, so a stale "Copied public onion
+            // address" cannot greet them on a later visit to Receive and be
+            // mistaken for the result of this visit's actions.
+            if screen != Screen::Receive {
+                self.onion_receive_notice = None;
             }
             resp.request_focus();
             self.st.goto(screen);
@@ -977,6 +987,13 @@ impl Tri7App {
     // owns the vertical scroll; max readable width 1120 px.
     // -----------------------------------------------------------------------
     fn central(&mut self, ctx: &egui::Context) {
+        if !matches!(self.st.screen, Screen::Send) || !self.st.loaded() || self.st.sweep_flow.is_some() {
+            // Leaving the Send screen makes the flows unavailable, but it
+            // does NOT justify destroying what the operator typed: drop
+            // only the derived state.
+            self.ens.disable();
+            self.onion_lookup.disable();
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -3360,6 +3377,9 @@ impl Tri7App {
                 });
         });
 
+        self.ens_recipient_panel(ui);
+        self.onion_recipient_panel(ui);
+
         // ---- Coin Control Features (own collapsible card, default closed) ----
         if self.st.options.coin_control {
             self.send_coin_control(ui);
@@ -3404,6 +3424,149 @@ impl Tri7App {
             ui.add_space(8.0);
             th::inline_notice(ui, th::Notice::Error, "That payment is not ready yet", e);
         }
+    }
+
+    /// Opt-in read-only ENS bridge; never invokes wallet signing or broadcast.
+    fn ens_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        // External daemons may use a different chain. Only the built-in
+        // mainnet node configuration is eligible for this first adapter.
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            // Unavailable, not broken: keep the operator's typed name so
+            // their work is not destroyed by a condition outside their
+            // control. The derived state is dropped.
+            self.ens.disable();
+            // Say WHY the panel is gone. A panel that silently vanishes
+            // looks like a broken UI; a panel that says "unavailable while
+            // a broadcast is in flight" tells the operator to wait.
+            ui.label(if self.st.broadcast.busy {
+                "ENS lookup is unavailable while a broadcast is in flight."
+            } else {
+                "ENS lookup is unavailable while an external daemon is attached."
+            });
+            return;
+        }
+        self.ens.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(),
+        ));
+        self.ens.poll();
+        if self.ens.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("ENS recipient (.eth)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Optional: a separately configured trusted Ethereum provider sees your lookup. No transaction is sent.");
+                ui.horizontal(|ui| {
+                    let edited = ui.text_edit_singleline(&mut self.ens.name).changed();
+                    if edited { self.ens.invalidate(); }
+                    if ui.add_enabled(!self.ens.busy(), egui::Button::new("Look up")).clicked() {
+                        self.onion_lookup.invalidate();
+                        self.ens.start(false);
+                    }
+                    if self.ens.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.ens.invalidate(); }
+                    }
+                });
+                if let Some(c) = self.ens.candidate.clone() {
+                    ui.label(format!("ENS name: {}", c.name));
+                    ui.label(format!("Full TRI address: {}", c.address));
+                    ui.label(format!("Ethereum safe block: {}", c.block_number));
+                    if !self.ens.checked {
+                        if ui.add_enabled(!self.ens.busy(), egui::Button::new("Confirm address and recheck")).clicked() {
+                            self.onion_lookup.invalidate();
+                            self.ens.start(true);
+                        }
+                    } else if ui.button("Use checked address").clicked() {
+                        if let Some(address) = self.ens.accept() {
+                            self.onion_lookup.invalidate();
+                            self.st.send.dest = address;
+                            // A previous signed review must never survive a recipient change.
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.ens.invalidate();
+                            self.ens.error = Some("Confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.ens.error { ui.label(error); }
+            });
+    }
+
+    /// Read-only recipient lookup via the wallet supervisor's bundled Tor.
+    fn onion_recipient_panel(&mut self, ui: &mut egui::Ui) {
+        use super::node_supervisor::TorStatus;
+        if self.st.cfg.attach_external || self.st.broadcast.busy {
+            // Unavailable, not broken: keep the operator's typed host.
+            self.onion_lookup.disable();
+            // Say WHY the panel is gone - see the ENS panel above.
+            ui.label(if self.st.broadcast.busy {
+                "Onion recipient lookup is unavailable while a broadcast is in flight."
+            } else {
+                "Onion recipient lookup is unavailable while an external daemon is attached."
+            });
+            return;
+        }
+        let port = match self.node.as_ref().map(|n| n.status().tor) {
+            Some(TorStatus::Bundled(p)) => p,
+            _ => {
+                // Unavailable, not broken: keep the operator's typed host.
+                self.onion_lookup.disable();
+                ui.collapsing("Onion recipient", |ui| {
+                    ui.label("Recipient lookup requires the wallet's verified bundled Tor service. No network fallback.");
+                });
+                return;
+            }
+        };
+        self.onion_lookup.sync_context((
+            self.st.cfg.wallet_path.clone(), self.st.cfg.state_dir.clone(),
+            self.st.send.from.clone(), self.st.send.dest.clone(), port,
+        ));
+        self.onion_lookup.poll();
+        if self.onion_lookup.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        egui::CollapsingHeader::new("Onion recipient (.onion)")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Enter a Tor v3 hostname. The recipient must opt in to publish a receiving address.");
+                if ui.checkbox(&mut self.onion_lookup.use_tri7_port, "TRI7 service (24113); unchecked: classic (24112)").changed() {
+                    self.onion_lookup.invalidate();
+                }
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut self.onion_lookup.host).changed() {
+                        self.onion_lookup.invalidate();
+                    }
+                    if ui.add_enabled(!self.onion_lookup.busy(), egui::Button::new("Look up")).clicked() {
+                        self.ens.invalidate();
+                        self.onion_lookup.start(port);
+                    }
+                    if self.onion_lookup.busy() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() { self.onion_lookup.invalidate(); }
+                    }
+                });
+                if let Some(address) = self.onion_lookup.address.clone() {
+                    ui.label(format!("Verified onion: {}", self.onion_lookup.host));
+                    ui.label(format!("Full TRI address: {address}"));
+                    if ui.button("Use verified address").clicked() {
+                        if let Some(address) = self.onion_lookup.accept() {
+                            self.ens.invalidate();
+                            self.st.send.dest = address;
+                            self.st.send_result = None;
+                            self.st.broadcast.result = None;
+                            self.send_step = SendStep::Details;
+                        } else {
+                            self.onion_lookup.invalidate();
+                            self.onion_lookup.error = Some("Recipient confirmation expired. Look up again.".into());
+                        }
+                    }
+                }
+                if let Some(error) = &self.onion_lookup.error { ui.label(error); }
+            });
     }
 
     /// Coin Control Features card (coincontroldialog carry-over) — selection
@@ -3904,6 +4067,100 @@ impl Tri7App {
             ui.add_space(8.0);
             self.receive_request(ui);
         }
+        self.onion_receive_setup(ui);
+    }
+
+    /// Setup is explicit and uses the existing Sign Message page. The public
+    /// file is the only thing written here; no keys, transactions or Tor control.
+    fn onion_receive_setup(&mut self, ui: &mut egui::Ui) {
+        use crate::onion_advertisement as advert;
+        egui::CollapsingHeader::new("Receive by onion address (opt-in)")
+            .default_open(false)
+            .show(ui, |ui| {
+                if self.st.cfg.attach_external || !self.st.allow_wallet_writes {
+                    ui.label("Local onion publication is unavailable in external/read-only wallet mode.");
+                    return;
+                }
+                let Some(wallet) = self.st.wallet.as_ref() else { return; };
+                let wallet_path = PathBuf::from(&self.st.cfg.wallet_path);
+                if Path::new(&wallet.path) != wallet_path.as_path() {
+                    ui.label("Configured wallet does not match the loaded wallet.");
+                    return;
+                }
+                let state_dir = PathBuf::from(&self.st.cfg.state_dir);
+                let address = self.st.receive.address.clone();
+                let owned = wallet.keys.iter().any(|k| k.address == address);
+                let exists = std::fs::symlink_metadata(advert::advertisement_path(&wallet_path)).is_ok();
+                ui.label("Publishing links your selected TRI address to your onion identity. The proof is public; revoking cannot recall copies already shared.");
+                if exists {
+                    ui.label("A local proof file is configured. Network reachability is not established by this file.");
+                    if ui.button("Copy published onion address").clicked() {
+                        self.onion_receive_notice = Some(match (
+                            advert::local_hostname(&state_dir),
+                            advert::load_response(&wallet_path, &state_dir)
+                        ) {
+                            (Some(host), Some(payload)) if crate::onion_recipient::verify_response(&host, &host, &payload, false).is_ok() => {
+                                ui.output_mut(|o| o.copied_text = host);
+                                format!("Copied public onion address. Sender must choose TRI7 port {}.", crate::onion::ONION_SERVICE_PORT)
+                            }
+                            _ => "No valid local proof to share. Check the hostname and proof first.".into(),
+                        });
+                    }
+                    if ui.button("Check local proof").clicked() {
+                        // Actually VALIDATE, not merely check presence: load_response
+                        // returns the payload if the file parses, which is not the
+                        // same as the proof verifying against the current hostname.
+                        // The Copy button already verifies this way.
+                        self.onion_receive_notice = Some(match (
+                            advert::local_hostname(&state_dir),
+                            advert::load_response(&wallet_path, &state_dir)
+                        ) {
+                            (Some(host), Some(payload)) if crate::onion_recipient::verify_response(&host, &host, &payload, false).is_ok() => {
+                                "The local proof validates against the current hostname.".into()
+                            }
+                            _ => "Local proof is inactive or invalid. Revoke it before preparing a new one.".into(),
+                        });
+                    }
+                    if ui.button("Revoke public receiving address").clicked() {
+                        self.onion_receive_notice = Some(match advert::revoke(&wallet_path) {
+                            Ok(()) => "Proof removed. New requests will no longer receive it.".into(),
+                            Err(e) => e,
+                        });
+                    }
+                } else {
+                    let host = advert::local_hostname(&state_dir);
+                    if let Some(host) = host {
+                        ui.label(format!("Local onion: {}", host));
+                        ui.label(format!("Selected receiving address: {}", address));
+                        if !owned {
+                            ui.label("Select an existing address stored in this wallet first.");
+                        }
+                        if ui.add_enabled(owned, egui::Button::new("Prepare proof in Sign Message")).clicked() {
+                            self.st.sign.address = address.clone();
+                            self.st.sign.message = host.clone();
+                            self.st.sign.signature.clear();
+                            self.st.sign.error = None;
+                            self.onion_receive_notice = None;
+                            self.st.screen = Screen::SignMessage;
+                        }
+                        ui.label("Sign the prepared message explicitly, then return to Receive and select the same address.");
+                        // An onion or selected address mismatch cannot reuse a prepared proof.
+                        let ready = owned && self.st.sign.address == address && self.st.sign.message == host
+                            && self.st.sign.error.is_none() && !self.st.sign.signature.is_empty();
+                        if ui.add_enabled(ready, egui::Button::new("Publish signed public receiving address")).clicked() {
+                            self.onion_receive_notice = Some(match advert::publish(
+                                &wallet_path, &state_dir, &address, &self.st.sign.signature, &host,
+                            ) {
+                                Ok(()) => "Public proof saved. Only new eligible requests may receive it.".into(),
+                                Err(e) => e,
+                            });
+                        }
+                    } else {
+                        ui.label("No consistent local public onion identity is configured. No proof can be prepared.");
+                    }
+                }
+                if let Some(notice) = &self.onion_receive_notice { ui.label(notice); }
+            });
     }
 
     fn receive_addresses(&mut self, ui: &mut egui::Ui) {
@@ -7763,6 +8020,9 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             console_open: false,
             poll_ticker: 0,
             send_step: SendStep::Details,
+            ens: super::ens_flow::Flow::default(),
+            onion_lookup: super::onion_flow::Flow::default(),
+            onion_receive_notice: None,
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
             exchange: super::exchange_flow::Inspector::default(),

@@ -1444,8 +1444,9 @@ fn message_sign_roundtrip_and_tamper_detection() {
     let _ = secret2;
     assert!(!verify_message(&addr2, msg, &sig).unwrap());
     assert!(verify_message(&addr, msg, "not-base64!!!").is_err());
-    // the hash construction is CDataStream(magic << string) = magic + cs-len + msg
+    // the hash construction is CDataStream(magic << string) = cs-len + magic + cs-len + msg
     let mut expect = Vec::new();
+    push_compact_size_local(&mut expect, gs::MESSAGE_MAGIC.len() as u64);
     expect.extend_from_slice(gs::MESSAGE_MAGIC.as_bytes());
     push_compact_size_local(&mut expect, msg.len() as u64);
     expect.extend_from_slice(msg.as_bytes());

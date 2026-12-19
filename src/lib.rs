@@ -36,6 +36,8 @@ pub mod multisig;
 /// The embedded follow-tip node, welded into the GUI process (single-exe).
 pub mod node_embedded;
 pub mod onion;
+pub mod onion_advertisement;
+pub mod onion_recipient;
 pub mod p2p;
 pub mod peers;
 pub mod rawtx;

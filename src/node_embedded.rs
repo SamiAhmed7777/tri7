@@ -5114,6 +5114,78 @@ fn own_onion_hostname(state_dir: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The advertisement's admission window: at most one request per 250ms,
+/// process-wide.
+///
+/// An ATOMIC, not a mutex. A `Mutex<Option<Instant>>` needs a poisoned-
+/// mutex recovery path (a poisoned mutex makes `try_lock` fail forever, which
+/// would permanently disable advertisement responses until the process
+/// restarts). An atomic has no such failure mode at all - the poison path
+/// disappears rather than being recovered.
+///
+/// The timestamp is stored as milliseconds since the process's monotonic
+/// clock base, so the state is a single `AtomicU64`. The claim is made with
+/// a compare-exchange loop, so it is atomic as a UNIT: exactly one handler
+/// wins each window.
+fn advertisement_window_admits(last_millis: &std::sync::atomic::AtomicU64) -> bool {
+    advertisement_window_admits_within(last_millis, 250)
+}
+
+/// The admission window, with the window LENGTH as a parameter.
+///
+/// The production arm uses 250ms. The parameter exists so the timing can be
+/// tested without sleeping - and so a zero-length window (every call is a
+/// fresh window) can pin that admissions never fail closed.
+fn advertisement_window_admits_within(
+    last_millis: &std::sync::atomic::AtomicU64,
+    window_millis: u64,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    // The stored value is the last admission time PLUS ONE, so 0 always
+    // means "no admission has happened yet" - monotonic_millis() can itself
+    // be 0 early in the process's life, so the raw timestamp cannot serve
+    // as its own sentinel.
+    //
+    // A COMPARE-EXCHANGE LOOP, not a load-then-store: a load-then-store is
+    // not atomic as a unit, so two handlers reading the same `last` would
+    // BOTH admit and the "at most one request per window" guarantee would
+    // not hold. The CAS makes the check-and-set a single atomic step, so
+    // exactly one handler wins the window.
+    let mut now = monotonic_millis();
+    loop {
+        let last = last_millis.load(Ordering::Acquire);
+        if last != 0 {
+            let last_at = last - 1;
+            if now.saturating_sub(last_at) < window_millis {
+                return false;
+            }
+        }
+        // Try to claim the window. If another handler changed the value in
+        // the meantime, re-read and try again with a fresh timestamp.
+        match last_millis.compare_exchange_weak(
+            last,
+            now.saturating_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(_) => {
+                // Re-read the clock: the wait may have consumed real time.
+                now = monotonic_millis();
+            }
+        }
+    }
+}
+
+/// Milliseconds since a fixed monotonic base.
+///
+/// `Instant` cannot be converted to a u64 portably, so the base is captured
+/// once in a `LazyLock` and the elapsed time is measured against it.
+fn monotonic_millis() -> u64 {
+    static BASE: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    BASE.elapsed().as_millis() as u64
+}
+
 /// Process-wide budget for the getwalletaddr skip diagnostic: only the first
 /// few skips are named, so a peer flooding the verb cannot flood the log.
 ///
@@ -16597,16 +16669,151 @@ fn handle_message(
                 }
             }
         }
-        // inbound getwalletaddr (issue #22 step 3): reply with a FRESH
-        // keypool address signed over our own onion (classic parity: classic
-        // hands out a fresh keypool key per reply). Skip silently when we
-        // have no unlocked wallet, no onion hostname, or the keypool cannot
-        // hand out a key - classic returns without replying in that case
-        // too, so we never fall back to reusing a fixed address.
-        "getwalletaddr" => {
+        // The wallet-address request, 12 bytes: "getwalletadd".
+        //
+        // The p2p command field is COMMAND_SIZE (12) wide, so the classic's
+        // 13-byte "getwalletaddr" is TRUNCATED to "getwalletadd" on the wire
+        // (the classic's CMessageHeader does
+        // `strncpy(pchCommand, pszCommand, COMMAND_SIZE)`). "getwalletadd"
+        // is what actually arrives, so it is what the requester must send
+        // and what this arm must match; matching the 13-byte one would never
+        // fire.
+        //
+        // ONE arm serves BOTH behaviours, because the wire has room for only
+        // one command string - two arms with the same pattern would shadow
+        // each other and the second could never fire.
+        //
+        // The order is deliberate:
+        // 1. The ADVERTISEMENT - a pre-signed, operator-configured PUBLIC
+        //    proof - is served first, and only to an ELIGIBLE peer: a
+        //    loopback client of a listening node, an empty payload, and no
+        //    prior answer on this connection. It needs no wallet, no
+        //    keypool, no signing and no transaction access.
+        //
+        //    CONSEQUENCE: the advertisement is served to an INBOUND peer
+        //    whose address is loopback. That is the operator's own local
+        //    tooling (the GUI's receive flow), but it is ALSO any client
+        //    that reached this node through the local Tor/I2P forwarder -
+        //    the node's single listener serves both, and the socket cannot
+        //    tell them apart. The published proof is therefore PUBLIC to
+        //    anyone who can reach the node over the overlay once it is
+        //    published. That is why it is opt-in, why the GUI says so, and
+        //    why the proof carries no secret. A RESOLVER on the network
+        //    (resolveonionaddress dials the peer's onion address) connects
+        //    OUTBOUND from the peer's side, so it fails the eligibility
+        //    gate and is answered with the classic-parity fresh-address
+        //    reply below.
+        // 2. Otherwise the WALLETADDR reply - a FRESH keypool address signed
+        //    on demand over our own onion - is served (classic parity:
+        //    classic hands out a fresh keypool key per reply, and returns
+        //    without replying when it cannot).
+        //
+        //    Both replies use the "walletaddr" COMMAND, so a requester
+        //    cannot tell them apart at the framing level - that is the
+        //    classic's shape, and the payload's signature is what proves
+        //    what it is (the advertisement's proof is signed over the
+        //    operator's published address, the fresh reply over our own
+        //    onion). A distinct reply command would be cleaner, but the
+        //    command field is 12 bytes and the classic uses "walletaddr"
+        //    for both.
+        "getwalletadd" => {
+            // The advertisement's gate. NOTE on "loopback": an inbound Tor or
+            // I2P connection can PRESENT a loopback peer address when the
+            // transport is a local forwarder, so this is NOT proof that the
+            // requester is the operator's own machine. That is why the
+            // served payload is opt-in PUBLIC data - a pre-signed proof the
+            // operator chose to publish - and why the gate also requires a
+            // listening, non-static node and an empty payload.
+            let loopback = peer.sess.stream.peer_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+            if tri7_core::onion_advertisement::eligible(
+                peer.outbound, loopback,
+                cfg.listen_port.is_some() && !cfg.static_mode,
+                &msg.payload, peer.onion_reply_attempted,
+            ) {
+                // The proof itself needs no wallet access - it is a
+                // pre-signed public file - but the wallet PATH is still
+                // required here, because the advertisement file is named
+                // after the exact loaded wallet filename (so a proof for one
+                // wallet can never be served for another). A node with no
+                // configured wallet has no proof file to serve and simply
+                // falls through to the classic-parity reply.
+                if let Some(wallet) = cfg.wallet_path.as_deref() {
+                    // Bound repeated work across peer reconnects. A request
+                    // that hits this limit gets NO advertisement reply - the
+                    // arm falls through to the classic-parity walletaddr
+                    // reply instead. There is no automatic retry.
+                    // An ATOMIC, not a mutex: the limiter can never be
+                    // poisoned, so there is no failure mode in which
+                    // advertisement responses are permanently disabled.
+                    static LAST: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    //
+                    // PROCESS-WIDE WINDOW: this limiter is global, so one
+                    // peer's traffic can delay another peer's reply. That is
+                    // acceptable because the payload is opt-in PUBLIC data
+                    // (a pre-signed proof the operator chose to publish) and
+                    // the PER-CONNECTION one-shot flag is what actually
+                    // bounds the work done for any one peer.
+                    //
+                    // NOTE: the window advances when a request is ADMITTED
+                    // (not only when a proof exists), so a flood of
+                    // requests keeps the window hot even when nothing is
+                    // configured to serve. That is deliberate: it bounds
+                    // the WORK of admitting requests, and admitting a
+                    // request whose proof is missing is the expensive
+                    // case (a manifest read per request).
+                    //
+                    // STARVATION, ACCEPTED: a flood of eligible
+                    // loopback-presenting requests can keep the window
+                    // permanently hot and starve a legitimate local
+                    // client of the advertisement. Such a request is then
+                    // NOT answered with a proof; it falls through to the
+                    // classic-parity walletaddr reply below, which pops a
+                    // keypool key. An attacker able to present loopback
+                    // needs local access to the host's network stack, so
+                    // this is a local-operator threat, not a remote one.
+                    let allowed = advertisement_window_admits(&LAST);
+                    if allowed {
+                        if let Some(payload) = tri7_core::onion_advertisement::load_response(wallet, &cfg.state_dir) {
+                            // The one-shot flag is consumed HERE, where a
+                            // response is genuinely being sent - not in
+                            // eligible(), so a rate-limited or unusable
+                            // attempt does not spend the connection's one
+                            // answer.
+                            // The one-shot flag is set only AFTER the send
+                            // SUCCEEDED: a failed send means no proof was
+                            // delivered, so the connection's one answer is
+                            // still available.
+                            if let Err(e) = peer.sess.send("walletaddr", &payload, stats) {
+                                log(&format!(
+                                    "onion advertisement: sending the proof to {} failed: {}",
+                                    peer.label, e
+                                ));
+                            } else {
+                                tri7_core::onion_advertisement::mark_attempted(
+                                    &mut peer.onion_reply_attempted,
+                                );
+                                // The advertisement IS the answer for this
+                                // peer. Return, so the requester does not
+                                // ALSO get the classic-parity walletaddr
+                                // reply: one request, one answer.
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
             match walletaddr_reply_payload(&cfg.state_dir, cfg.wallet_path.as_deref(), wl) {
                 Some(payload) => {
-                    let _ = peer.sess.send("walletaddr", &payload, stats);
+                    // A failed send is logged, not silently dropped: the
+                    // requester simply times out, and the reason must be
+                    // visible in the diagnostics.
+                    if let Err(e) = peer.sess.send("walletaddr", &payload, stats) {
+                        log(&format!(
+                            "getwalletaddr: sending the reply to {} failed: {}",
+                            peer.label, e
+                        ));
+                    }
                 }
                 None => {
                     // The reply is deliberately silent (classic parity: no
@@ -20445,6 +20652,8 @@ struct Peer {
     /// are classified from their address (onion/i2p listeners appear as the
     /// local bind's transports; remote clearnet IPs as clearnet)
     transport: Transport,
+    /// At most one explicit public recipient lookup per inbound connection.
+    onion_reply_attempted: bool,
     /// handshake metadata for getpeerinfo
     version: i32,
     subver: String,
@@ -20871,11 +21080,14 @@ fn resolve_onion_address(
             ),
         ));
     }
-    if let Err(e) = sess.send("getwalletaddr", &[], &mut scratch) {
+    // 12 bytes: the p2p command field is COMMAND_SIZE wide, so the classic's
+    // 13-byte "getwalletaddr" is truncated to "getwalletadd" on the wire.
+    // Sending the 13-byte spelling would be rejected by the encoder outright.
+    if let Err(e) = sess.send("getwalletadd", &[], &mut scratch) {
         sess.shutdown();
         return Err((
             -1,
-            format!("resolveonionaddress: send getwalletaddr: {}", e),
+            format!("resolveonionaddress: send getwalletadd: {}", e),
         ));
     }
     // Bounded pump: up to ~20 s wall clock for the walletaddr reply. Other
@@ -21090,6 +21302,7 @@ fn onetry_dial(adapter: &OpsAdapter, node: &str, host: &str, port: u16) -> Resul
         connected_at: Instant::now(),
         buffered: VecDeque::new(),
         dead: false,
+        onion_reply_attempted: false,
         transport: target.transport,
         version: info.version,
         subver: info.subver.clone(),
@@ -22017,6 +22230,7 @@ fn accept_handshake(
         // a .b32.i2p / .onion store key means the session lives on that
         // transport. A placeholder (loopback) stays Clearnet — honest
         // "unknown", never a fabricated label.
+        onion_reply_attempted: false,
         transport: transport_of_advertised(info.advertised.as_deref()),
         version: info.version,
         subver: info.subver.clone(),
@@ -22149,6 +22363,7 @@ fn dial_one(
                     connected_at: Instant::now(),
                     buffered: VecDeque::new(),
                     dead: false,
+                    onion_reply_attempted: false,
                     transport: target.transport,
                     version: peer.version,
                     subver: peer.subver.clone(),
@@ -23595,6 +23810,80 @@ mod tests {
         let dir = crate::testsupport::test_dir("walletaddr-onion-corrupt");
         std::fs::write(dir.path().join("onion-state.json"), "{ not json").unwrap();
         assert_eq!(own_onion_hostname(dir.path()), None);
+    }
+
+    /// ONE command serves the wallet-address request, and it fits the wire.
+    ///
+    /// The p2p command field is 12 bytes wide, so the classic's 13-byte
+    /// "getwalletaddr" is truncated to "getwalletadd" on the wire. The node
+    /// has therefore EXACTLY ONE arm for this request - two arms with the
+    /// same pattern would shadow each other and the second could never
+    /// fire - and that arm serves both behaviours (the local advertisement
+    /// proof for an eligible peer, the classic-parity fresh-address reply
+    /// for everyone else).
+    /// The advertisement's admission window is ONE function, over an ATOMIC.
+    ///
+    /// The window admits one request per 250ms. An atomic cannot be
+    /// poisoned, so there is no recovery path to get wrong.
+    ///
+    /// The window's timing is exercised through a SEPARATE window length so
+    /// the test does not have to sleep: `advertisement_window_admits_within`
+    /// takes the window as a parameter, and the production arm passes 250ms.
+    #[test]
+    fn the_advertisement_window_admits_one_request_per_window() {
+        use std::sync::atomic::AtomicU64;
+        let last = AtomicU64::new(0);
+        // The first request is admitted (no window has been opened yet).
+        assert!(advertisement_window_admits_within(&last, 250));
+        // An immediate second one is not - the window is open.
+        assert!(!advertisement_window_admits_within(&last, 250));
+        // With the window already elapsed, it is admitted again. A
+        // zero-length window models "the window has passed" without
+        // back-dating the clock (which cannot be back-dated reliably early
+        // in the process's life).
+        assert!(advertisement_window_admits_within(&last, 0));
+    }
+
+    /// The admission window NEVER fails closed.
+    ///
+    /// A `Mutex` could be poisoned, which would make every later admission
+    /// fail and permanently disable advertisement responses until the process
+    /// restarts. The window is an ATOMIC, so that failure mode does not
+    /// exist - and this test pins it by driving the window many times in a
+    /// row and asserting that admissions keep happening.
+    #[test]
+    fn the_advertisement_window_never_fails_closed() {
+        use std::sync::atomic::AtomicU64;
+        let last = AtomicU64::new(0);
+        // A zero-length window means every call is a fresh window, so every
+        // call must be admitted.
+        let mut admitted = 0usize;
+        for _ in 0..50 {
+            if advertisement_window_admits_within(&last, 0) { admitted += 1; }
+        }
+        assert_eq!(admitted, 50, "every window must admit a request");
+    }
+
+    #[test]
+    fn the_wallet_address_request_is_one_command_that_fits_the_wire() {
+        // The advertisement module's request IS the wire request: one
+        // command, one arm.
+        assert_eq!(
+            tri7_core::onion_advertisement::REQUEST, "getwalletadd",
+            "the advertisement and the walletaddr reply share ONE command"
+        );
+        // It fits the 12-byte command field, and encodes/decodes cleanly.
+        assert!(tri7_core::onion_advertisement::REQUEST.len() <= 12);
+        let encoded =
+            tri7_core::p2p::encode_message(tri7_core::onion_advertisement::REQUEST, &[]).unwrap();
+        let decoded = tri7_core::p2p::MessageDecoder::new().feed(&encoded).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].command, "getwalletadd");
+        // And the 13-byte spelling CANNOT be encoded - it does not fit.
+        assert!(
+            tri7_core::p2p::encode_message("getwalletaddr", &[]).is_err(),
+            "the 13-byte spelling cannot fit the command field"
+        );
     }
 
     #[test]
@@ -30201,6 +30490,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::I2p,
             version: 70206,
             subver: "/tri7:7.0.0/".into(),
@@ -30292,6 +30582,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead,
+            onion_reply_attempted: false,
             transport: Transport::Tor,
             version: 70206,
             subver: "/tri7:7.0.0/".into(),
@@ -35812,6 +36103,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -36100,6 +36392,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -36371,6 +36664,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -36716,6 +37010,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -36815,6 +37110,7 @@ addnode=host:notaport
                 connected_at: Instant::now(),
                 buffered: VecDeque::new(),
                 dead: false,
+                onion_reply_attempted: false,
                 transport: Transport::Clearnet,
                 version: 0,
                 subver: "test".into(),
@@ -37320,6 +37616,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
@@ -37770,6 +38067,7 @@ addnode=host:notaport
             connected_at: Instant::now(),
             buffered: VecDeque::new(),
             dead: false,
+            onion_reply_attempted: false,
             transport: Transport::Clearnet,
             version: 0,
             subver: "test".into(),
