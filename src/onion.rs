@@ -33,6 +33,7 @@
 //! `None` (serde default) — the holder then logs plainly that the old
 //! address is NOT being served instead of claiming it "stays live".
 
+use crate::address::{address_to_payload, hash160, PUBKEY_ADDRESS};
 use crate::legacy::{sha256d, Hash};
 use crate::smsg::{recover_compact, sign_compact};
 use secp256k1::{PublicKey, Secp256k1, SecretKey};
@@ -810,6 +811,259 @@ pub fn verify_announcement(a: &RotationAnnouncement, now_secs: Option<u64>) -> R
 }
 
 // ---------------------------------------------------------------------------
+// walletaddr — sign/verify core (TRI7 issue #22 step 1)
+//
+// Classic reference semantics (triangles_v5 main.cpp:5884-5897,
+// tor/onion_v3.cpp:2323-2368):
+//   - Magic: "Triangles Signed Message:\n" (26 bytes). CDataStream
+//     serializes a std::string as CompactSize(len) + bytes.
+//   - Signed-hash input = CompactSize(26) + magic + CompactSize(onion_len)
+//     + onion_bytes, hashed with sha256d.
+//   - Wire payload of a `walletaddr` = CompactSize(addr_len) + addr_ascii
+//     + CompactSize(65) + sig65.
+//   - Verification = 4 checks: (1) echo — the requested onion must be a
+//     .onion and equal the one signed (the signature binds it), (2) recover
+//     the pubkey from the signature over the signed hash, (3) the claimed
+//     TRI address is valid base58check with version byte == PUBKEY_ADDRESS,
+//     (4) hash160(recovered pubkey) == payload[1..21]. Never substitute a
+//     changed mapping.
+// ---------------------------------------------------------------------------
+
+/// Longest address string the decoder will accept. A TRI base58check address
+/// is ~34 characters; the cap is generous.
+const MAX_ADDRESS_CHARS: usize = 128;
+
+/// Magic prefix of a signed wallet address message (classic 26 bytes).
+pub const WALLETADDR_MAGIC: &[u8] = b"Triangles Signed Message:\n";
+
+/// A recipient string is a usable onion iff its trimmed form is 62 BYTES
+/// ("v3"-style: 56-char label + ".onion") and ends with ".onion".
+///
+/// The length is a BYTE length, matching the classic reference exactly
+/// (triangles_v5 uses `address.length() != 62` and the same ".onion" suffix
+/// test). A 62-byte string that is not 62 ASCII characters cannot be a real
+/// v3 hostname, but the tor dial that follows rejects it anyway - and the
+/// byte-length form is what classic does, so the two implementations agree
+/// on which strings are accepted.
+pub fn is_onion_recipient(s: &str) -> bool {
+    let t = s.trim();
+    t.len() == 62 && t.ends_with(".onion")
+}
+
+/// Encode a Bitcoin-protocol CompactSize (varint) prefix. Canonical only.
+fn compactsiz_encode(len: usize) -> Vec<u8> {
+    let len = len as u64;
+    if len < 0xfd {
+        vec![len as u8]
+    } else if len <= 0xffff {
+        let mut v = vec![0xfd];
+        v.extend_from_slice(&(len as u16).to_le_bytes());
+        v
+    } else if len <= 0xffff_ffff {
+        let mut v = vec![0xfe];
+        v.extend_from_slice(&(len as u32).to_le_bytes());
+        v
+    } else {
+        let mut v = vec![0xff];
+        v.extend_from_slice(&len.to_le_bytes());
+        v
+    }
+}
+
+/// Decode a leading canonical CompactSize. Returns (value, bytes consumed).
+///
+/// `None` when the buffer is too short OR the encoding is non-canonical
+/// (e.g. 0xfd followed by a value < 0xfd). Deliberately stricter than a
+/// plain CDataStream read: classic always encodes canonically, so this costs
+/// nothing in interop and removes one way a peer could express two different
+/// lengths for the same field.
+fn compactsiz_decode(bytes: &[u8]) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    if first <= 0xfc {
+        return Some((first as u64, 1));
+    }
+    match first {
+        0xfd => {
+            if bytes.len() < 3 {
+                return None;
+            }
+            let v = u16::from_le_bytes([bytes[1], bytes[2]]) as u64;
+            (v >= 0xfd).then_some((v, 3))
+        }
+        0xfe => {
+            if bytes.len() < 5 {
+                return None;
+            }
+            let v = u32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as u64;
+            (v >= 0x1_0000).then_some((v, 5))
+        }
+        _ => {
+            if bytes.len() < 9 {
+                return None;
+            }
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&bytes[1..9]);
+            let v = u64::from_le_bytes(b);
+            (v >= 0x1_0000_0000).then_some((v, 9))
+        }
+    }
+}
+
+/// The hash a `walletaddr` signature covers: sha256d of
+/// CompactSize(26) + magic + CompactSize(onion_len) + onion_bytes.
+pub fn walletaddr_signed_hash(onion: &str) -> Hash {
+    let mut buf = Vec::with_capacity(1 + WALLETADDR_MAGIC.len() + 1 + onion.len());
+    buf.extend_from_slice(&compactsiz_encode(WALLETADDR_MAGIC.len()));
+    buf.extend_from_slice(WALLETADDR_MAGIC);
+    buf.extend_from_slice(&compactsiz_encode(onion.len()));
+    buf.extend_from_slice(onion.as_bytes());
+    sha256d(&buf)
+}
+
+/// Sign `onion` for `address` with `secret` (compact sig, 65 bytes).
+///
+/// The signature covers only the magic + onion (classic semantics); the
+/// address is checked here so a mismatched key/address pair fails early
+/// instead of producing a payload that verify would reject anyway.
+pub fn sign_walletaddr(onion: &str, address: &str, secret: &[u8; 32]) -> Result<[u8; 65], String> {
+    // The signing context is built once and reused: Secp256k1::new() is not
+    // free, and the reply path can be hot on a busy node.
+    static CTX: std::sync::OnceLock<secp256k1::Secp256k1<secp256k1::All>> =
+        std::sync::OnceLock::new();
+    let ctx = CTX.get_or_init(secp256k1::Secp256k1::new);
+    let claimed = address_to_payload(address)?;
+    if claimed[0] != PUBKEY_ADDRESS {
+        return Err(format!(
+            "sign_walletaddr: address version byte {} is not PUBKEY_ADDRESS ({})",
+            claimed[0], PUBKEY_ADDRESS
+        ));
+    }
+    let sk = SecretKey::from_slice(secret).map_err(|e| format!("sign_walletaddr: {e}"))?;
+    let pk = PublicKey::from_secret_key(ctx, &sk);
+    let pk_bytes = pk.serialize();
+    if hash160(&pk_bytes) != claimed[1..21] {
+        return Err(
+            "sign_walletaddr: signing key does not hash to the claimed address".to_string(),
+        );
+    }
+    let h = walletaddr_signed_hash(onion);
+    sign_compact(secret, &h)
+}
+
+/// Wire payload of a `walletaddr`: CompactSize(addr_len) + addr_ascii
+/// + CompactSize(65) + sig65.
+pub fn encode_walletaddr_payload(address: &str, sig: &[u8; 65]) -> Vec<u8> {
+    let mut out = compactsiz_encode(address.len());
+    out.extend_from_slice(address.as_bytes());
+    out.push(65); // CompactSize(65) == 0x41, canonical single byte
+    out.extend_from_slice(sig);
+    out
+}
+
+/// Strict inverse of [`encode_walletaddr_payload`]: no trailing bytes,
+/// canonical CompactSize prefixes, exactly 65 signature bytes.
+pub fn decode_walletaddr_payload(payload: &[u8]) -> Result<(String, [u8; 65]), String> {
+    let (addr_len, n) =
+        compactsiz_decode(payload).ok_or("walletaddr: missing address length prefix")?;
+    // The length prefix comes from a peer, so it can be any u64. Narrow it and
+    // do the bounds check with checked arithmetic: a plain `n + addr_len` can
+    // overflow usize and panic (debug) or produce a start>end slice (release).
+    let addr_len = usize::try_from(addr_len)
+        .map_err(|_| "walletaddr: address length does not fit in memory".to_string())?;
+    // A TRI address is a base58check string of a few dozen characters. An
+    // implausible length is rejected with a clear message rather than being
+    // carried into the slice arithmetic (the checked arithmetic below is
+    // already safe; this is about a diagnosable failure).
+    if addr_len == 0 || addr_len > MAX_ADDRESS_CHARS {
+        return Err(format!(
+            "walletaddr: implausible address length {} (want 1..={})",
+            addr_len, MAX_ADDRESS_CHARS
+        ));
+    }
+    let addr_end = n
+        .checked_add(addr_len)
+        .ok_or("walletaddr: address length overflows the payload".to_string())?;
+    if payload.len() < addr_end {
+        return Err("walletaddr: truncated address".to_string());
+    }
+    let address = std::str::from_utf8(&payload[n..addr_end])
+        .map_err(|_| "walletaddr: address is not valid UTF-8".to_string())?
+        .to_string();
+    let rest = &payload[addr_end..];
+    let (sig_len, m) =
+        compactsiz_decode(rest).ok_or("walletaddr: missing signature length prefix")?;
+    if sig_len != 65 {
+        return Err(format!(
+            "walletaddr: signature length prefix is {}, want 65",
+            sig_len
+        ));
+    }
+    let sig_bytes = &rest[m..];
+    if sig_bytes.len() < 65 {
+        return Err(format!(
+            "walletaddr: truncated signature ({} byte(s), want 65)",
+            sig_bytes.len()
+        ));
+    }
+    if sig_bytes.len() > 65 {
+        return Err(format!(
+            "walletaddr: {} trailing byte(s) after the 65-byte signature",
+            sig_bytes.len() - 65
+        ));
+    }
+    let mut sig = [0u8; 65];
+    sig.copy_from_slice(sig_bytes);
+    Ok((address, sig))
+}
+
+/// Verify a `walletaddr` payload against the onion the peer was asked to
+/// serve. Returns the verified TRI address, or an error naming which of
+/// the four checks failed.
+pub fn verify_walletaddr_response(requested_onion: &str, payload: &[u8]) -> Result<String, String> {
+    // Trim ONCE, up front, so the echo check and the signed hash always use
+    // the same bytes: is_onion_recipient() looks at the trimmed form, so
+    // hashing the untrimmed string would sign/verify different bytes than
+    // the ones that were validated.
+    let requested = requested_onion.trim();
+    // Check 1 — echo: the requested onion must be a .onion; equality with
+    // the onion actually signed is enforced by the signature itself
+    // (checks 2/4 below bind it).
+    if !is_onion_recipient(requested) {
+        return Err(format!(
+            "recipient check failed: {:?} is not a 62-byte .onion address",
+            requested
+        ));
+    }
+    // A decode failure is labelled, so the log says WHICH step failed
+    // instead of just what went wrong.
+    let (address, sig) = decode_walletaddr_payload(payload)
+        .map_err(|e| format!("walletaddr: payload decode failed ({e})"))?;
+    // Check 2 — recover the pubkey from the signature over the signed hash.
+    let h = walletaddr_signed_hash(requested);
+    let recovered =
+        recover_compact(&sig, &h).map_err(|e| format!("signature check failed: {}", e))?;
+    // Check 3 — the claimed address must be valid base58check with the
+    // PUBKEY_ADDRESS version byte.
+    let claimed =
+        address_to_payload(&address).map_err(|e| format!("address check failed: {}", e))?;
+    if claimed[0] != PUBKEY_ADDRESS {
+        return Err(format!(
+            "address check failed: version byte {} is not PUBKEY_ADDRESS ({})",
+            claimed[0], PUBKEY_ADDRESS
+        ));
+    }
+    // Check 4 — hash160(recovered pubkey) == payload[1..21]. Never
+    // substitute a changed mapping.
+    if hash160(&recovered) != claimed[1..21] {
+        return Err(
+            "signature check failed: recovered pubkey does not match the claimed address"
+                .to_string(),
+        );
+    }
+    Ok(address)
+}
+
+// ---------------------------------------------------------------------------
 // Tests — pure functions only: no sockets, no tor, no file system
 // ---------------------------------------------------------------------------
 #[cfg(test)]
@@ -1485,5 +1739,298 @@ mod tests {
         let (line, warn) = AuthSource::Password("hunter2".into()).auth_line().unwrap();
         assert_eq!(line, "AUTHENTICATE \"hunter2\"");
         assert_eq!(warn, None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// walletaddr tests (TRI7 issue #22 step 1)
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod walletaddr_tests {
+    use super::*;
+    use crate::address::{payload_to_address, pubkey_payload};
+
+    /// A 62-char v3-style onion: 56-char label + ".onion".
+    fn onion(label: char) -> String {
+        format!("{}.onion", label.to_string().repeat(56))
+    }
+
+    /// Deterministic TRI address for a secret (same mapping the node uses).
+    fn tri_address(secret: &[u8; 32]) -> String {
+        let pk = pubkey_of(secret).unwrap();
+        payload_to_address(&pubkey_payload(&pk))
+    }
+
+    /// sign -> encode -> decode -> verify round-trips the address.
+    #[test]
+    fn walletaddr_roundtrip() {
+        let onion = onion('a');
+        assert!(is_onion_recipient(&onion));
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&onion, &address, &secret).unwrap();
+        assert_eq!(sig.len(), 65);
+        let payload = encode_walletaddr_payload(&address, &sig);
+        let (decoded_addr, decoded_sig) = decode_walletaddr_payload(&payload).unwrap();
+        assert_eq!(decoded_addr, address);
+        assert_eq!(decoded_sig, sig);
+        assert_eq!(
+            verify_walletaddr_response(&onion, &payload).unwrap(),
+            address
+        );
+    }
+
+    /// A tampered address byte fails verification.
+    // The address byte is flipped at payload[1]. For a ~34-character TRI
+    // address the CompactSize length prefix is a SINGLE byte (0xfd is only
+    // needed from 253 bytes), so payload[1] is the first address byte.
+    #[test]
+    fn walletaddr_tampered_address_fails() {
+        let onion = onion('a');
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&onion, &address, &secret).unwrap();
+        let mut payload = encode_walletaddr_payload(&address, &sig);
+        // CHECK the assumption on the SAME payload that gets flipped: the
+        // address length prefix must be a single byte (0xfd is only needed
+        // from 253 bytes), so payload[1] is the first address byte.
+        assert!(
+            payload.len() > 1 && payload[0] == address.len() as u8,
+            "the address length prefix must be a single byte, so payload[1] is address data"
+        );
+        // flip one byte inside the address ASCII (offset 1 = first addr byte;
+        // addresses are >= 25 chars, so this is always in range)
+        let i = 1;
+        payload[i] = if payload[i] == b'a' { b'b' } else { b'a' };
+        assert!(verify_walletaddr_response(&onion, &payload).is_err());
+    }
+
+    /// A tampered signature byte fails verification.
+    #[test]
+    fn walletaddr_tampered_signature_fails() {
+        let onion = onion('a');
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&onion, &address, &secret).unwrap();
+        let mut payload = encode_walletaddr_payload(&address, &sig);
+        let last = payload.len() - 1;
+        payload[last] ^= 0x01;
+        assert!(verify_walletaddr_response(&onion, &payload).is_err());
+    }
+
+    /// Echo mismatch: signed for onion A, verified against onion B fails.
+    #[test]
+    fn walletaddr_echo_mismatch_fails() {
+        let onion_a = onion('a');
+        let onion_b = onion('b');
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&onion_a, &address, &secret).unwrap();
+        let payload = encode_walletaddr_payload(&address, &sig);
+        assert!(verify_walletaddr_response(&onion_b, &payload).is_err());
+        assert!(verify_walletaddr_response(&onion_a, &payload).is_ok());
+    }
+
+    /// Garbage payload and trailing bytes fail (strict decode).
+    #[test]
+    fn walletaddr_garbage_and_trailing_bytes_fail() {
+        assert!(decode_walletaddr_payload(b"").is_err());
+        assert!(decode_walletaddr_payload(b"garbage").is_err());
+        assert!(verify_walletaddr_response(&onion('a'), b"garbage").is_err());
+        let onion = onion('a');
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&onion, &address, &secret).unwrap();
+        let mut payload = encode_walletaddr_payload(&address, &sig);
+        payload.push(0x00); // trailing byte after the signature
+        assert!(decode_walletaddr_payload(&payload).is_err());
+        assert!(verify_walletaddr_response(&onion, &payload).is_err());
+    }
+
+    /// A peer-supplied length prefix must never overflow the bounds check.
+    ///
+    /// The address length comes from the wire as a CompactSize and can be any
+    /// u64. A plain `n + addr_len` overflows usize: in debug that panics, in
+    /// release it wraps and yields a start>end slice panic. Either way a
+    /// crafted reply from a peer would crash the node.
+    #[test]
+    fn walletaddr_overflowing_length_prefix_fails_cleanly() {
+        // 0xff prefix => a 64-bit little-endian length of u64::MAX.
+        let mut payload = vec![0xff];
+        payload.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(
+            decode_walletaddr_payload(&payload).is_err(),
+            "an overflowing length prefix must fail, not panic"
+        );
+        // u64::MAX - 1 and other near-max values too.
+        for len in [u64::MAX, u64::MAX - 1, 1u64 << 40, 1u64 << 62] {
+            let mut p = vec![0xff];
+            p.extend_from_slice(&len.to_le_bytes());
+            assert!(
+                decode_walletaddr_payload(&p).is_err(),
+                "length {len} must fail cleanly"
+            );
+            assert!(
+                verify_walletaddr_response(&onion('a'), &p).is_err(),
+                "length {len} must fail cleanly through the verifier"
+            );
+        }
+        // A 0xfe prefix (32-bit length) near its maximum is the same class.
+        let mut p = vec![0xfe];
+        p.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_walletaddr_payload(&p).is_err());
+
+        // The IMPLAUSIBLE-LENGTH cap is a second, outer guard, so the values
+        // above are rejected before the arithmetic is ever reached. These
+        // assertions pin WHICH guard fires, so neither can be removed
+        // silently:
+        for len in [u64::MAX, 1u64 << 40] {
+            let mut p = vec![0xff];
+            p.extend_from_slice(&len.to_le_bytes());
+            let e = decode_walletaddr_payload(&p).unwrap_err();
+            // The message is the one a 64-BIT host produces: on a 32-bit
+            // host usize::try_from(u64::MAX) would fail FIRST with the
+            // "does not fit in memory" message, so this assertion is
+            // explicitly scoped to the 64-bit case.
+            assert!(
+                e.contains("implausible address length"),
+                "an over-cap length must be rejected by the length cap, not by accident (64-bit host); got: {e}"
+            );
+        }
+        // A length INSIDE the cap but whose offset+length would overflow
+        // usize is unreachable from the wire on a 64-bit host (the offset is
+        // at most 9 bytes and the length is at most 128), so the checked
+        // arithmetic below the cap is defence in depth. This assertion is a
+        // HOST-ARITHMETIC sanity check, not an exercise of the decode path:
+        // it confirms the platform really does detect the overflow that the
+        // decode's checked_add relies on. The decode path itself is covered
+        // by mutation M1 (remove the length cap, leaving only the checked
+        // arithmetic), which fails this test.
+        let huge = usize::MAX;
+        assert!(
+            huge.checked_add(1).is_none(),
+            "this host must detect the usize overflow the decode's checked_add relies on"
+        );
+    }
+
+    /// An implausible address length is rejected with a clear message.
+    ///
+    /// The checked arithmetic already makes the decode safe, but a peer that
+    /// sends a 200-byte "address" should get a diagnosable error, not a
+    /// generic truncation message.
+    #[test]
+    fn walletaddr_implausible_address_length_is_rejected_clearly() {
+        // A length prefix that claims 200 bytes, with only a few present.
+        let mut payload = vec![200u8];
+        payload.extend_from_slice(b"TRIfake");
+        let e = decode_walletaddr_payload(&payload).unwrap_err();
+        assert!(
+            e.contains("implausible address length"),
+            "got: {e}"
+        );
+        // A zero length is rejected too.
+        let e0 = decode_walletaddr_payload(&[0u8]).unwrap_err();
+        assert!(e0.contains("implausible address length"), "got: {e0}");
+    }
+
+    /// The verifier trims once, so a padded onion still verifies against the
+    /// same bytes that were signed.
+    #[test]
+    fn walletaddr_trimmed_onion_verifies_against_the_signed_bytes() {
+        let target = onion('a');
+        let secret = [1u8; 32];
+        let address = tri_address(&secret);
+        let sig = sign_walletaddr(&target, &address, &secret).unwrap();
+        let payload = encode_walletaddr_payload(&address, &sig);
+        // The padded form must verify to the same address...
+        let padded = format!("  {target}  ");
+        assert_eq!(
+            verify_walletaddr_response(&padded, &payload).unwrap(),
+            address,
+            "a padded onion must verify against the same bytes that were signed"
+        );
+        // ...and a padded form of a DIFFERENT onion must not verify against a
+        // signature made over the real one.
+        let other = onion('b');
+        let other_sig = sign_walletaddr(&other, &address, &secret).unwrap();
+        let other_payload = encode_walletaddr_payload(&address, &other_sig);
+        assert!(
+            verify_walletaddr_response(&padded, &other_payload).is_err(),
+            "a signature over a DIFFERENT onion must not verify against a padded request"
+        );
+    }
+
+    /// A signature made by a different key fails (address mismatch).
+    #[test]
+    fn walletaddr_different_key_fails() {
+        let onion = onion('a');
+        let secret = [1u8; 32];
+        let other = [2u8; 32];
+        let address = tri_address(&secret);
+        // signing with the other key against the claimed address is refused
+        assert!(sign_walletaddr(&onion, &address, &other).is_err());
+        // ...and a signature from the other key does not verify against
+        // that address even when encoded into an otherwise valid payload
+        let sig_other = sign_walletaddr(&onion, &tri_address(&other), &other).unwrap();
+        let payload = encode_walletaddr_payload(&address, &sig_other);
+        assert!(verify_walletaddr_response(&onion, &payload).is_err());
+    }
+
+    /// Hand-built classic byte vector: CompactSize(26) + magic +
+    /// CompactSize(62) + onion must hash exactly as walletaddr_signed_hash.
+    #[test]
+    fn walletaddr_handbuilt_classic_hash() {
+        let onion = onion('a'); // 62 chars
+        let mut classic: Vec<u8> = vec![0x1a]; // CompactSize(26)
+        classic.extend_from_slice(b"Triangles Signed Message:\n");
+        classic.push(0x3e); // CompactSize(62)
+        classic.extend_from_slice(onion.as_bytes());
+        assert_eq!(classic.len(), 1 + 26 + 1 + 62);
+        assert_eq!(walletaddr_signed_hash(&onion), sha256d(&classic));
+        // the magic is exactly 26 bytes
+        assert_eq!(WALLETADDR_MAGIC.len(), 26);
+    }
+
+    /// CompactSize canonical boundaries + non-canonical/trailing rejection.
+    #[test]
+    fn walletaddr_compactsiz_canonical() {
+        assert_eq!(compactsiz_encode(0), vec![0x00]);
+        assert_eq!(compactsiz_encode(0xfc), vec![0xfc]);
+        assert_eq!(compactsiz_encode(0xfd), vec![0xfd, 0xfd, 0x00]);
+        assert_eq!(
+            compactsiz_encode(0x1_0000),
+            vec![0xfe, 0x00, 0x00, 0x01, 0x00]
+        );
+        assert_eq!(
+            compactsiz_encode(0x1_0000_0000),
+            vec![0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(compactsiz_decode(&[0x00]), Some((0, 1)));
+        assert_eq!(compactsiz_decode(&[0xfc]), Some((0xfc, 1)));
+        assert_eq!(compactsiz_decode(&[0xfd, 0xfd, 0x00]), Some((0xfd, 3)));
+        assert_eq!(compactsiz_decode(&[0xfd]), None); // too short
+        assert_eq!(compactsiz_decode(&[0xfd, 0x00, 0x00]), None); // non-canonical
+        assert_eq!(compactsiz_decode(&[0xfe, 0xff, 0xff, 0x00, 0x00]), None); // non-canonical
+        assert_eq!(
+            compactsiz_decode(&[0xfe, 0x00, 0x00, 0x01, 0x00]),
+            Some((0x1_0000, 5))
+        );
+        assert_eq!(
+            compactsiz_decode(&[0xff, 0, 0, 0, 0, 1, 0, 0, 0]),
+            Some((0x1_0000_0000, 9))
+        );
+    }
+
+    /// is_onion_recipient: trimmed 62-char .onion only.
+    #[test]
+    fn walletaddr_is_onion_recipient() {
+        let onion = onion('a');
+        assert!(is_onion_recipient(&onion));
+        assert!(is_onion_recipient(&format!("  {}  ", onion))); // trimmed
+        assert!(!is_onion_recipient(&format!("{}.onion", "a".repeat(55)))); // 61 chars
+        assert!(!is_onion_recipient(&onion.trim_end_matches(".onion"))); // no suffix
+        assert!(!is_onion_recipient(&onion.replace(".onion", ".onionx"))); // 63 chars
+        assert!(!is_onion_recipient(""));
+        assert!(!is_onion_recipient("example.onion"));
     }
 }

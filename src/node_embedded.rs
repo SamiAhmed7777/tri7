@@ -5086,6 +5086,164 @@ fn self_identities_at(state_dir: &std::path::Path) -> Vec<String> {
     ids
 }
 
+/// OUR OWN onion hostname (issue #22 step 3): onion-state.json `current`
+/// first, then the same hostname files `self_identities_at` reads
+/// (onion_address.txt / hidden_service/hostname / tor/hostname). Returns
+/// the first value that passes `crate::onion::is_onion_recipient`
+/// (62-char v3 label + ".onion"); None when this node has no onion.
+fn own_onion_hostname(state_dir: &std::path::Path) -> Option<String> {
+    let path = state_dir.join("onion-state.json");
+    if let Some(st) = tri7_core::onion::OnionState::load(&path) {
+        let current = st.current.trim();
+        if crate::onion::is_onion_recipient(current) {
+            return Some(current.to_string());
+        }
+    }
+    for name in [
+        "onion_address.txt",
+        "hidden_service/hostname",
+        "tor/hostname",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(state_dir.join(name)) {
+            let host = text.trim();
+            if crate::onion::is_onion_recipient(host) {
+                return Some(host.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Process-wide budget for the getwalletaddr skip diagnostic: only the first
+/// few skips are named, so a peer flooding the verb cannot flood the log.
+///
+/// PROCESS-WIDE, not per-thread: a peer that floods the verb over MANY
+/// connections would otherwise get a fresh budget on each connection thread
+/// and multiply the named lines.
+static SKIP_LOG_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The inbound `getwalletaddr` reply payload (issue #22 step 3): a receiving
+/// address, signed by that address' key over our own onion.
+///
+/// KEY SELECTION matches classic: classic's handler calls
+/// `pwalletMain->GetKeyFromPool(pubKey, true)` - a FRESH keypool key per
+/// reply - so a peer that asks repeatedly sees a DIFFERENT address each time.
+/// Reusing one fixed address would link every request to the same identity,
+/// which is exactly the address-reuse privacy leak the keypool handout
+/// exists to avoid.
+///
+/// NO FALLBACK: like classic - which returns without replying when the pool
+/// cannot hand out a key (`if (!pwalletMain->GetKeyFromPool(pubKey, true))
+/// return true;`) - this never replies with a reused fixed address. With no
+/// wallet path, an empty pool, or a key whose secret is not in the live view,
+/// there is NO reply at all.
+///
+/// None (skip silently) when there is no live wallet view, the wallet is
+/// LOCKED (never sign while locked), the key list is empty, or this node
+/// has no onion hostname.
+///
+/// The wallet mutex is taken with try_lock, so a getwalletaddr that arrives
+/// while another thread holds the wallet lock gets NO reply rather than
+/// blocking the peer handler. That is deliberate: the peer simply times out
+/// and retries later, while blocking here would stall the whole peer loop on
+/// a wallet operation.
+fn walletaddr_reply_payload(
+    state_dir: &std::path::Path,
+    wallet_path: Option<&std::path::Path>,
+    wl: &SharedWalletLive,
+) -> Option<Vec<u8>> {
+    let onion = own_onion_hostname(state_dir)?;
+    let mut guard = wl.try_lock().ok()?;
+    let view = guard.as_ref()?;
+    if view.locked {
+        return None;
+    }
+    // Fresh pooled key first (classic parity). Classic returns WITHOUT
+    // replying when the pool cannot hand out a key
+    // (`if (!pwalletMain->GetKeyFromPool(pubKey, true)) return true;`), and so
+    // do we: reusing a fixed address would be the address-reuse leak the
+    // keypool handout exists to avoid. A peer that asks when the pool is
+    // empty simply gets no reply and retries after the next refill.
+    let path = wallet_path?;
+    let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(path).ok()?;
+    // PEEK first: pool_entries() is a plain SELECT, so it consumes nothing.
+    //
+    // pop_keypool() hands out the FIRST pool entry that still has a key row,
+    // and the live view can be STALE - it may not carry that entry's secret.
+    // Popping blindly would then burn a pool key and produce no reply at all.
+    //
+    // So the peek decides WHICH entry may be taken: we pop only when the
+    // FIRST peeked entry (the one pop_keypool would serve next) has its
+    // secret in the live view. If it does not, we do not pop - the pool
+    // entry stays for a later reply whose live view does know it, and this
+    // request simply gets no answer.
+    let peeked = match wh.pool_entries() {
+        Ok(v) => v,
+        Err(_) => {
+            wh.close();
+            return None;
+        }
+    };
+    let first = match peeked.first() {
+        Some(e) => e,
+        None => {
+            wh.close();
+            return None;
+        }
+    };
+    let secret = match view
+        .wallet
+        .keys
+        .iter()
+        .find(|k| k.pubkey == first.pubkey)
+        .map(|k| k.secret)
+    {
+        Some(s) => s,
+        None => {
+            wh.close();
+            return None;
+        }
+    };
+    let entry = match wh.pop_keypool("walletaddr") {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            wh.close();
+            return None;
+        }
+        Err(_) => {
+            wh.close();
+            return None;
+        }
+    };
+    wh.close();
+    // The popped entry is the one we peeked (pop_keypool serves the first
+    // entry with a key row; the peeked first entry has one - its secret is
+    // in the live view, which means its key row exists).
+    //
+    // DISCLOSED RESIDUALS (both consume a pool entry and produce no reply,
+    // both refuse rather than sign with an unchecked key):
+    //   (a) a CONCURRENT handout (another thread's getnewaddress, say) takes
+    //       the peeked entry between the peek and the pop, so the pop serves
+    //       the NEXT pool entry. Its pubkey differs from the peeked one, so
+    //       we refuse - and that second entry has been consumed.
+    //   (b) sign_walletaddr fails after the pop (its own key->address check
+    //       disagreeing). Near-impossible given the checks above, but the
+    //       popped entry is consumed with no reply.
+    //   (c) the peeked entry has NO key row (a legacy import artifact), so
+    //       pool_candidate skips it and serves the NEXT entry. A key-row-less
+    //       entry has no secret, so the peek would refuse it - unless the
+    //       live view somehow still carries that secret, in which case the
+    //       peek allows the pop, pool_candidate skips the peeked entry, and
+    //       the NEXT entry is consumed (and refused, by the pubkey check).
+    // Both are deliberate: refusing is safer than signing with a key we did
+    // not check, and the pool is refilled from the wallet seed.
+    if entry.pubkey != first.pubkey {
+        return None;
+    }
+    let sig = crate::onion::sign_walletaddr(&onion, &entry.address, &secret).ok()?;
+    Some(crate::onion::encode_walletaddr_payload(&entry.address, &sig))
+}
+
 /// Process-wide peer-store IO gate. EVERY load→modify→save of peers.json —
 /// the loop-side bookkeeping (version/addr gossip, listen ads, dial ok/fail
 /// marks) AND the RPC verbs (addnode add/remove) — holds this guard across
@@ -14289,6 +14447,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // thread (the legacy verb blocked in ConnectNode) and hands the
             // session to the follow loop via PeerCtl.
             "addnode" => addnode_verb(self, params),
+            // resolveonionaddress <onion>[:port] — issue #22 step 2: outbound
+            // .onion recipient lookup through the tor SOCKS proxy (no
+            // clearnet fallback); returns {onion, address} after verifying
+            // the peer's signed walletaddr.
+            "resolveonionaddress" => resolve_onion_address(self, params),
             // disconnectnode <node> — v5 rpcnet.cpp:186: drop the LIVE session
             // by endpoint; unknown endpoint is the legacy error string.
             "disconnectnode" => disconnectnode_verb(self, params),
@@ -16434,11 +16597,56 @@ fn handle_message(
                 }
             }
         }
+        // inbound getwalletaddr (issue #22 step 3): reply with a FRESH
+        // keypool address signed over our own onion (classic parity: classic
+        // hands out a fresh keypool key per reply). Skip silently when we
+        // have no unlocked wallet, no onion hostname, or the keypool cannot
+        // hand out a key - classic returns without replying in that case
+        // too, so we never fall back to reusing a fixed address.
+        "getwalletaddr" => {
+            match walletaddr_reply_payload(&cfg.state_dir, cfg.wallet_path.as_deref(), wl) {
+                Some(payload) => {
+                    let _ = peer.sess.send("walletaddr", &payload, stats);
+                }
+                None => {
+                    // The reply is deliberately silent (classic parity: no
+                    // key, no reply), but it must be DIAGNOSABLE: a peer that
+                    // asks and gets nothing needs a reason in the log.
+                    //
+                    // BUDGETED: a peer that floods getwalletaddr must not be
+                    // able to flood the log, so only the first few skips are
+                    // named; after that the count is reported instead.
+                    use std::sync::atomic::Ordering;
+                    let n = SKIP_LOG_BUDGET.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 3 {
+                        log(&format!(
+                            "getwalletaddr: no reply to {} (no onion hostname, locked wallet, empty keypool, or the live view does not know a pooled key)",
+                            peer.label
+                        ));
+                    } else if n == 4 {
+                        log("getwalletaddr: further skipped replies will be counted, not named");
+                    } else if n % 100 == 0 {
+                        // Report the running count periodically, so the
+                        // budget is visible rather than merely claimed.
+                        log(&format!(
+                            "getwalletaddr: {n} replies skipped so far (no onion hostname, locked wallet, empty keypool, or the live view does not know a pooled key)"
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
         // read-only inbound noise: announce preferences and compact-block
-        // negotiation carry no data we act on
-        "getblocks" | "mempool" | "getwalletaddr" | "getsnap" | "getsnapchunk" | "walletaddr"
-        | "seeder" | "getseederlist" | "seederlist" | "cmpctblock" | "sendcmpct"
-        | "sendheaders" => Ok(()),
+        // negotiation carry no data we act on.
+        //
+        // ("walletaddr" STAYS here: an UNSOLICITED inbound walletaddr - a
+        // peer volunteering its address without being asked - is deliberately
+        // IGNORED. Only an address we requested and verified through
+        // resolve_onion_address is acted on. Classic processes the
+        // unsolicited form through HandleWalletAddrResponse; tri7 does not,
+        // so a peer cannot inject an address into our view unsolicited.)
+        "getblocks" | "mempool" | "getsnap" | "getsnapchunk" | "walletaddr" | "seeder"
+        | "getseederlist" | "seederlist" | "cmpctblock" | "sendcmpct" | "sendheaders" => Ok(()),
         c if c.starts_with("smsg") => {
             // smsg wire engine: ping/pong/inv/show/have/want/msg/match/ignore
             match smsg {
@@ -20572,6 +20780,259 @@ fn addnode_verb(
     }
 }
 
+/// `resolveonionaddress <onion>[:port]` — outbound onion recipient lookup
+/// (issue #22 step 2). Dials the .onion peer through the tor SOCKS proxy,
+/// handshakes, asks it for its `walletaddr`, and verifies the signed reply
+/// against the REQUESTED onion (the four checks in
+/// crate::onion::verify_walletaddr_response). A .onion never falls back to
+/// clearnet, and a failed check is an error — never a substituted address.
+///
+/// LATENCY: this is a blocking RPC. It dials through tor and waits for the
+/// peer's signed reply, so the worst case is the dial timeout (tens of
+/// seconds) - the same worst case as the other one-shot tor dials in this
+/// engine. It is deliberately NOT run on the peer loop.
+///
+/// DEADLINE: the deadline is checked at the TOP of the pump loop, so the
+/// total wall time can overshoot the bound by at most ONE socket read
+/// timeout - the wait is bounded, not exact.
+///
+/// CONCURRENCY: there is no cap on simultaneous lookups, so several
+/// concurrent calls each hold an RPC thread for up to 20s. That is the same
+/// exposure as the other one-shot tor dials in this engine, and a cap would
+/// need a shared semaphore whose failure mode (which waiters are refused)
+/// is a worse trade than the thread cost. The 20s bound is what keeps the
+/// exposure finite.
+fn resolve_onion_address(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
+    let raw = params.get(0).and_then(|v| v.as_str()).unwrap_or("");
+    if raw.is_empty() {
+        return Err((
+            -8,
+            "resolveonionaddress: missing onion recipient".to_string(),
+        ));
+    }
+    // Strip an optional ":port" suffix; the default port is the protocol
+    // default.
+    let (host_part, port_part) = match raw.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (raw, None),
+    };
+    let onion_host = host_part.trim().to_string();
+    if !crate::onion::is_onion_recipient(&onion_host) {
+        return Err((
+            -8,
+            format!(
+                "resolveonionaddress: \"{}\" is not a 62-byte .onion address",
+                onion_host
+            ),
+        ));
+    }
+    let port: u16 = match port_part {
+        None => tri7_core::p2p::DEFAULT_PORT,
+        Some(p) => {
+            let trimmed = p.trim();
+            trimmed.parse().map_err(|_| {
+                (-8, format!("resolveonionaddress: bad port \"{}\"", trimmed))
+            })?
+        }
+    };
+    // A .onion MUST route through the tor SOCKS proxy: PeerTarget::parse
+    // errors when socks is None — no clearnet fallback is added here.
+    let target = PeerTarget::parse(
+        &format!("{}:{}", onion_host, port),
+        &adapter.socks,
+        &adapter.i2p_socks,
+    )
+    .map_err(|e| (-1, format!("resolveonionaddress: {}", e)))?;
+    let mut sess = Session::connect_target(&target)
+        .map_err(|e| (-1, format!("resolveonionaddress: {}", e)))?;
+    let mut scratch = Stats::default();
+    let height = adapter.mirror.height();
+    // Same loopback placeholder addr_me as onetry_dial (disclosed): this
+    // verb is a one-shot probe from the RPC thread, not a loop peer adoption.
+    let placeholder = tri7_core::p2p::WireAddr::ipv4(
+        127,
+        0,
+        0,
+        1,
+        tri7_core::p2p::DEFAULT_PORT,
+        tri7_core::p2p::NODE_NETWORK,
+    );
+    if let Err(e) = handshake(&mut sess, &mut scratch, height, &target, &placeholder) {
+        sess.shutdown();
+        return Err((
+            -1,
+            format!(
+                "resolveonionaddress: handshake with {}: {}",
+                target.endpoint(),
+                e
+            ),
+        ));
+    }
+    if let Err(e) = sess.send("getwalletaddr", &[], &mut scratch) {
+        sess.shutdown();
+        return Err((
+            -1,
+            format!("resolveonionaddress: send getwalletaddr: {}", e),
+        ));
+    }
+    // Bounded pump: up to ~20 s wall clock for the walletaddr reply. Other
+    // messages are ignored.
+    //
+    // PUMP CONTRACT (see `fn pump`): the socket read timeout is what bounds
+    // one pump (it is non-zero, so a quiet peer returns an empty batch and
+    // the loop re-enters), and a read timeout is NOT an error - pump()
+    // returns Ok(empty) for WouldBlock/TimedOut/Interrupted, so the loop
+    // simply re-enters and tries again until the deadline. Err() means a real
+    // connection failure (peer closed, wire garbage, socket error) and ends
+    // the wait immediately.
+    // The whole wait is bounded by this ONE constant - the deadline and the
+    // timeout message both read it, so they cannot drift apart.
+    const LOOKUP_TIMEOUT_SECS: u64 = 20;
+    let deadline = Instant::now() + Duration::from_secs(LOOKUP_TIMEOUT_SECS);
+    // Window-wide junk budget: the counter lives OUTSIDE the loop, so a peer
+    // that drips one message per read is bounded by the same budget as one
+    // that floods a single batch.
+    let mut junk_total = 0usize;
+    let mut junk_named = 0usize;
+    let mut junk_summarised = false;
+    // How many BAD walletaddr replies we TOLERATE before giving up. A peer
+    // that sends one malformed reply must not poison the lookup, so a bad
+    // reply is ignored and we keep waiting - but a peer that ONLY ever sends
+    // bad replies must not keep us waiting forever either. The first
+    // MAX_BAD_WALLETADDR_REPLIES bad replies are tolerated; the next one
+    // ends the lookup.
+    const MAX_BAD_WALLETADDR_REPLIES: usize = 3;
+    let mut bad_replies = 0usize;
+    // The DISTINCT verification errors seen, so the failure line can name
+    // every reason rather than only the last one.
+    let mut bad_reasons: Vec<String> = Vec::new();
+    // Set when a walletaddr verifies (or the bad-reply budget is exhausted);
+    // the outer loop then breaks with it.
+    let mut resolved: Option<Result<String, (i64, String)>> = None;
+    let outcome: Result<String, (i64, String)> = loop {
+        if Instant::now() >= deadline {
+            // The window total is logged ONCE, after sess.shutdown() below -
+            // not here, so it is never emitted twice.
+            break Err((
+                -1,
+                format!(
+                    "onion lookup timed out after {LOOKUP_TIMEOUT_SECS}s waiting for walletaddr from {}{}",
+                    target.endpoint(),
+                    if bad_replies > 0 {
+                        format!(" ({} bad walletaddr replies ignored)", bad_replies)
+                    } else {
+                        String::new()
+                    }
+                ),
+            ));
+        }
+        match sess.pump() {
+            Ok(msgs) => {
+                // Anything that is not the walletaddr reply is ignored, but
+                // LOGGED: a peer that floods junk during the 20s wait should
+                // at least be visible in the diagnostics.
+                // Rate-limited: a flooding peer must not be able to spam the
+                // log. The first few are named; after that only the count is.
+                let mut junk = 0usize;
+                for m in msgs.iter().filter(|m| m.command != "walletaddr") {
+                    junk += 1;
+                    junk_total += 1;
+                    if junk_named < 3 {
+                        junk_named += 1;
+                        log(&format!(
+                            "resolveonionaddress: ignoring \"{}\" from {} while waiting for walletaddr",
+                            m.command,
+                            target.endpoint()
+                        ));
+                    }
+                }
+                // The summary is emitted ONCE, when the naming budget is
+                // first exhausted - not per read. A peer that drips one
+                // message per read therefore still produces at most ONE
+                // summary line for the whole window.
+                if junk > 0 && junk_named >= 3 && !junk_summarised {
+                    junk_summarised = true;
+                    log(&format!(
+                        "resolveonionaddress: non-walletaddr message(s) from {} are now counted, not named ({junk_total} so far)",
+                        target.endpoint()
+                    ));
+                }
+                // EVERY walletaddr in this batch is examined, not just the
+                // first: a peer that sends two, one bad and one good, must
+                // not have the good one ignored.
+                let walletaddrs: Vec<_> = msgs.iter().filter(|m| m.command == "walletaddr").collect();
+                for msg in walletaddrs {
+                    // Verify against the REQUESTED onion — never substitute
+                    // a different address.
+                    match crate::onion::verify_walletaddr_response(&onion_host, &msg.payload) {
+                        Ok(addr) => {
+                            resolved = Some(Ok(addr));
+                            break;
+                        }
+                        Err(e) => {
+                            // Name what arrived, so a field failure is
+                            // diagnosable from the log alone.
+                            log(&format!(
+                                "resolveonionaddress: walletaddr from {} failed verification ({e}; {} byte payload)",
+                                target.endpoint(),
+                                msg.payload.len()
+                            ));
+                            // A BAD reply does not end the wait: a peer that
+                            // sends one malformed walletaddr must not be able
+                            // to poison this lookup. The reply is IGNORED and
+                            // we keep waiting for a good one, bounded by the
+                            // same 20s deadline (and by the attempt counter
+                            // below). The first BAD reply is reported only if
+                            // the deadline passes with no good reply.
+                            bad_replies += 1;
+                            // Keep the DISTINCT reasons seen, so a session
+                            // with mixed failures is diagnosable from one
+                            // line (not just the last error).
+                            if !bad_reasons.iter().any(|r| r == &e) {
+                                bad_reasons.push(e.clone());
+                            }
+                            // The (MAX_BAD_WALLETADDR_REPLIES + 1)-th bad
+                            // reply ends the wait: the first MAX bad replies
+                            // are tolerated, one more is not.
+                            if bad_replies > MAX_BAD_WALLETADDR_REPLIES {
+                                resolved = Some(Err((
+                                    -1,
+                                    format!(
+                                        "resolveonionaddress: {} walletaddr replies from {} all failed verification ({} distinct reason(s): {})",
+                                        bad_replies,
+                                        target.endpoint(),
+                                        bad_reasons.len(),
+                                        bad_reasons.join("; ")
+                                    ),
+                                )));
+                                break;
+                            }
+                            // Keep looking: a later walletaddr in this same
+                            // batch may be the good one.
+                            continue;
+                        }
+                    }
+                }
+                if let Some(r) = resolved.take() {
+                    break r;
+                }
+            }
+            Err(e) => break Err((-1, format!("resolveonionaddress: connection error: {}", e))),
+        }
+    };
+    sess.shutdown();
+    if junk_total > 0 {
+        log(&format!(
+            "resolveonionaddress: {junk_total} non-walletaddr message(s) ignored from {} during the wait",
+            target.endpoint()
+        ));
+    }
+    outcome.map(|addr| serde_json::json!({"onion": onion_host, "address": addr}))
+}
+
 /// `addnode onetry` dial: connect + handshake from the RPC thread, then hand
 /// the session to the follow loop (PeerCtl::AdoptPeer). An endpoint already
 /// live is a legacy success (ConnectNode returned the existing node).
@@ -23084,6 +23545,298 @@ mod tests {
             unlock_until: None,
             first_skip: None,
         }
+    }
+
+    /// a 62-char "v3-style" onion label for the hostname-source tests
+    fn fake_onion(fill: u8) -> String {
+        let label = std::iter::repeat(fill as char).take(56).collect::<String>();
+        format!("{}.onion", label)
+    }
+
+    fn write_onion_state(dir: &std::path::Path, onion: &str) {
+        let st = serde_json::json!({
+            "current": onion,
+            "rotated_at": 0u64,
+            "grace_until": 0u64,
+            "identity_pub": "00",
+        });
+        std::fs::write(dir.join("onion-state.json"), st.to_string())
+            .expect("write onion-state.json");
+    }
+
+    #[test]
+    fn own_onion_hostname_reads_state_then_files() {
+        // empty dir -> None
+        let dir = crate::testsupport::test_dir("walletaddr-onion-empty");
+        assert_eq!(own_onion_hostname(dir.path()), None);
+
+        // onion-state.json `current` wins
+        let dir = crate::testsupport::test_dir("walletaddr-onion-state");
+        let onion = fake_onion(b'a');
+        write_onion_state(dir.path(), &onion);
+        assert_eq!(
+            own_onion_hostname(dir.path()).as_deref(),
+            Some(onion.as_str())
+        );
+
+        // no state file -> hostname files (onion_address.txt / hidden_service /
+        // tor), same list as self_identities_at
+        let dir = crate::testsupport::test_dir("walletaddr-onion-file");
+        let onion = fake_onion(b'b');
+        std::fs::create_dir_all(dir.path().join("hidden_service")).unwrap();
+        std::fs::write(dir.path().join("onion_address.txt"), format!("{}\n", onion)).unwrap();
+        std::fs::write(dir.path().join("hidden_service/hostname"), "not-an-onion\n").unwrap();
+        assert_eq!(
+            own_onion_hostname(dir.path()).as_deref(),
+            Some(onion.as_str())
+        );
+
+        // a corrupt state file must not panic — it falls through to the files
+        let dir = crate::testsupport::test_dir("walletaddr-onion-corrupt");
+        std::fs::write(dir.path().join("onion-state.json"), "{ not json").unwrap();
+        assert_eq!(own_onion_hostname(dir.path()), None);
+    }
+
+    #[test]
+    fn walletaddr_reply_payload_skips_when_no_pool_key_is_signable() {
+        let dir = crate::testsupport::test_dir("walletaddr-reply");
+        let onion = fake_onion(b'c');
+        write_onion_state(dir.path(), &onion);
+
+        // a synthetic wallet whose first key actually matches its address:
+        // synthetic_key gives (secret, pubkey); the WalletKey must carry the
+        // REAL secret so sign_walletaddr's key->address check passes.
+        let (secret, pubkey) = tri7_core::spend::synthetic_key("walletaddr-step3");
+        let pk_payload = tri7_core::address::pubkey_payload(&pubkey);
+        let address = tri7_core::address::payload_to_address(&pk_payload);
+        let wl: SharedWalletLive = Arc::new(Mutex::new(Some(wallet_live_with(
+            &[pubkey.clone()],
+            vec![],
+        ))));
+        {
+            let mut guard = wl.lock().unwrap();
+            let view = guard.as_mut().unwrap();
+            view.wallet.keys[0].secret = secret;
+            view.wallet.keys[0].address = address.clone();
+        }
+
+        // No wallet path -> no reply. Classic returns WITHOUT replying when
+        // the pool cannot hand out a key
+        // (`if (!pwalletMain->GetKeyFromPool(pubKey, true)) return true;`), so
+        // tri7 must not fall back to reusing the first key.
+        assert_eq!(walletaddr_reply_payload(dir.path(), None, &wl), None);
+
+        // A wallet file with an EMPTY keypool -> also no reply, and no pool
+        // key is burned: the pool is empty, so there is nothing to hand out.
+        let empty_pool_wallet = dir.path().join("empty-pool-wallet.dat");
+        {
+            let conn = rusqlite::Connection::open(&empty_pool_wallet).expect("create container");
+            conn.execute_batch(
+                "PRAGMA application_id = 1414687095; -- 0x54526977 'TRIw'
+                 PRAGMA user_version = 1;
+                 CREATE TABLE main (key BLOB, value BLOB);",
+            )
+            .expect("schema");
+        }
+        // PROVE the pool really reads as empty, so the None below cannot be
+        // passing for the wrong reason (a schema error would also give None).
+        {
+            let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&empty_pool_wallet)
+                .expect("open rw");
+            assert_eq!(
+                wh.pool_entries().expect("pool_entries reads").len(),
+                0,
+                "this wallet must have an EMPTY pool, not a broken schema"
+            );
+            wh.close();
+        }
+        assert_eq!(
+            walletaddr_reply_payload(dir.path(), Some(&empty_pool_wallet), &wl),
+            None,
+            "an empty keypool must produce NO reply, never a reused fixed address"
+        );
+
+        // LOCKED -> never sign, None
+        wl.lock().unwrap().as_mut().unwrap().locked = true;
+        assert_eq!(walletaddr_reply_payload(dir.path(), None, &wl), None);
+
+        // empty view (None) -> None
+        let empty: SharedWalletLive = Arc::new(Mutex::new(None));
+        assert_eq!(walletaddr_reply_payload(dir.path(), None, &empty), None);
+
+        // no onion hostname -> None even with an unlocked wallet
+        let no_onion = crate::testsupport::test_dir("walletaddr-no-onion");
+        let unlocked: SharedWalletLive =
+            Arc::new(Mutex::new(Some(wallet_live_with(&[pubkey], vec![]))));
+        assert_eq!(walletaddr_reply_payload(no_onion.path(), None, &unlocked), None);
+    }
+
+    /// Two inbound getwalletaddr replies must carry DIFFERENT addresses.
+    ///
+    /// Classic hands out a FRESH keypool key per reply
+    /// (`pwalletMain->GetKeyFromPool(pubKey, true)`), so a peer that asks
+    /// repeatedly cannot link the requests to one identity. Reusing a single
+    /// fixed address would be an address-reuse privacy leak, so this proves
+    /// the tri7 reply path matches classic: two replies, two addresses.
+    #[test]
+    fn walletaddr_reply_hands_out_a_fresh_address_each_time() {
+        let dir = crate::testsupport::test_dir("walletaddr-fresh");
+        let onion = fake_onion(b'd');
+        write_onion_state(dir.path(), &onion);
+
+        // Build a synthetic SEEDED wallet with a keypool, the same way the
+        // classic wallet keeps one: real key rows + pool rows. The keypool
+        // can only be filled from an HD seed, so restore from a phrase.
+        const MN12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet_path = dir.path().join("wallet.dat");
+        tri7_core::wallet::restore_wallet_from_seed(&wallet_path, MN12, "", 2)
+            .expect("restore seeded wallet");
+        {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            wh.refill_keypool(4).expect("fill keypool");
+            wh.close();
+        }
+
+        // The live view must carry the pooled keys' secrets (their key rows
+        // exist, so the pool marks them "pre-derived, not handed out yet").
+        let keys = tri7_core::wallet::read_wallet(&wallet_path)
+            .expect("read wallet")
+            .keys;
+        assert!(keys.len() >= 2, "the pool must hold at least two keys");
+        let mut live_view = wallet_live_with(&[], vec![]);
+        for k in &keys {
+            live_view.wallet.keys.push(k.clone());
+        }
+        let wl: SharedWalletLive = Arc::new(Mutex::new(Some(live_view)));
+
+        let first = walletaddr_reply_payload(dir.path(), Some(&wallet_path), &wl)
+            .expect("the first reply must carry a pooled address (a reused key would make sign_walletaddr refuse the mismatched address)");
+        let second = walletaddr_reply_payload(dir.path(), Some(&wallet_path), &wl)
+            .expect("the second reply must carry a DIFFERENT pooled address");
+
+        let addr_a = crate::onion::verify_walletaddr_response(&onion, &first).expect("first verifies");
+        let addr_b =
+            crate::onion::verify_walletaddr_response(&onion, &second).expect("second verifies");
+        assert_ne!(
+            addr_a, addr_b,
+            "each reply must carry a FRESH address, not the same one reused"
+        );
+    }
+
+    /// A LOCKED wallet with a POPULATED keypool must still produce no reply.
+    ///
+    /// The locked case was previously only covered with no wallet path at
+    /// all, so the branch "the pool could hand out a key, but the wallet is
+    /// locked" was never exercised directly. A locked wallet must NEVER
+    /// sign - not even with a perfectly good pooled key.
+    #[test]
+    fn walletaddr_reply_is_refused_when_the_wallet_is_locked_even_with_a_pool() {
+        let dir = crate::testsupport::test_dir("walletaddr-locked-pool");
+        let onion = fake_onion(b'f');
+        write_onion_state(dir.path(), &onion);
+
+        const MN12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet_path = dir.path().join("wallet.dat");
+        tri7_core::wallet::restore_wallet_from_seed(&wallet_path, MN12, "", 2)
+            .expect("restore seeded wallet");
+        {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            wh.refill_keypool(2).expect("fill keypool");
+            wh.close();
+        }
+        let pool_before = {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            let n = wh.pool_entries().expect("pool_entries").len();
+            wh.close();
+            n
+        };
+        assert!(pool_before >= 1, "the pool must hold a key");
+
+        // A live view that knows the pooled keys but is LOCKED.
+        let keys = tri7_core::wallet::read_wallet(&wallet_path)
+            .expect("read wallet")
+            .keys;
+        let mut live_view = wallet_live_with(&[], vec![]);
+        for k in &keys {
+            live_view.wallet.keys.push(k.clone());
+        }
+        live_view.locked = true;
+        let wl: SharedWalletLive = Arc::new(Mutex::new(Some(live_view)));
+
+        assert_eq!(
+            walletaddr_reply_payload(dir.path(), Some(&wallet_path), &wl),
+            None,
+            "a LOCKED wallet must never sign, even with a populated keypool"
+        );
+
+        // And it must not have consumed a pool key either.
+        let pool_after = {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            let n = wh.pool_entries().expect("pool_entries").len();
+            wh.close();
+            n
+        };
+        assert_eq!(pool_after, pool_before, "a locked wallet must not burn a pool key");
+    }
+
+    /// A live view that does NOT know the pooled key's secret must produce no
+    /// reply AND must not burn the pool entry.
+    ///
+    /// The live view can be stale: it may not carry a pooled key that was
+    /// derived after the last refresh. Popping that entry would consume a
+    /// wallet key for a reply that can never be signed. So the peek refuses
+    /// before the pop, and the pool entry stays for a later request whose
+    /// live view does know it.
+    #[test]
+    fn walletaddr_reply_does_not_burn_a_pool_key_the_live_view_cannot_sign() {
+        let dir = crate::testsupport::test_dir("walletaddr-stale-view");
+        let onion = fake_onion(b'e');
+        write_onion_state(dir.path(), &onion);
+
+        const MN12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let wallet_path = dir.path().join("wallet.dat");
+        tri7_core::wallet::restore_wallet_from_seed(&wallet_path, MN12, "", 2)
+            .expect("restore seeded wallet");
+        {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            wh.refill_keypool(2).expect("fill keypool");
+            wh.close();
+        }
+        let pool_before = {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            let n = wh.pool_entries().expect("pool_entries").len();
+            wh.close();
+            n
+        };
+        assert!(pool_before >= 1, "the pool must hold a key to burn");
+
+        // A live view that knows NONE of the pooled keys (stale view).
+        let wl: SharedWalletLive = Arc::new(Mutex::new(Some(wallet_live_with(&[], vec![]))));
+
+        assert_eq!(
+            walletaddr_reply_payload(dir.path(), Some(&wallet_path), &wl),
+            None,
+            "a stale live view must not be signed for"
+        );
+
+        // The pool entry must still be there - nothing was burned.
+        let pool_after = {
+            let mut wh =
+                tri7_core::wallet::WalletHandle::open_readwrite(&wallet_path).expect("open rw");
+            let n = wh.pool_entries().expect("pool_entries").len();
+            wh.close();
+            n
+        };
+        assert_eq!(
+            pool_after, pool_before,
+            "a refused reply must NOT burn a pool key"
+        );
     }
 
     fn p2pkh_script(pubkey: &[u8]) -> Vec<u8> {

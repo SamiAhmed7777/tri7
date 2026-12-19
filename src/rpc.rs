@@ -218,6 +218,9 @@ pub const NATIVE_METHODS: &[&str] = &[
     "getnetworkstability",
     "gettxout",
     "getrawchangeaddress",
+    // ---- issue #22 step 2: outbound onion recipient lookup (tor SOCKS
+    // only, signed walletaddr verify) — live-engine verb, never early. ----
+    "resolveonionaddress",
 ];
 
 /// Ops verbs with a passive implementation that needs no live wallet view.
@@ -316,6 +319,10 @@ pub const OPS_METHODS: &[&str] = &[
     "getnetworkstability",
     "gettxout",
     "getrawchangeaddress",
+    // ---- issue #22 step 2: resolveonionaddress dials a .onion peer through
+    // the tor SOCKS proxy and verifies its signed walletaddr — live-engine
+    // verb (needs the adapter's socks config), never early. ----
+    "resolveonionaddress",
 ];
 
 /// Methods allowed to fall back to the legacy proxy when the native path

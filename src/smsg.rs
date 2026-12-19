@@ -767,6 +767,16 @@ pub fn sign_compact(secret: &[u8; 32], msg_hash: &Hash) -> Result<[u8; 65], Stri
 
 /// Recover the pubkey from a compact signature; returns the 33-byte
 /// compressed form (SetCompactSignature + GetPubKey parity).
+///
+/// HEADER-BYTE ASYMMETRY (fail-closed, and deliberate): the header byte
+/// range 27..35 encodes the recovery id, and classic's SetCompactSignature
+/// accepts the same range - but a classic wallet that signs with an
+/// UNCOMPRESSED key (header 27..30) would recover here to a compressed
+/// pubkey, so the recovered key would not hash to the claimed address and
+/// the check would fail closed. tri7 only ever signs compressed keys
+/// (out[0] = 27 + recid + 4, i.e. 31..35), so the two implementations
+/// interoperate; a classic peer using an uncompressed key is rejected rather
+/// than silently accepted with a different key.
 pub fn recover_compact(sig65: &[u8; 65], msg_hash: &Hash) -> Result<Vec<u8>, String> {
     let nv = sig65[0] as i32;
     if !(27..35).contains(&nv) {

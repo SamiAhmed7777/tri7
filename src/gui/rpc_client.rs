@@ -63,6 +63,9 @@ pub const ALLOWED_METHODS: &[&str] = &[
     "reservebalance",
     "sendrawtransaction",
     "getpeerinfo",
+    // issue #22 step 2: outbound onion recipient lookup (the GUI RPC console
+    // can drive it from the GUI)
+    "resolveonionaddress",
     "smsgsend",
     "smsginbox",
     "smsgoutbox",
