@@ -347,6 +347,12 @@ impl Flow {
     }
 }
 
+// NOTE: the shared ENS rules now live in `crate::ens_resolver`, which is
+// the copy BOTH wallets implement. This module keeps its own `validate`
+// for the GUI's in-flight candidate (it also carries the GUI's block
+// monotonicity rule), but the shared-vector test asserts against
+// `ens_resolver::validate` — the code the classic wallet mirrors.
+
 #[cfg(test)]
 mod tests {
     use super::*;

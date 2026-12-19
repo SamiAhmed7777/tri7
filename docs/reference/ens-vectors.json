@@ -1,0 +1,259 @@
+{
+  "$comment": [
+    "Shared ENS vectors. BOTH wallets validate against THIS file so the two",
+    "implementations cannot drift. tri7 reads it from",
+    "docs/reference/ens-vectors.json; the classic wallet copies it verbatim.",
+    "",
+    "The TRI address payload is 0x41 (P2PKH version) || hash160, then a",
+    "4-byte double-SHA256 checksum, base58 encoded. The ENS record is the",
+    "25-byte P2PKH SCRIPT: 76 a9 14 <hash160> 88 ac.",
+    "",
+    "expect: 'accept' | 'reject'. For a rejection, 'why' says which rule",
+    "failed and 'rule' names it (see docs/ens-wallet-surface-spec.md \u00a75)."
+  ],
+  "vectors": [
+    {
+      "name": "accept",
+      "why": "the canonical case: a P2PKH record for TRI coin type 2223",
+      "rule": "all rules pass",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "reject_bare_public_key",
+      "why": "a bare public key is not a script; only P2PKH/P2SH script forms decode",
+      "rule": "rule 3 (exact script form)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x41e52ad667f06016fd1e318eb99fed679aacbe3",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_ethereum_address_as_record",
+      "why": "an Ethereum address is 20 bytes but is not a script; it must never be read as a TRI recipient",
+      "rule": "rule 3 (exact script form)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0xe52ad667f06016fd1e318eb99fed679aacbe3",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_wrong_coin_type",
+      "why": "Ethereum coin type 60 is not TRI coin type 2223",
+      "rule": "rule 4 (chain id and coin type)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 60,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_wrong_chain_id",
+      "why": "resolution always starts on Ethereum Mainnet (chain id 1)",
+      "rule": "rule 4 (chain id and coin type)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 5,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_record_does_not_match_address",
+      "why": "the record decodes to a DIFFERENT TRI address than the one displayed",
+      "rule": "rule 5 (record must equal the displayed address)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "mutate": {
+        "address": "Mtj4LHTMgdddV82eECTBC4ZqBZG6rtUtA"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_block_number_leading_zero",
+      "why": "a canonical decimal block number has no leading zeros",
+      "rule": "rule 7 (block number and hash form)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "0123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_block_hash_all_zero",
+      "why": "an all-zero block hash is not a real block hash",
+      "rule": "rule 7 (block number and hash form)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_record_not_hex",
+      "why": "the record must be 0x followed by lowercase hex",
+      "rule": "rule 2 (record form)",
+      "candidate": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0xZZa914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_name_suffix",
+      "why": "a name whose last label is not a supported suffix is not an ENS name here",
+      "rule": "rule 1 (canonical name)",
+      "candidate": {
+        "name": "example.bitcoin",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "reject_non_canonical_name",
+      "why": "a candidate whose name is NOT the canonical form of the queried name is refused",
+      "rule": "rule 1 (canonical name) and the name-match check",
+      "candidate": {
+        "name": "EXAMPLE.ETH",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "expect": "reject"
+    }
+  ],
+  "recheck": [
+    {
+      "name": "recheck_rejects_a_changed_recipient",
+      "why": "rule 8: the address must not change between lookups",
+      "first": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "second": {
+        "name": "example.eth",
+        "address": "Mtj4LHTMgdddV82eECTBC4ZqBZG6rtUtA",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "124",
+        "blockHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "recheck_rejects_a_backwards_block",
+      "why": "rule 8: the block must not go backwards",
+      "first": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "124",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "second": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
+      },
+      "expect": "reject"
+    }
+  ],
+  "reverse": [
+    {
+      "name": "reverse_requires_a_held_address",
+      "why": "a reverse lookup of an address the wallet does not hold is refused, with no resolver query",
+      "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+      "held": false,
+      "expect": "reject"
+    },
+    {
+      "name": "reverse_forwards_checks_the_stored_name",
+      "why": "a stored name is only returned after it forward-resolves to the same address",
+      "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+      "held": true,
+      "storedName": "example.eth",
+      "forwardResolvesTo": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+      "expect": "accept"
+    },
+    {
+      "name": "reverse_rejects_a_spoofed_stored_name",
+      "why": "the stored name forward-resolves to a DIFFERENT address, so it is not returned",
+      "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+      "held": true,
+      "storedName": "example.eth",
+      "forwardResolvesTo": "TFkCi3DxA3paimtEzue9gz7r86cELg5n6d",
+      "expect": "reject"
+    }
+  ]
+}

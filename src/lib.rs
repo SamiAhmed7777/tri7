@@ -18,6 +18,8 @@ pub mod blockindex;
 pub mod consensus;
 pub mod difficulty;
 pub mod ens_record;
+pub mod ens_resolver;
+pub mod ens_reverse;
 pub mod events;
 pub mod forkchoice;
 pub mod gui;
