@@ -79,10 +79,22 @@ fn shared_recheck_vectors_match_this_implementation() {
         // The re-check rule is applied by passing the FIRST candidate as
         // the previous one.
         let got = ens_resolver::validate(&second, &second.name.clone(), Some(&first));
-        assert!(
-            got.is_err(),
-            "recheck vector {name} should be REJECTED but was accepted"
-        );
+        // A vector can be a REJECTION (the recipient changed, the block
+        // went backwards) or an ACCEPTANCE (the same candidate at a
+        // LATER block). Both must be asserted: an over-strict re-check
+        // rule would fail the accept case.
+        if v["expect"] == "accept" {
+            assert!(
+                got.is_ok(),
+                "recheck vector {name} should be ACCEPTED but was rejected: {:?}",
+                got.err()
+            );
+        } else {
+            assert!(
+                got.is_err(),
+                "recheck vector {name} should be REJECTED but was accepted"
+            );
+        }
     }
 }
 

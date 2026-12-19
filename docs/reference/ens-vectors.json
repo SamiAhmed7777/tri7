@@ -227,6 +227,29 @@
         "blockHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
       },
       "expect": "reject"
+    },
+    {
+      "name": "recheck_accepts_a_later_block",
+      "why": "the same name, address and record at a LATER block is ACCEPTED: the re-check rule must not be over-strict",
+      "first": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "123",
+        "blockHash": "0x1212121212121212121212121212121212121212121212121212121212121212"
+      },
+      "second": {
+        "name": "example.eth",
+        "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+        "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+        "chainId": 1,
+        "coinType": 2223,
+        "blockNumber": "124",
+        "blockHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
+      },
+      "expect": "accept"
     }
   ],
   "reverse": [
