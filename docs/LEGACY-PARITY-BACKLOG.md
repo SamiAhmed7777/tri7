@@ -195,7 +195,7 @@ encryption and the BDB importer.
 |---|---|---|---|
 | RPC methods | 93 | 76 native | 60 verbatim (65%) + smsg renames |
 | GUI pages/dialogs | 19 | 11 pages + debug window | ~14 (74%) |
-| Transports | clearnet + Tor + I2P | clearnet + Tor | partial |
+| Transports | clearnet + Tor + I2P | Tor + I2P (clearnet peers refused) | by design |
 
 **Not counted as parity gaps** (intentional): PoW mining verbs, the legacy
 account model, `sendalert`, P2SH/multisig creation.

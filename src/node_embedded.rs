@@ -3432,7 +3432,18 @@ impl PeerTarget {
         } else if host.ends_with(".b32.i2p") || host.ends_with(".i2p") {
             (Some(i2p_socks.clone()), Transport::I2p)
         } else {
-            (None, Transport::Clearnet)
+            // TOR/I2P NATIVE: reject a clearnet peer target. The classic
+            // does exactly this in ConnectNode ("REJECTED clearnet
+            // address ... (Tor/I2P native mode)"), and the coin is Tor-native
+            // by design - a clearnet peer would defeat the point of it.
+            //
+            // The rejection happens HERE, at the single place a peer target
+            // is built, so it covers every source: addnode, DNS seeds, the
+            // peer table and the RPC addpeer verb.
+            return Err(format!(
+                "peer target \"{}\": clearnet peers are refused (Tor/I2P native mode)",
+                spec
+            ));
         };
         Ok(PeerTarget {
             host: host.to_string(),
@@ -3789,8 +3800,13 @@ fn parse_args(argv: &[String]) -> Config {
                     if spec.trim().is_empty() {
                         continue;
                     }
-                    let t = PeerTarget::parse(spec.trim(), &cfg.socks, &cfg.i2p_socks)
-                        .unwrap_or_else(|_| usage());
+                    // A clearnet peer target is refused (Tor/I2P native mode).
+                    // Report it as a FAIL line, not a usage dump: the
+                    // operator needs to know WHY the peer was refused.
+                    let t = match PeerTarget::parse(spec.trim(), &cfg.socks, &cfg.i2p_socks) {
+                        Ok(t) => t,
+                        Err(e) => die(EXIT_USAGE, &e),
+                    };
                     if !explicit_peers {
                         cfg.peers.clear();
                         explicit_peers = true;
@@ -3799,8 +3815,10 @@ fn parse_args(argv: &[String]) -> Config {
                 }
             }
             "--onion" => {
-                let mut t = PeerTarget::parse(&need(&mut i, &args), &cfg.socks, &cfg.i2p_socks)
-                    .unwrap_or_else(|_| usage());
+                let mut t = match PeerTarget::parse(&need(&mut i, &args), &cfg.socks, &cfg.i2p_socks) {
+                    Ok(t) => t,
+                    Err(e) => die(EXIT_USAGE, &e),
+                };
                 t.socks = Some(cfg.socks.clone());
                 t.transport = Transport::Tor;
                 if !explicit_peers {
@@ -3810,8 +3828,10 @@ fn parse_args(argv: &[String]) -> Config {
                 cfg.peers.push(t);
             }
             "--i2p" => {
-                let mut t = PeerTarget::parse(&need(&mut i, &args), &cfg.socks, &cfg.i2p_socks)
-                    .unwrap_or_else(|_| usage());
+                let mut t = match PeerTarget::parse(&need(&mut i, &args), &cfg.socks, &cfg.i2p_socks) {
+                    Ok(t) => t,
+                    Err(e) => die(EXIT_USAGE, &e),
+                };
                 t.socks = Some(cfg.i2p_socks.clone());
                 t.transport = Transport::I2p;
                 if !explicit_peers {
@@ -24300,14 +24320,28 @@ mod tests {
 
     // ---- PeerTarget parsing ----
 
+    /// TOR/I2P NATIVE: a clearnet peer target is REFUSED.
+    ///
+    /// The classic does this in ConnectNode ("REJECTED clearnet address ...
+    /// (Tor/I2P native mode)"). The coin is Tor-native by design, so a
+    /// clearnet peer would defeat the point of it. The refusal lives in
+    /// PeerTarget::parse, the single place a peer target is built, so it
+    /// covers every source: addnode, DNS seeds, the peer table and the
+    /// RPC addpeer verb.
     #[test]
-    fn peer_target_parse_ipv4() {
+    fn peer_target_parse_refuses_clearnet_peers() {
         let socks = ("127.0.0.1".to_string(), 9050u16);
-        let t = PeerTarget::parse("100.85.236.10:24113", &socks, &socks).unwrap();
-        assert_eq!(t.host, "100.85.236.10");
-        assert_eq!(t.port, 24113);
-        assert!(t.socks.is_none());
-        assert_eq!(t.endpoint(), "100.85.236.10:24113");
+        let e = PeerTarget::parse("100.85.236.10:24113", &socks, &socks).unwrap_err();
+        assert!(
+            e.contains("clearnet") && e.contains("Tor/I2P native mode"),
+            "the refusal must say why: {e}"
+        );
+        // A hostname is refused the same way - it is not an onion address.
+        let e = PeerTarget::parse("example.com:24113", &socks, &socks).unwrap_err();
+        assert!(e.contains("clearnet"), "got: {e}");
+        // And a loopback target is refused too: it is still clearnet.
+        let e = PeerTarget::parse("127.0.0.1:24113", &socks, &socks).unwrap_err();
+        assert!(e.contains("clearnet"), "got: {e}");
     }
 
     /// conf-file `socks=<ip>:<port>` — the tor SOCKS listener the GUI
@@ -24330,7 +24364,10 @@ mod tests {
             "--conf".to_string(),
             conf.display().to_string(),
             "--daemon".to_string(),
-            "46.62.249.20:443".to_string(),
+            // An ONION peer: a clearnet target is refused (Tor/I2P native
+            // mode), and this test is about the socks= conf key, not about
+            // the peer's transport.
+            "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113".to_string(),
         ];
         let cfg = parse_args(&argv);
         assert_eq!(
@@ -24389,7 +24426,11 @@ mod tests {
             transport: Transport::Clearnet,
         }];
         let mut explicit = false;
-        for spec in "100.85.236.10:24113,100.85.236.10:24112".split(',') {
+        // ONION peers: a clearnet target is refused (Tor/I2P native mode),
+        // and this test is about the REPLACE semantics, not the transport.
+        const P1: &str = "gxvrhv3qitnc6kobrhsrse46bmcfitnybapor3or3oczzuxn6hfzxyid.onion:24113";
+        const P2: &str = "i6tk7soznftvoibtskwlezviskiererhjndpsmrff4kaxw7jnd5izfqd.onion:24112";
+        for spec in format!("{P1},{P2}").split(',') {
             if !explicit {
                 peers.clear();
                 explicit = true;
@@ -24397,8 +24438,8 @@ mod tests {
             peers.push(PeerTarget::parse(spec.trim(), &socks, &socks).unwrap());
         }
         assert_eq!(peers.len(), 2, "default target replaced");
-        assert_eq!(peers[0].endpoint(), "100.85.236.10:24113");
-        assert_eq!(peers[1].endpoint(), "100.85.236.10:24112");
+        assert_eq!(peers[0].endpoint(), P1);
+        assert_eq!(peers[1].endpoint(), P2);
         assert!(peers.iter().all(|p| p.endpoint() != "127.0.0.1:24113"));
     }
 
@@ -30209,9 +30250,9 @@ mod tests {
         let o = PeerTarget::parse("gxvrhv3qitnc@example.onion:24113", &tor, &i2p).unwrap();
         assert_eq!(o.transport, Transport::Tor);
         assert_eq!(o.socks, Some(tor.clone()));
-        let c = PeerTarget::parse("100.85.236.10:24112", &tor, &i2p).unwrap();
-        assert_eq!(c.transport, Transport::Clearnet);
-        assert_eq!(c.socks, None);
+        // A clearnet target is REFUSED: the coin is Tor/I2P native.
+        let c = PeerTarget::parse("100.85.236.10:24112", &tor, &i2p).unwrap_err();
+        assert!(c.contains("clearnet"), "got: {c}");
     }
 
     /// A9: `addnode=<onion>:<port>` is kept as a tor target, `addnode=

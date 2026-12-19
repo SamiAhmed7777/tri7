@@ -38,7 +38,7 @@
 | main.cpp/h | Relay/accept/mempool/orphan/fork-alert (nForkAlertCount), SSE hooks | CARRIED | p2p.rs + follow_tip.rs acceptance path; SSE → GAP below; FORK ALERT log → superseded by deploy/fleet_tip_monitor.py (carried) |
 | miner.cpp/h | PoW/PoS block creation loop | CARRIED | stake.rs + stake_mint + integrated staking loop |
 | mruset.h | Bounded recent-set container | N/A | std collections |
-| net.cpp/h | Peer I/O, transports, seeds, upnp/irc | CARRIED | p2p.rs (clearnet+tor+i2p transports, inbound listener+relay); upnp/irc obsolete |
+| net.cpp/h | Peer I/O, transports, seeds, upnp/irc | CARRIED | p2p.rs (tor+i2p transports, clearnet peer targets REFUSED as the classic does - Tor/I2P native mode; inbound listener+relay); upnp/irc obsolete |
 | net_bootstrap.cpp/h | NetworkHealth aggregation | N/A | getnetworkstability (§2) covers the useful slice — GAP-lite below |
 | netbase.cpp/h | SOCKS/proxy resolution | CARRIED | system tor/i2p SOCKS dialing in p2p path |
 | noui.cpp | Non-GUI UI stubs | N/A | logging in tri7d |
