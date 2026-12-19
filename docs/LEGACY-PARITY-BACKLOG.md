@@ -35,6 +35,30 @@ deliberately out of scope (with reason).
       block acceptance), CSV export in the transactions page, and the
       `bdb_migrate` binary (keys only).
 
+## Shipped 2026-12-19 (PSBT + BIP38)
+
+- [x] **`decodepsbt <psbt hex>`** — BIP174 v0 decode: unsigned tx (with
+      `nTime`), per-input non-witness utxo / partial signatures / sighash
+      type / redeem script / final scriptSig, per-output redeem script, fee.
+      Pure codec (`src/psbt.rs`), NATIVE + OPS.
+- [x] **`createpsbt [inputs] {outputs}`** — same shapes as
+      `createrawtransaction`, wrapped as a PSBT whose unsigned tx is stamped
+      with the current `nTime`.
+- [x] **`walletprocesspsbt <psbt>`** — signs every input the live wallet (or
+      the PSBT's own redeem script) can sign: P2PKH/P2PK one signature, P2SH
+      multisig one per owned pubkey; refuses a locked wallet; finalizes when
+      complete. Returns `{psbt, complete, signed_inputs, errors}`.
+- [x] **`finalizepsbt <psbt> [extract]`** — builds the final scriptSig per
+      input (P2PKH/P2PK push, P2SH `OP_0 sig… redeemScript`) and extracts the
+      raw tx hex when complete.
+- [x] **`combinepsbt [psbt, …]`** — merges partial sigs / redeem scripts /
+      non-witness utxos of PSBTs for the same unsigned tx; refuses conflicts
+      and mismatched txs; unknown keys are preserved.
+- [x] **`importprivkey <6P…> [label] <passphrase>`** — BIP38 records
+      (non-EC-multiply and EC-multiply) are decrypted with the passphrase
+      (NFC-normalized, scrypt + AES-256-ECB, addresshash checked against the
+      TRI address version) and imported like a WIF. Plain WIF path unchanged.
+
 ## Shipped 2026-11-06 (this session)
 
 - [x] **`createrawtransaction [inputs] {outputs}`** — unsigned tx from

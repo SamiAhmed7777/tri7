@@ -194,6 +194,13 @@ pub const NATIVE_METHODS: &[&str] = &[
     // only; deliberately NOT in OPS_METHODS.
     "createmultisig",
     "signrawtransaction",
+    // ---- BIP174 PSBT (v0): decode/create/wallet-sign/finalize/combine.
+    // Live-engine verbs (wallet keys + chain lookup), never early. ----
+    "decodepsbt",
+    "createpsbt",
+    "walletprocesspsbt",
+    "finalizepsbt",
+    "combinepsbt",
     // ---- legacy parity 2026-11-07: address groupings (rpcwallet.cpp:394,
     // privacy-cluster view over the wallet history) + the sync-checkpoint
     // report (rpcblockchain.cpp:665, served from the compiled-in anchor) ----
@@ -299,6 +306,11 @@ pub const OPS_METHODS: &[&str] = &[
     // ---- legacy parity 2026-11-06: offline tx workflow + wallet file ----
     "signrawtransaction",
     "createrawtransaction",
+    "decodepsbt",
+    "createpsbt",
+    "walletprocesspsbt",
+    "finalizepsbt",
+    "combinepsbt",
     "getnewpubkey",
     "addmultisigaddress",
     "addredeemscript",

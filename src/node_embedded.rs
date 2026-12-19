@@ -13906,15 +13906,32 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                         "no wallet loaded (start the node with --wallet)".to_string(),
                     )
                 })?;
-                let (secret, compressed) =
-                    tri7_core::keytool::wif_decode(&wif).map_err(|e| (-5, e))?;
+                // BIP38 passphrase-protected key ("6P..."): decrypt with the
+                // third parameter, then import the plain key like a WIF.
+                let (secret, compressed) = if tri7_core::bip38::is_bip38(&wif) {
+                    let pass = ps(2).ok_or_else(|| {
+                        (
+                            -8,
+                            "BIP38 key needs a passphrase: importprivkey <6P...> [label] <passphrase>"
+                                .to_string(),
+                        )
+                    })?;
+                    let d = tri7_core::bip38::decrypt(&wif, &pass, tri7_core::bip38::TRI)
+                        .map_err(|e| (-5, format!("importprivkey: BIP38: {e}")))?;
+                    (d.secret, d.compressed)
+                } else {
+                    tri7_core::keytool::wif_decode(&wif).map_err(|e| (-5, e))?
+                };
                 if !compressed {
                     // tri7 stores compressed key rows only; importing an
-                    // uncompressed WIF would bind the secret to a different
-                    // address than the one it was exported for.
+                    // uncompressed key (plain WIF or BIP38) would bind the
+                    // secret to a different address than the one it was
+                    // exported for.
                     return Err((
                         -5,
-                        "uncompressed WIF not supported (the address would differ from the source wallet)"
+                        "uncompressed key not supported: tri7 stores compressed key rows only, \
+                         so an uncompressed WIF or BIP38 key would bind to a different address \
+                         than the one it was exported for"
                             .to_string(),
                     ));
                 }
@@ -14181,6 +14198,196 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     "hex": hex_out,
                     "txid": tri7_core::p2p::internal_to_display(&tx.hash()),
                 }))
+            }
+            // ---- BIP174 PSBT (v0) --------------------------------------
+            // decodepsbt <psbt hex>
+            "decodepsbt" => {
+                let hex_in = ps(0).ok_or_else(|| (-8, "expected PSBT hex".to_string()))?;
+                let p = tri7_core::psbt::decode_hex(&hex_in)
+                    .map_err(|e| (-22, format!("decodepsbt: {e}")))?;
+                Ok(tri7_core::psbt::decode_json(&p))
+            }
+            // createpsbt [{"txid":..,"vout":..}] {"addr":amount,...}
+            "createpsbt" => {
+                let Some(serde_json::Value::Array(ins)) = p(0) else {
+                    return Err((-8, "expected an array of {txid,vout} inputs".to_string()));
+                };
+                let inputs: Vec<(String, u32)> = ins
+                    .iter()
+                    .map(|e| {
+                        let txid = e
+                            .get("txid")
+                            .and_then(|v| v.as_str())
+                            .ok_or((-8, "each input needs a txid".to_string()))?;
+                        let vout = e
+                            .get("vout")
+                            .and_then(|v| v.as_u64())
+                            .ok_or((-8, "each input needs a vout".to_string()))?;
+                        Ok((txid.to_string(), vout as u32))
+                    })
+                    .collect::<Result<_, (i64, String)>>()?;
+                let Some(serde_json::Value::Object(outs)) = p(1) else {
+                    return Err((-8, "expected {\"address\":amount,...} outputs".to_string()));
+                };
+                let mut outputs: Vec<(String, i64)> = Vec::new();
+                let mut scripts: Vec<(String, Vec<u8>)> = Vec::new();
+                for (dest, amt) in outs.iter() {
+                    if dest == "data" {
+                        let Some(hex_script) = amt.as_str() else {
+                            return Err((
+                                -3,
+                                "createpsbt: \"data\" takes a script hex string".to_string(),
+                            ));
+                        };
+                        let script = tri7_core::p2p::hex_decode(hex_script)
+                            .map_err(|e| (-8, format!("createpsbt: data script: {e}")))?;
+                        scripts.push((dest.clone(), script));
+                        continue;
+                    }
+                    let amount = amt.as_f64().ok_or_else(|| {
+                        (-8, format!("createpsbt: amount for {dest} is not a number"))
+                    })?;
+                    if amount < 0.0 {
+                        return Err((
+                            -3,
+                            format!("createpsbt: amount for {dest} out of range"),
+                        ));
+                    }
+                    outputs.push((dest.clone(), (amount * 1_000_000.0).round() as i64));
+                }
+                let psbt = tri7_core::psbt::create(&inputs, &outputs, &scripts, now_secs() as u32)
+                    .map_err(|e| (-8, e))?;
+                Ok(serde_json::json!({ "psbt": tri7_core::psbt::encode_hex(&psbt) }))
+            }
+            // walletprocesspsbt <psbt> [sign] [sighashtype] [bip32derivs]
+            "walletprocesspsbt" => {
+                let hex_in = ps(0).ok_or_else(|| (-8, "expected PSBT hex".to_string()))?;
+                let mut psbt = tri7_core::psbt::decode_hex(&hex_in)
+                    .map_err(|e| (-22, format!("walletprocesspsbt: {e}")))?;
+                // Keys come from the wallet FILE so signing works before the
+                // live view finishes seeding; a locked/encrypted wallet is
+                // refused exactly like signrawtransaction does.
+                let wp = self.wallet_path.clone().ok_or_else(|| {
+                    (
+                        -1,
+                        "no wallet loaded (start the node with --wallet)".to_string(),
+                    )
+                })?;
+                let wallet = tri7_core::wallet::read_wallet(&wp)
+                    .map_err(|e| (-1, format!("walletprocesspsbt: wallet: {e}")))?;
+                if wallet.encrypted {
+                    return Err((
+                        -13,
+                        "wallet is encrypted — run walletpassphrase first".to_string(),
+                    ));
+                }
+                {
+                    let wl = self.wl.lock().unwrap();
+                    if wl.as_ref().map(|w| w.locked).unwrap_or(false) {
+                        return Err((
+                            -13,
+                            "wallet is locked — run walletpassphrase first".to_string(),
+                        ));
+                    }
+                }
+                let keys: Vec<([u8; 32], Vec<u8>)> = wallet
+                    .keys
+                    .iter()
+                    .map(|k| (k.secret, k.pubkey.clone()))
+                    .collect();
+                let state_dir = self.state_dir.clone();
+                let lookup = move |prev_hash: &[u8; 32], prev_n: u32| {
+                    lookup_prev_script(&state_dir, prev_hash, prev_n)
+                };
+                // Fill a missing P2SH redeem script from the wallet's script
+                // store (the multisig watch list) — BIP174 Updater step.
+                for i in 0..psbt.inputs.len() {
+                    if psbt.inputs[i].redeem_script.is_some() {
+                        continue;
+                    }
+                    let vin = &psbt.unsigned_tx.vin[i];
+                    let Some(prev) = lookup(&vin.prev_hash, vin.prev_n) else {
+                        continue;
+                    };
+                    if let Some(tri7_core::spend::SpendType::ScriptHash(h)) =
+                        tri7_core::spend::solver_type(&prev)
+                    {
+                        if let Some((_, redeem)) =
+                            wallet.scripts.iter().find(|(id, _)| *id == h)
+                        {
+                            psbt.inputs[i].redeem_script = Some(redeem.clone());
+                        }
+                    }
+                }
+                let report = tri7_core::psbt::sign(&mut psbt, &keys, &lookup)
+                    .map_err(|e| (-1, format!("walletprocesspsbt: {e}")))?;
+                let complete = tri7_core::psbt::finalize(&mut psbt, &lookup)
+                    .map_err(|e| (-1, format!("walletprocesspsbt: finalize: {e}")))?;
+                if complete {
+                    // PROVE the scriptSigs before reporting complete
+                    tri7_core::psbt::verify_finalized(&psbt, &lookup)
+                        .map_err(|e| (-1, format!("walletprocesspsbt: {e}")))?;
+                }
+                log(&format!(
+                    "walletprocesspsbt: {} input signature(s), complete={complete}",
+                    report.signed
+                ));
+                Ok(serde_json::json!({
+                    "psbt": tri7_core::psbt::encode_hex(&psbt),
+                    "complete": complete,
+                    "signed_inputs": report.signed,
+                    "errors": report.errors,
+                }))
+            }
+            // finalizepsbt <psbt> [extract]
+            "finalizepsbt" => {
+                let hex_in = ps(0).ok_or_else(|| (-8, "expected PSBT hex".to_string()))?;
+                let mut psbt = tri7_core::psbt::decode_hex(&hex_in)
+                    .map_err(|e| (-22, format!("finalizepsbt: {e}")))?;
+                let state_dir = self.state_dir.clone();
+                let lookup = move |prev_hash: &[u8; 32], prev_n: u32| {
+                    lookup_prev_script(&state_dir, prev_hash, prev_n)
+                };
+                let complete = tri7_core::psbt::finalize(&mut psbt, &lookup)
+                    .map_err(|e| (-1, format!("finalizepsbt: {e}")))?;
+                if complete {
+                    tri7_core::psbt::verify_finalized(&psbt, &lookup)
+                        .map_err(|e| (-1, format!("finalizepsbt: {e}")))?;
+                }
+                let extract = ps(1).map(|s| s != "false").unwrap_or(true);
+                if complete && extract {
+                    let tx = tri7_core::psbt::extract_tx(&psbt)
+                        .map_err(|e| (-1, format!("finalizepsbt: {e}")))?;
+                    let raw = tx.serialize();
+                    Ok(serde_json::json!({
+                        "hex": raw.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+                        "complete": true,
+                    }))
+                } else {
+                    Ok(serde_json::json!({
+                        "psbt": tri7_core::psbt::encode_hex(&psbt),
+                        "complete": complete,
+                    }))
+                }
+            }
+            // combinepsbt [psbt, psbt, ...]
+            "combinepsbt" => {
+                let Some(serde_json::Value::Array(list)) = p(0) else {
+                    return Err((-8, "expected an array of PSBT hex strings".to_string()));
+                };
+                let mut psbts = Vec::new();
+                for item in list {
+                    let Some(h) = item.as_str() else {
+                        return Err((-8, "combinepsbt: each entry must be a PSBT hex string".to_string()));
+                    };
+                    psbts.push(
+                        tri7_core::psbt::decode_hex(h)
+                            .map_err(|e| (-22, format!("combinepsbt: {e}")))?,
+                    );
+                }
+                let merged = tri7_core::psbt::combine(&psbts)
+                    .map_err(|e| (-8, e))?;
+                Ok(serde_json::json!({ "psbt": tri7_core::psbt::encode_hex(&merged) }))
             }
             // getnewpubkey [account] — the wallet's default key in hex, or the
             // key of the funded address when no defaultkey row exists.

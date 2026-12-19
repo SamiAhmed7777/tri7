@@ -137,7 +137,7 @@
     },
     {
       "name": "reject_record_not_hex",
-      "why": "the record must be 0x followed by lowercase hex",
+      "why": "the record must be 0x followed by hex digits; a non-hex character is refused",
       "rule": "rule 2 (record form)",
       "candidate": {
         "name": "example.eth",
