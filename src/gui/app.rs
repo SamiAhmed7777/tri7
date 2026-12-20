@@ -5994,8 +5994,8 @@ impl Tri7App {
                     Err(error) => th::inline_notice(ui, th::Notice::Error, "Could not verify", error),
                 }
             }
-            th::inline_notice(ui, th::Notice::Warning, "No settlement guarantee",
-                "SWAP/1 replies sign a short offer ID, not the full terms. Signatures do not establish identity, funds, asset authenticity or settlement. TRI signing addresses are not other-chain payment destinations. This inspector never sends messages or funds.");
+            th::inline_notice(ui, th::Notice::Warning, "Atomic settlement unavailable",
+                "Current TRI validation does not enforce native CLTV swap refunds. SWAP/1 replies sign a short offer ID, not the full terms. Signatures do not establish identity, funds, asset authenticity or settlement. TRI signing addresses are not other-chain payment destinations. This inspector never sends messages or funds.");
         });
     }
 
