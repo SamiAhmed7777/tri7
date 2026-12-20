@@ -18,7 +18,7 @@ change the GUI or reuse the name of an opcode.
 
 This branch introduces a test-only reference check for the numeric
 transaction-locktime conditions associated with a future BIP65-style
-CLTV review. It does not interpret script numbers, alter script consensus,
+CLTV review. It does not alter script consensus,
 permit new templates, construct or sign swap transactions, or activate
 anything on any network. Identical cases are used in Classic and TRI7.
 No height, deployment threshold or activation method is proposed.
@@ -43,3 +43,20 @@ Before any consensus changes:
 
 The UI is explicitly non-atomic until those gates are met. No production
 funds or consensus rules are touched.
+
+## Stage 2: operand and transaction boundary tests
+
+Both clients now carry matching test-only signed-magnitude operand checks
+(including empty stack, invalid input, five-byte boundary, and unchanged
+stack). The Classic native test additionally checks strict transaction
+finality boundaries using CTransaction::IsFinal; TRI7 checks that native
+transaction serialization preserves locktime and sequence. These are
+isolated synthetic cases, not real settlement, script activation, or
+testnet admission. No test publishes transactions. Minimal encoding and
+other script-policy decisions remain separate from this reference.
+
+Native acceptance must eventually use a disposable local TRI network and
+a disposable Bitcoin regtest node with version-pinned binaries, isolated
+data directories, no external peers, and independently verified settlement
+and recovery. A passing reference or wire-format check does not establish
+that a swap is safe or supported by either chain.
