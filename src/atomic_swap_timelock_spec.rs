@@ -85,3 +85,56 @@ fn atomic_swap_transaction_wire_preserves_refund_fields() {
     assert_eq!(decoded.vin[0].sequence, tx.vin[0].sequence);
     assert_eq!(decoded.serialize(), bytes);
 }
+
+// Stage 3: identical fixed wire fixture in Classic's script_tests.cpp.
+// Deliberately no outputs or signatures: this is not an admissible payment.
+#[test]
+fn atomic_swap_restored_refund_wire_fixture() {
+    use crate::legacy::{hash_to_display, Reader, Tx};
+    let fixture: [u8; 96] = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0xf1, 0x53, 0x65, 0x02, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x07, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff,
+        0xff, 0xff, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+        0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x09, 0x00,
+        0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x65, 0xcd, 0x1d,
+    ];
+    let mut reader = Reader::new(&fixture);
+    let restored = Tx::read(&mut reader).unwrap();
+    reader.expect_done().unwrap();
+    assert_eq!(restored.version, 1);
+    assert_eq!(restored.time, 1_700_000_000);
+    assert_eq!(restored.vin.len(), 2);
+    assert!(restored.vout.is_empty());
+    assert_eq!(restored.vin[0].prev_n, 7);
+    assert_eq!(restored.vin[1].prev_n, 9);
+    assert_eq!(restored.vin[0].sequence, 0xffff_fffe);
+    assert_eq!(restored.vin[1].sequence, u32::MAX);
+    assert_eq!(restored.locktime, 500_000_000);
+    assert_eq!(
+        hash_to_display(&restored.hash()),
+        "9436a83a1cab52b9435cb61bbeafeb40323a84b3b97e5e7d367e2adabc12e87e"
+    );
+    assert_eq!(restored.serialize().as_slice(), &fixture);
+
+    // Test-only operand checks, NOT native script or refund finality.
+    let sequences = [restored.vin[0].sequence, restored.vin[1].sequence];
+    let operand = vec![vec![0x00, 0x65, 0xcd, 0x1d]];
+    assert!(check_operand(&operand, 500_000_000, &sequences, 0));
+    assert!(!check_operand(&operand, 500_000_000, &sequences, 1));
+    assert!(!check_operand(&operand, 499_999_999, &sequences, 0));
+
+    // An incomplete locktime must not deserialize as a complete record.
+    for missing in 1..=4 {
+        assert!(Tx::read(&mut Reader::new(&fixture[..fixture.len() - missing])).is_err());
+    }
+    // Tx::read is a stream parser; exact-record consumption is explicit.
+    let mut with_trailing = fixture.to_vec();
+    with_trailing.push(b'x');
+    let mut trailing = Reader::new(&with_trailing);
+    assert!(Tx::read(&mut trailing).is_ok());
+    assert_eq!(trailing.remaining(), 1);
+    assert!(trailing.expect_done().is_err());
+}
