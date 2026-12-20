@@ -58,19 +58,23 @@ impl Quote {
         valid_price(&self.price)
             && match self.source {
                 Source::Reference => self.trade_count == 0,
-                Source::ReportedSettlement => self.trade_count > 0,
+                Source::ReportedSettlement => (1..=1_000_000).contains(&self.trade_count),
             }
     }
+}
+
+fn deserialize_quote<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Quote>, D::Error> {
+    Quote::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Quotes {
-    #[serde(rename = "BTC")]
+    #[serde(rename = "BTC", default, deserialize_with = "deserialize_quote")]
     btc: Option<Quote>,
-    #[serde(rename = "ETH")]
+    #[serde(rename = "ETH", default, deserialize_with = "deserialize_quote")]
     eth: Option<Quote>,
-    #[serde(rename = "USDT")]
+    #[serde(rename = "USDT", default, deserialize_with = "deserialize_quote")]
     usdt: Option<Quote>,
 }
 
@@ -184,6 +188,7 @@ mod tests {
         assert!(Snapshot::parse_at(&EXAMPLE.replace("\"0.00000001\"", "0.00000001"), Network::Mainnet, NOW).is_err());
         assert!(Snapshot::parse_at(&EXAMPLE.replace("\"tradeCount\":0", "\"tradeCount\":1"), Network::Mainnet, NOW).is_err());
         assert!(Snapshot::parse_at(&EXAMPLE.replace("\"tradeCount\":2", "\"tradeCount\":0"), Network::Mainnet, NOW).is_err());
+        assert!(Snapshot::parse_at(&EXAMPLE.replace("\"tradeCount\":2", "\"tradeCount\":1000001"), Network::Mainnet, NOW).is_err());
     }
 
     #[test]
