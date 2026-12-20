@@ -21,6 +21,7 @@ pub mod embedded_i2p;
 pub mod ens_flow;
 pub mod exchange_flow;
 pub mod explorer;
+pub mod market_snapshot;
 pub mod node_supervisor;
 pub mod notify;
 pub mod onion_flow;
