@@ -1,0 +1,41 @@
+{
+  "description": "Shared classic<->TRI7 walletaddr interop vectors. Both wallets validate this file; it proves the signed-hash layout, the signature encoding and the payload layout are identical on both sides.",
+  "generated_by": "tri7 cargo run --release --bin gen_walletaddr_vectors",
+  "vectors": {
+    "reject_corrupt_signature": {
+      "description": "A corrupted signature must fail verification.",
+      "expect": "reject",
+      "signature_hex": "20bd25948bfc4fd2d37d03bbea3d131b6a99e7e9308c9cb76bc4d6186482d561da14a19c84741ee74d288b67921f3a3f94096227eba4cccfdec1e3e4d5ef989779"
+    },
+    "reject_truncated_payload": {
+      "description": "A payload whose address length prefix does not match the bytes present must be rejected.",
+      "expect": "reject",
+      "payload_hex": "235446586f5262726b6f6a564c3459546d715643677a567441586f4e335565333459794120bd25948bfc4fd2d37d03bbea3d131b6a99e7e9308c9cb76bc4d6186482d561da14a19c84741ee74d288b67921f3a3f94096227eba4cccfdec1e3e4d5ef989778"
+    },
+    "reject_wrong_onion": {
+      "description": "A signature made over a DIFFERENT onion must not verify for the requested one.",
+      "expect": "reject",
+      "other_onion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onionx",
+      "other_signed_hash_hex": "10552bcf799ef94f48d53ed78b50ff628abcd0405d2d7f8e8f3fbb271599f589",
+      "signed_hash_hex": "beed3026354bea7d9a7408af14f79306210451c117e92238c9cd4eae3c6a81ec"
+    },
+    "walletaddr_signing": {
+      "address": "TFXoRbrkojVL4YTmqVCgzVtAXoN3Ue34Yy",
+      "description": "A classic-compatible walletaddr reply: the signed bytes, the signature and the payload.",
+      "magic": "Triangles Signed Message:\n",
+      "notes": [
+        "signed_bytes = CompactSize(len(magic)) + magic + CompactSize(len(onion)) + onion",
+        "signed_hash = sha256d(signed_bytes) - DOUBLE sha256, matching the classic's Hash()",
+        "payload = CompactSize(len(address)) + address + CompactSize(65) + signature",
+        "the signature header byte is 31..34 (27 + recid + 4 with recid 0..3, the compressed-key recovery id), which the classic's SetCompactSignature accepts"
+      ],
+      "onion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion",
+      "payload_hex": "225446586f5262726b6f6a564c3459546d715643677a567441586f4e335565333459794120bd25948bfc4fd2d37d03bbea3d131b6a99e7e9308c9cb76bc4d6186482d561da14a19c84741ee74d288b67921f3a3f94096227eba4cccfdec1e3e4d5ef989778",
+      "secret_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signature_hex": "20bd25948bfc4fd2d37d03bbea3d131b6a99e7e9308c9cb76bc4d6186482d561da14a19c84741ee74d288b67921f3a3f94096227eba4cccfdec1e3e4d5ef989778",
+      "signed_bytes_hex": "1a547269616e676c6573205369676e6564204d6573736167653a0a3e61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e6f6e696f6e",
+      "signed_hash_hex": "beed3026354bea7d9a7408af14f79306210451c117e92238c9cd4eae3c6a81ec"
+    }
+  },
+  "version": 1
+}
