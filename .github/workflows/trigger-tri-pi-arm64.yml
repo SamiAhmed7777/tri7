@@ -1,0 +1,92 @@
+# trigger-tri-pi-arm64.yml
+#
+# tri7 — Trigger the TRI-PI native ARM64 build
+#
+# The tri7 release workflow builds linux-x64, macos-arm64 and windows-x64.
+# It does NOT build linux-arm64 — and it must, because the fleet has an
+# ARM64 node (the Hetzner Pi) that runs the same tri7 daemon. Without it,
+# the Pi can never be on the same build as the rest of the fleet, and a
+# version audit of the fleet can never come back clean.
+#
+# The ARM64 build lives in samiahmed7777/tri-pi, whose `build-arm64.yml`
+# workflow builds tri7 NATIVELY on an ARM64 runner (no QEMU, no cross
+# toolchain) and commits the aarch64 binaries into that repo's bin/.
+#
+# So: when tri7 publishes a release, this fires a repository_dispatch to
+# tri-pi with the released version, and tri-pi builds the ARM64 binaries
+# for that exact tag.
+#
+# Required secret on the tri7 repo (the parent must set it):
+#   TRIPI_DISPATCH_TOKEN
+#   - classic PAT: needs the `repo` scope on samiahmed7777/tri-pi
+#   - fine-grained PAT: repository access to samiahmed7777/tri-pi with
+#     "Contents: Read and write" (repository_dispatch is a contents-level
+#     call; fine-grained PATs have no `workflow` checkbox — that scope
+#     only exists on classic PATs)
+# If it is not set, the dispatch step is SKIPPED (non-fatal) and the
+# ARM64 build must be run manually via tri-pi's own workflow_dispatch.
+#
+# This mirrors trigger-tridock.yml exactly, so the two are read the same
+# way and fixed the same way.
+
+name: Trigger TRI-PI ARM64 build
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'tri7 tag/version to build for ARM64 (default: current ref)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-tri-pi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      REF_NAME: ${{ github.ref_name }}
+      TOKEN: ${{ secrets.TRIPI_DISPATCH_TOKEN }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          VERSION="${INPUT_VERSION:-${RELEASE_TAG:-$REF_NAME}}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: repository_dispatch → samiahmed7777/tri-pi
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::TRIPI_DISPATCH_TOKEN not set on this repo — skipping dispatch."
+            echo "The parent must set it to a classic PAT with the 'repo' scope on"
+            echo "samiahmed7777/tri-pi, or a fine-grained PAT with 'Contents: Read and"
+            echo "write' on samiahmed7777/tri-pi (repository_dispatch is a contents-level"
+            echo "call; fine-grained PATs have no 'workflow' checkbox)."
+            echo "Until then the ARM64 build must be run manually:"
+            echo "  gh workflow run build-arm64.yml -R SamiAhmed7777/tri-pi -f version=$VERSION"
+            exit 0
+          fi
+          payload=$(jq -n --arg et new-release \
+                       --arg version "$VERSION" --arg sha "$SHA" \
+                       '{event_type: $et, client_payload: {version: $version, sha: $sha, client: "tri7"}}')
+          code=$(curl -sS -o /tmp/dispatch.json -w '%{http_code}' -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/repos/SamiAhmed7777/tri-pi/dispatches" \
+            -d "$payload")
+          echo "dispatch HTTP $code"
+          cat /tmp/dispatch.json
+          if [ "$code" != "204" ]; then
+            echo "::error::repository_dispatch failed (HTTP $code)"
+            exit 1
+          fi
+          echo "✓ dispatched new-release (tri7 $VERSION) to samiahmed7777/tri-pi"
