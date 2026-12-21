@@ -141,6 +141,30 @@ jobs:
           echo "--- the SHA256SUMS ---"
           cat dist/SHA256SUMS 2>/dev/null | sed 's/^/  /' || echo "  (none)"
 
+      - name: Rebuild the SHA256SUMS over EVERY asset
+        # Each platform's CI job writes its own SHA256SUMS and they
+        # OVERWRITE each other in the artifact download - so the file that
+        # came down covered only the Windows assets. The release body
+        # quotes that file, so the quote was incomplete.
+        #
+        # The digest file is rebuilt here, over every asset that is about
+        # to be published, so it always covers ALL of them.
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum $(ls | grep -v '^SHA256SUMS$' | sort) > SHA256SUMS
+          echo "--- the digest file ---"
+          cat SHA256SUMS | sed 's/^/  /'
+          N=$(wc -l < SHA256SUMS)
+          echo "--- $N asset(s) covered ---"
+          if [ "$N" -lt 2 ]; then
+            echo "::error::the digest file covers only $N asset(s)"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS >/dev/null
+          echo "every digest verifies"
+
       - name: Publish the release
         env:
           VERSION: ${{ steps.ver.outputs.version }}
