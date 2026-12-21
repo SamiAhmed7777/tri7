@@ -108,6 +108,7 @@ asset_map! {
     "icons/tx_zero" => "icons/tx_zero.png",
     "icons/tx_conflicted" => "icons/tx_conflicted.png",
     "icons/refresh" => "icons/refresh.png",
+    "startup/splash" => "images/splash.png",
     "brand/header" => "brand/brand_header_white.png",
     // SPLIT LOCKUP (Sami 2026-11-13: bigger word, icon unchanged): the three
     // segments of brand_header_white.png cut at its natural gaps and
@@ -259,6 +260,9 @@ pub struct Tri7App {
     /// passes it) starts the window MINIMIZED; cleared after the first frame
     /// applies it.
     pending_minimize: bool,
+    // Startup-only artwork; minimized launches skip the splash entirely.
+    show_startup_splash: bool,
+    startup_splash_started: Option<std::time::Instant>,
 
     // ---- view-only state (spec §10/§12.3; no engine logic) ----
     send_step: SendStep,
@@ -2179,6 +2183,39 @@ impl eframe::App for Tri7App {
             }
         }
         Self::apply_theme(ctx);
+        // The same root window hosts the splash and the wallet. Start the
+        // timer on the first paint, not during potentially slow construction.
+        // No sleep or extra native window, and close/tray handling stays live.
+        if self.show_startup_splash {
+            let elapsed = self
+                .startup_splash_started
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed();
+            let duration = std::time::Duration::from_millis(1500);
+            if elapsed < duration {
+                if let Some(tex) = self.tex(ctx, "startup/splash") {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none().fill(Color32::BLACK))
+                        .show(ctx, |ui| {
+                            let bounds = ui.max_rect().shrink(8.0);
+                            let native = tex.size_vec2();
+                            let scale = (bounds.width().min(1000.0) / native.x)
+                                .min(bounds.height() / native.y)
+                                .max(0.0);
+                            let rect = egui::Rect::from_center_size(bounds.center(), native * scale);
+                            ui.painter().image(
+                                tex.id(),
+                                rect,
+                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        });
+                    ctx.request_repaint_after(duration.saturating_sub(elapsed));
+                    return;
+                }
+            }
+            self.show_startup_splash = false;
+        }
         self.header(ctx);
         self.sidebar(ctx);
         self.statusbar(ctx);
@@ -8048,10 +8085,27 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             tray,
             // v5 -min (guiutil.cpp): the autostart launch starts MINIMIZED
             pending_minimize: start_minimized,
+            show_startup_splash: !start_minimized,
+            startup_splash_started: None,
         }))
     });
     if let Err(e) = eframe::run_native("Cryptographic Triangles", opts, app) {
         eprintln!("eframe failed: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod startup_splash_tests {
+    use super::asset_bytes;
+
+    #[test]
+    fn startup_art_is_distinct_from_wallet_brand() {
+        let splash = asset_bytes("startup/splash").expect("embedded startup artwork");
+        let header = asset_bytes("brand/header").expect("normal wallet branding");
+        assert_ne!(splash, header);
+        let art = image::load_from_memory(splash).expect("valid splash PNG");
+        assert!(art.width() > art.height());
+        assert!(image::load_from_memory(header).is_ok());
     }
 }
