@@ -110,6 +110,17 @@ jobs:
           echo "::error::timed out waiting for the CI run"
           exit 1
 
+      - name: Check out the repository
+        # The tag verification in the release-creation command verifies
+        # the tag against the REPOSITORY, so the repository has to be
+        # checked out. Without it the publish died with "failed to run
+        # git: fatal: not a git repository" - right AFTER the four
+        # artifacts had downloaded correctly, so the failure looked like
+        # it was about the assets, and it was not.
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download the artifacts built for this tag
         uses: actions/download-artifact@v4
         with:
