@@ -1683,7 +1683,7 @@ fn legacy_identity_is_carried_over_exactly() {
     assert_eq!(Screen::Messages.label(), "Messages");
     assert_eq!(Screen::Staking.label(), "Staking");
     // branding + palette extracted from the .ui files
-    assert_eq!(gs::APP_TITLE, "Cryptographic Triangles");
+    assert_eq!(gs::APP_TITLE, "Cryptographic Triangles Tri7");
     assert_eq!(gs::TICKER, "TRI");
     assert_eq!(gs::MESSAGE_MAGIC, "Triangles Signed Message:\n");
     assert_eq!(gs::URI_SCHEME, "Triangles:");
@@ -2216,7 +2216,7 @@ fn updater_banner_line_pins_the_offered_jump() {
     assert_eq!(st.updater.phase, UpdatePhase::Available);
     assert_eq!(
         st.updater_banner_line().as_deref(),
-        Some("Cryptographic Triangles 99.0.0 available")
+        Some("Cryptographic Triangles Tri7 99.0.0 available")
     );
     // download refused while a broadcast is in flight — banner stays honest
     st.broadcast.busy = true;

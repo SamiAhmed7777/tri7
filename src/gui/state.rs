@@ -58,7 +58,7 @@ pub mod theme {
 }
 
 // Branding (aboutdialog.ui: "About Cryptographic Triangles"; header logo PNG).
-pub const APP_TITLE: &str = "Cryptographic Triangles";
+pub const APP_TITLE: &str = "Cryptographic Triangles Tri7";
 pub const TICKER: &str = "TRI";
 /// main.cpp:445 — exact legacy message-signing magic.
 pub const MESSAGE_MAGIC: &str = "Triangles Signed Message:\n";
