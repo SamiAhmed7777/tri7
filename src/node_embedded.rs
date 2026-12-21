@@ -7025,7 +7025,12 @@ fn headers_round(
                 inflight.drain(..excess);
             }
             walk.anchors.push(expect_prev);
-            let excess = walk.anchors.len().saturating_sub(8);
+            // The cap protects against unbounded growth, but it must not
+            // evict an anchor that is still LIVE while keeping spent ones.
+            // Spent anchors are pruned when their segment is accepted (see
+            // below), so the list here only holds live epochs - keep a
+            // comfortable margin above the 8 that used to be needed.
+            let excess = walk.anchors.len().saturating_sub(64);
             if excess > 0 {
                 walk.anchors.drain(..excess);
             }
@@ -7101,6 +7106,22 @@ fn headers_round(
                     }
                     // the live epoch for this cursor is answered
                     inflight.retain(|(_, anchor)| *anchor != expect_prev);
+                    // The anchor we just consumed is SPENT: the cursor has
+                    // moved past it, so a later reply anchored on it is a
+                    // duplicate of a segment we already have, not a
+                    // supersede of a live epoch.
+                    //
+                    // It must be pruned here. `anchors` was capped at 8 but
+                    // never pruned, so spent anchors accumulated: the 9th
+                    // request evicted the OLDEST (still-relevant) one while
+                    // keeping 8 already-consumed ones, and any peer that
+                    // re-served a spent segment was classified DropStale
+                    // forever. The walk then re-requested the same segment,
+                    // got the same stale copy, dropped it again, and the
+                    // from-zero sweep restarted from the beginning - which
+                    // is why samihost's re-seed kept looping instead of
+                    // advancing.
+                    walk.anchors.retain(|a| *a != expect_prev);
                     for hdr in batch {
                         if hdr.prev_hash != expect_prev {
                             return Err(format!(
