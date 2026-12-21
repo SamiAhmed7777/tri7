@@ -7,6 +7,7 @@ use serde::Deserialize;
 pub const MAX_SNAPSHOT_BYTES: usize = 4096;
 pub const MAX_AGE_SECS: i64 = 3600;
 pub const MAX_FUTURE_SECS: i64 = 60;
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -142,7 +143,8 @@ impl Snapshot {
     }
 
     pub fn freshness_at(&self, now: i64) -> Freshness {
-        if now <= 0 || self.as_of <= 0 || self.as_of > now.saturating_add(MAX_FUTURE_SECS) {
+        if now <= 0 || now > MAX_SAFE_INTEGER || self.as_of <= 0 || self.as_of > MAX_SAFE_INTEGER
+            || self.as_of > now.saturating_add(MAX_FUTURE_SECS) {
             Freshness::InvalidClock
         } else if now.saturating_sub(self.as_of) > MAX_AGE_SECS {
             Freshness::Stale
@@ -196,6 +198,10 @@ mod tests {
         assert!(Snapshot::parse_at(EXAMPLE, Network::Testnet, NOW).is_err());
         assert!(Snapshot::parse_at(EXAMPLE, Network::Mainnet, NOW - 61).is_err());
         assert!(Snapshot::parse_at(EXAMPLE, Network::Mainnet, 0).is_err());
+        assert!(Snapshot::parse_at(EXAMPLE, Network::Mainnet, MAX_SAFE_INTEGER + 1).is_err());
+        assert!(Snapshot::parse_at(&EXAMPLE.replace("1800000000", "9007199254740992"), Network::Mainnet, MAX_SAFE_INTEGER).is_err());
+        assert!(Snapshot::parse_at(&EXAMPLE.replace("\"version\"", "\"extra\":true,\"version\""), Network::Mainnet, NOW).is_err());
+        assert!(Snapshot::parse_at(&EXAMPLE.replace("\"price\"", "\"extra\":true,\"price\""), Network::Mainnet, NOW).is_err());
         assert!(Snapshot::parse_at(&EXAMPLE.replace("TRI-MARKET/1", "TRI-MARKET/2"), Network::Mainnet, NOW).is_err());
         assert!(Snapshot::parse_at(&EXAMPLE.replace("\"quotes\":{", "\"quotes\":{\"BTC\":null,"), Network::Mainnet, NOW).is_err());
         assert!(Snapshot::parse_at(&EXAMPLE.replace("\"BTC\"", "\"UNKNOWN\""), Network::Mainnet, NOW).is_err());
