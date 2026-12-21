@@ -356,8 +356,16 @@ pub(crate) fn resolve_once(
     name: &str,
     previous: Option<&Candidate>,
 ) -> Result<Candidate, String> {
-    let canonical_name = canonical(name).ok_or("Not a valid ENS name.")?;
     let config = Config::read()?;
+    resolve_once_with_config(config, name, previous)
+}
+
+fn resolve_once_with_config(
+    config: Config,
+    name: &str,
+    previous: Option<&Candidate>,
+) -> Result<Candidate, String> {
+    let canonical_name = canonical(name).ok_or("Not a valid ENS name.")?;
     let request = if let Some(c) = previous {
         serde_json::json!({"action": "recheck", "candidate": c})
     } else {
@@ -373,8 +381,15 @@ pub(crate) fn resolve_once(
 /// destination. This is the same two-call discipline the classic send path
 /// uses and refuses a changed recipient or a backwards block.
 pub(crate) fn resolve_with_recheck(name: &str) -> Result<Candidate, String> {
-    let first = resolve_once(name, None)?;
-    resolve_once(name, Some(&first))
+    // Keep the trusted process paths, integrity pins and endpoint fixed
+    // across the two checks. The runner still verifies bundle pins per launch.
+    let config = Config::read()?;
+    resolve_with_config(config, name)
+}
+
+fn resolve_with_config(config: Config, name: &str) -> Result<Candidate, String> {
+    let first = resolve_once_with_config(config.clone(), name, None)?;
+    resolve_once_with_config(config, name, Some(&first))
 }
 
 // NOTE: the shared ENS rules now live in `crate::ens_resolver`, which is
@@ -433,64 +448,48 @@ mod tests {
         assert!(canonical("xn--foo.eth").is_none());
         assert!(!valid_block("001"));
     }
-    static ENS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn mock_bridge(dir: &crate::testsupport::TestDir, changed: bool) -> (std::path::PathBuf, std::path::PathBuf) {
-        let node = dir.path().join("node");
-        let bridge = dir.path().join("ens-desktop.mjs");
-        let c = fixture();
-        let ok = serde_json::to_string(&serde_json::json!({"ok": true, "candidate": c})).unwrap();
-        let mut bad = c.clone();
-        bad.block_number = "122".into();
-        let changed_json = serde_json::to_string(&serde_json::json!({"ok": true, "candidate": bad})).unwrap();
-        let script = if changed {
-            format!("#!/bin/sh\nreq=$(cat)\ncase \"$req\" in *recheck*) printf '%s' '{}';; *) printf '%s' '{}';; esac\n", changed_json, ok)
+    fn mock_bridge(dir: &crate::testsupport::TestDir, backwards: bool) -> Config {
+        // Use the actual Node executable, rather than pretending a Unix shell
+        // script is node.exe. The JavaScript fixture makes no network calls.
+        let exe = if cfg!(windows) { "node.exe" } else { "node" };
+        let node = std::env::split_paths(&std::env::var_os("PATH").expect("PATH is required"))
+            .map(|dir| dir.join(exe))
+            .find(|p| p.is_absolute() && p.is_file())
+            .expect("Node.js must be on PATH for the ENS process integration test");
+        let script = dir.path().join("ens-desktop.mjs");
+        let candidate = fixture();
+        let good = serde_json::json!({"ok": true, "candidate": candidate}).to_string();
+        let mut changed = fixture();
+        changed.block_number = "122".into();
+        let second = if backwards {
+            serde_json::json!({"ok": true, "candidate": changed}).to_string()
         } else {
-            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{}'\n", ok)
+            good.clone()
         };
-        std::fs::write(&node, script).unwrap();
-        std::fs::write(&bridge, b"// fixture\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        (node, bridge)
+        std::fs::write(
+            &script,
+            format!(
+                "import fs from 'node:fs'; const r = JSON.parse(fs.readFileSync(0, 'utf8'));                  if (r.action === 'lookup' && r.name === 'example.eth') console.log(JSON.stringify({good}));                  else if (r.action === 'recheck' && r.candidate?.name === 'example.eth' &&                  r.candidate?.blockNumber === '123') console.log(JSON.stringify({second}));                  else process.exitCode = 2;"
+            ),
+        ).unwrap();
+        Config { node, script, endpoint: "https://127.0.0.1:1/".into(), bundled_pins: None }
     }
 
     #[test]
     fn resolve_once_uses_the_configured_bridge_and_validates_the_reply() {
-        let _guard = ENS_ENV_LOCK.lock().unwrap();
         let dir = crate::testsupport::test_dir("ens-resolve-once");
-        let (node, bridge) = mock_bridge(&dir, false);
-        let old = ["TRI_ENS_NODE", "TRI_ENS_BRIDGE", "TRI_ENS_RPC_URL"];
-        let prev: Vec<_> = old.iter().map(|k| std::env::var_os(k)).collect();
-        std::env::set_var("TRI_ENS_NODE", &node);
-        std::env::set_var("TRI_ENS_BRIDGE", &bridge);
-        std::env::set_var("TRI_ENS_RPC_URL", "https://127.0.0.1:1/");
-        let got = resolve_once("example.eth", None).unwrap();
-        assert_eq!(got.address, fixture().address);
-        assert_eq!(got.name, "example.eth");
-        for (k, v) in old.iter().zip(prev) {
-            match v { Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k) }
-        }
+        let config = mock_bridge(&dir, false);
+        let got = resolve_with_config(config, "example.eth").unwrap();
+        assert_eq!(got, fixture());
     }
 
     #[test]
     fn resolve_once_recheck_rejects_a_changed_candidate() {
-        let _guard = ENS_ENV_LOCK.lock().unwrap();
         let dir = crate::testsupport::test_dir("ens-resolve-recheck");
-        let (node, bridge) = mock_bridge(&dir, true);
-        let old = ["TRI_ENS_NODE", "TRI_ENS_BRIDGE", "TRI_ENS_RPC_URL"];
-        let prev: Vec<_> = old.iter().map(|k| std::env::var_os(k)).collect();
-        std::env::set_var("TRI_ENS_NODE", &node);
-        std::env::set_var("TRI_ENS_BRIDGE", &bridge);
-        std::env::set_var("TRI_ENS_RPC_URL", "https://127.0.0.1:1/");
-        let first = fixture();
-        assert!(resolve_once("example.eth", Some(&first)).is_err());
-        for (k, v) in old.iter().zip(prev) {
-            match v { Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k) }
-        }
+        let config = mock_bridge(&dir, true);
+        assert_eq!(
+            resolve_with_config(config, "example.eth").unwrap_err(),
+            "ENS recipient or block changed. Look up and confirm again.",
+        );
     }
-
 }
