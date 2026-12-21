@@ -58,6 +58,7 @@ pub mod swap;
 pub mod sweep;
 pub mod sync_progress;
 pub mod txpool;
+pub mod daemon_updater;
 pub mod update_tuf;
 pub mod updater;
 pub mod wallet;

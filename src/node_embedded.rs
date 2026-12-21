@@ -285,6 +285,44 @@ pub fn local_rpc(method: &str, params: &[serde_json::Value]) -> Result<serde_jso
 /// supervisor-provided file the embedded run TEEs its log() lines into
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// The daemon's auto-updater, once the daemon has built it. It is a
+/// OnceLock-with-replacement because the daemon is also run IN-PROCESS by
+/// the GUI, which builds its own updater for the same state dir.
+pub static DAEMON_UPDATER: OnceLock<
+    std::sync::Mutex<Option<std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>>>,
+> = OnceLock::new();
+
+/// Install the daemon's updater so the RPC verbs can find it.
+///
+/// This SETS the slot on first use. A slot that is only ever read is
+/// never populated, and the updater would be invisible to `updatestatus`
+/// even though it was running.
+pub fn install_daemon_updater(
+    updater: std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>,
+) -> Result<(), String> {
+    let slot = DAEMON_UPDATER.get_or_init(|| std::sync::Mutex::new(None));
+    match slot.lock() {
+        Ok(mut guard) => {
+            *guard = Some(updater);
+            Ok(())
+        }
+        // A poisoned lock must not stop the daemon: the updater is a
+        // convenience, not a correctness requirement, and the node has a
+        // chain to serve.
+        Err(_) => {
+            log("updater: the updater slot is poisoned; continuing without it");
+            Err("the updater slot is poisoned".to_string())
+        }
+    }
+}
+
+/// The daemon's updater, if one has been installed.
+pub fn daemon_updater() -> Option<std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>> {
+    DAEMON_UPDATER
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+}
+
 /// Point the embedded log() TEE at the supervisor's node.log (set once per
 /// process, before run_embedded).
 pub fn set_embedded_log_path(path: &Path) {
@@ -636,7 +674,15 @@ fn iso_from_secs(secs: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, h, mi, s)
 }
 
-fn log(msg: &str) {
+/// The daemon's log line. It goes to stdout (which the systemd unit
+/// captures) and, in an embedded run, is teed to the supervisor's
+/// node.log.
+///
+/// It is PUBLIC so the daemon-side updater (src/daemon_updater.rs) can
+/// report what it is doing through the SAME channel as everything else
+/// the daemon does - an updater that logs somewhere else is an updater
+/// nobody sees.
+pub fn log(msg: &str) {
     println!("[{}] {}", now_iso(), msg);
     // embedded run: TEE the same line to the supervisor's node.log
     if EMBEDDED.load(Ordering::SeqCst) {
@@ -17813,6 +17859,29 @@ pub fn main_args(argv: &[String]) -> i32 {
         Ok(l) => l,
         Err(e) => die(EXIT_USAGE, &e),
     };
+    // DAEMON AUTO-UPDATER (2026-12-20): the fleet runs the DAEMON, and
+    // the updater was only ever wired into the GUI - so a fleet node sat on
+    // an old build with nothing noticing. The daemon now runs the same
+    // authenticated TUF check on a timer and STAGES a newer release.
+    //
+    // It does NOT install over a running node: a chain node that replaces
+    // its own binary, or restarts itself mid-block, is a way to lose a
+    // synced chain. The staged payload waits for an explicit restart.
+    //
+    // It is INACTIVE unless a trust root is present next to the binary or
+    // in the state dir: with no authenticated source there is nothing to
+    // check against, and the updater must not fetch anything it cannot
+    // authenticate.
+    let daemon_updater = std::sync::Arc::new(tri7_core::daemon_updater::DaemonUpdater::new(
+        &cfg.state_dir,
+    ));
+    if let Err(e) = install_daemon_updater(std::sync::Arc::clone(&daemon_updater)) {
+        log(&format!("updater: could not be installed: {e}"));
+    }
+    // The checking thread is spawned DIRECTLY. Wrapping it in another
+    // thread and dropping the JoinHandle would detach it silently and
+    // lose the ability to see that it died.
+    let _updater_thread = daemon_updater.spawn();
     // --new-wallet: brand-new wallet with BRAND-NEW keys (never copied) —
     // bootstrap the SQLite TRIw container (the wallet writer opens rw but
     // never creates), then insert freshly generated secrets via add_key.

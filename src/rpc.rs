@@ -101,6 +101,15 @@ pub const NATIVE_METHODS: &[&str] = &[
     "makekeypair",
     "health",
     "getsyncinfo",
+    // ---- the daemon-side auto-updater (2026-12-20) ----
+    // The fleet runs the daemon, so the daemon has to be able to say
+    // what the updater is doing. These are READ-ONLY except
+    // "checkupdate" (which performs the authenticated check the timer
+    // would perform anyway) and "requestupdaterestart" (which records
+    // the request; it never restarts the node by itself).
+    "updatecheck",
+    "updatestatus",
+    "requestupdaterestart",
     // ---- phase 7 milestone 2: broadcast / staking / connections / smsg ----
     "sendrawtransaction",
     "getstakinginfo",
@@ -2125,6 +2134,54 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
         }
 
         "getconnectioncount" => NativeOutcome::Ok(json!(deps.tip.peers())),
+
+        // ---- the daemon-side auto-updater ----
+        //
+        // These talk to the daemon's updater through the global slot the
+        // daemon installs when it starts. When there is no updater (a
+        // node running without one, or a test harness), the verbs report
+        // that plainly rather than pretending to work.
+        "updatestatus" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => NativeOutcome::Ok(tri7_core::daemon_updater::status_json(&u)),
+                None => NativeOutcome::Ok(json!({
+                    "active": false,
+                    "installed": tri7_core::updater::current_version().to_string_short(),
+                    "error": "no updater is running in this process",
+                })),
+            }
+        }
+        "updatecheck" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => match u.check_once() {
+                    Ok(true) => NativeOutcome::Ok(json!({
+                        "staged": true,
+                        "status": tri7_core::daemon_updater::status_json(&u),
+                    })),
+                    Ok(false) => NativeOutcome::Ok(json!({
+                        "staged": false,
+                        "status": tri7_core::daemon_updater::status_json(&u),
+                    })),
+                    Err(e) => NativeOutcome::Err(-1, format!("update check failed: {e}")),
+                },
+                None => NativeOutcome::Err(-1, "no updater is running in this process".to_string()),
+            }
+        }
+        "requestupdaterestart" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => match u.request_restart() {
+                    Ok(()) => NativeOutcome::Ok(json!({
+                        "restart_requested": true,
+                        "note": "the staged update will be installed on the next restart; this verb does not restart the node",
+                    })),
+                    Err(e) => NativeOutcome::Err(-1, e),
+                },
+                None => NativeOutcome::Err(-1, "no updater is running in this process".to_string()),
+            }
+        }
 
         // ---- tri7 replay-derived wallet snapshots ----
         "getbalance" => {
