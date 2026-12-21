@@ -153,9 +153,13 @@ Section "Install"
   Delete "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME} node (staking).lnk"
   ; the previous display name ("Cryptographic Triangles") is replaced, not duplicated
   Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk"
-  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
   Delete "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk"
   Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
   RMDir "$SMPROGRAMS\${APPNAME}"
   Delete "$DESKTOP\${APPNAME} Wallet.lnk"
   Delete "$DESKTOP\${DISPLAYNAME} Wallet.lnk"
@@ -213,7 +217,15 @@ Section "Uninstall"
   Delete "$DESKTOP\${APPNAME} Wallet.lnk"
   Delete "$DESKTOP\${DISPLAYNAME} Wallet.lnk"
   RMDir /r "$SMPROGRAMS\${DISPLAYNAME}"
-  RMDir /r "$SMPROGRAMS\${APPNAME}"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk"
+  Delete "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet"
   DeleteRegKey HKCU "Software\Tri7Wallet"
 SectionEnd
