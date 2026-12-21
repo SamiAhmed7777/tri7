@@ -839,4 +839,70 @@ mod tests {
         assert!(validate_ens_candidate(&candidate("123", "0x12")).is_err());
         assert!(validate_ens_candidate(&candidate("123", &format!("0x{}", "00".repeat(32)))).is_err());
     }
+
+    #[test]
+    fn send_rejects_a_changed_ens_recipient_before_loading_the_wallet() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let block_hash = format!("0x{}", "12".repeat(32));
+        let first = candidate("123", &block_hash);
+        let mut second = first.clone();
+        let mut payload = tri7_core::address::address_to_payload(first["address"].as_str().unwrap())
+            .unwrap();
+        payload[1] ^= 1;
+        second["address"] = serde_json::json!(tri7_core::address::payload_to_address(&payload));
+        second["record"] = serde_json::json!(format!("0x76a914{}88ac", hex_encode(&payload[1..])));
+        assert!(validate_ens_candidate(&second).is_ok());
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let rpc = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            for reply in [first, second] {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "missing ENS lookup");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("fixture listener: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(raw) = line.strip_prefix("Content-Length: ") {
+                        length = Some(raw.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.expect("fixture request length")];
+                reader.read_exact(&mut body).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["method"], "resolveens");
+                assert_eq!(request["params"], serde_json::json!(["example.eth"]));
+                let body = serde_json::json!({"result": reply, "error": null}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let error = send_cmd("", &rpc, "example.eth", 1.0, false).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error, "ENS recipient changed between lookups; refusing to send");
+    }
 }
