@@ -244,6 +244,15 @@ pub const NATIVE_METHODS: &[&str] = &[
     // ---- issue #22 step 2: outbound onion recipient lookup (tor SOCKS
     // only, signed walletaddr verify) — live-engine verb, never early. ----
     "resolveonionaddress",
+    // ---- ENS: every wallet surface shares these verbs. Forward lookup and
+    // validation need only the configured resolver; reverse/set/list are
+    // wallet-scoped and ride the live engine. ----
+    "resolveens",
+    "validatename",
+    "getensrecord",
+    "lookupens",
+    "setensname",
+    "listensnames",
 ];
 
 /// Ops verbs with a passive implementation that needs no live wallet view.
@@ -351,6 +360,12 @@ pub const OPS_METHODS: &[&str] = &[
     // the tor SOCKS proxy and verifies its signed walletaddr — live-engine
     // verb (needs the adapter's socks config), never early. ----
     "resolveonionaddress",
+    // ---- ENS wallet-scoped verbs: reverse lookup and wallet-local name
+    // records need the live wallet keys; forward lookup/validation are pure
+    // native calls. ----
+    "lookupens",
+    "setensname",
+    "listensnames",
 ];
 
 /// Methods allowed to fall back to the legacy proxy when the native path
@@ -3784,6 +3799,49 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "redeemScript": hex_encode(&redeem),
             }))
         }
+
+        // ---- ENS forward lookup / validation (shared bridge, no wallet) ----
+        "resolveens" => {
+            let raw = match params.get(0).and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => return NativeOutcome::Err(-8, "expected ENS name".into()),
+            };
+            let canonical = match crate::ens_resolver::canonical(raw) {
+                Some(c) if c == raw => c,
+                _ => return NativeOutcome::Err(-8, "Invalid ENS name".into()),
+            };
+            match crate::gui::ens_flow::resolve_once(&canonical, None) {
+                Ok(c) => NativeOutcome::Ok(json!(c)),
+                Err(e) => NativeOutcome::Err(-8, e),
+            }
+        }
+        "validatename" => {
+            let raw = match params.get(0).and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => return NativeOutcome::Err(-8, "expected ENS name".into()),
+            };
+            let canonical = crate::ens_resolver::canonical(raw);
+            let is_canonical = canonical.as_deref() == Some(raw);
+            let mut out = json!({
+                "name": canonical.as_deref().unwrap_or(raw),
+                "canonical": is_canonical,
+                "resolves": false,
+            });
+            if is_canonical {
+                match crate::gui::ens_flow::resolve_once(raw, None) {
+                    Ok(c) => {
+                        out["resolves"] = json!(true);
+                        out["address"] = json!(c.address);
+                    }
+                    Err(e) => return NativeOutcome::Err(-8, e),
+                }
+            }
+            NativeOutcome::Ok(out)
+        }
+        "getensrecord" => NativeOutcome::Err(
+            -1,
+            "ENS text records are not supported by the configured address bridge".into(),
+        ),
 
         // Ops verbs that may run before the live wallet view is ready (a pure
         // codec, the wallet FILE, or the process) answer from the passive
@@ -11409,4 +11467,25 @@ pub(crate) mod tests {
             "freed cap admits new subscribers"
         );
     }
+    #[test]
+    fn ens_rpc_verbs_are_routed_and_local_validation_is_honest() {
+        for m in ["resolveens", "validatename", "getensrecord", "lookupens", "setensname", "listensnames"] {
+            assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+        }
+        for m in ["lookupens", "setensname", "listensnames"] {
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+        }
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks { ready: true, chain_hash: None };
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "validatename", json!(["Example.ETH"]));
+        assert_eq!(v["result"]["canonical"], false);
+        assert_eq!(v["result"]["resolves"], false);
+        let v = call(&d, "resolveens", json!(["not a name"]));
+        assert_eq!(v["error"]["code"], -8);
+        let v = call(&d, "getensrecord", json!(["example.eth"]));
+        assert_eq!(v["error"]["code"], -1);
+    }
+
 }

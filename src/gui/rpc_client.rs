@@ -66,6 +66,14 @@ pub const ALLOWED_METHODS: &[&str] = &[
     // issue #22 step 2: outbound onion recipient lookup (the GUI RPC console
     // can drive it from the GUI)
     "resolveonionaddress",
+    // ENS READ-ONLY surface: forward lookup, validation, record read, and the
+    // wallet-scoped reverse lookup/list. setensname is a wallet write and is
+    // deliberately NOT on this GUI allowlist; the RPC/CLI path owns it.
+    "resolveens",
+    "validatename",
+    "getensrecord",
+    "lookupens",
+    "listensnames",
     "smsgsend",
     "smsginbox",
     "smsgoutbox",

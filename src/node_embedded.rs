@@ -13395,6 +13395,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // the same accept+announce path as sendrawtransaction.
             "sendtoaddress" => {
                 let to = ps(0).ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+                let to = if crate::ens_resolver::looks_like_a_name(&to) {
+                    resolve_ens_recipient(&to)?
+                } else {
+                    to
+                };
                 let amount_tri = p(1)
                     .and_then(|v| v.as_f64())
                     .ok_or_else(|| (-8, "expected amount parameter".to_string()))?;
@@ -13432,6 +13437,13 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     if !(amount > 0.0) {
                         return Err((-3, format!("sendmany: amount for {addr} out of range")));
                     }
+                    let resolved;
+                    let addr = if crate::ens_resolver::looks_like_a_name(addr) {
+                        resolved = resolve_ens_recipient(addr)?;
+                        resolved.as_str()
+                    } else {
+                        addr.as_str()
+                    };
                     let payload = tri7_core::address::address_to_payload(addr)
                         .map_err(|e| (-5, format!("Invalid address {addr}: {e}")))?;
                     outs.push(tri7_core::legacy::Vout {
@@ -14797,6 +14809,9 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // clearnet fallback); returns {onion, address} after verifying
             // the peer's signed walletaddr.
             "resolveonionaddress" => resolve_onion_address(self, params),
+            "lookupens" => lookup_ens_verb(self, params),
+            "setensname" => set_ens_name_verb(self, params),
+            "listensnames" => list_ens_names_verb(self),
             // disconnectnode <node> — v5 rpcnet.cpp:186: drop the LIVE session
             // by endpoint; unknown endpoint is the legacy error string.
             "disconnectnode" => disconnectnode_verb(self, params),
@@ -21283,6 +21298,130 @@ fn addnode_verb(
         },
         _ => Err((-8, ADDNODE_HELP.to_string())),
     }
+}
+
+/// Resolve and re-check an ENS recipient for the money path. The canonical
+/// name must be the requested name, the candidate's record must decode to the
+/// displayed address (P2PKH only), and the second lookup must agree.
+fn resolve_ens_recipient(raw: &str) -> Result<String, (i64, String)> {
+    let canonical = crate::ens_resolver::canonical(raw)
+        .filter(|c| c == raw)
+        .ok_or_else(|| (-8, "Invalid ENS name".to_string()))?;
+    let c = crate::gui::ens_flow::resolve_with_recheck(&canonical)
+        .map_err(|e| (-8, e))?;
+    if c.name != canonical {
+        return Err((-8, "The resolver returned a different name.".to_string()));
+    }
+    crate::ens_record::validate_send_candidate(
+        &c.record, &c.address, c.chain_id, c.coin_type, false,
+    )
+    .map_err(|e| (-8, e))?;
+    Ok(c.address)
+}
+
+/// `lookupens <address>` — wallet-scoped reverse lookup. The held-address
+/// refusal is local; only a held address with a stored name reaches the
+/// resolver, and the stored name must still forward-resolve to that address.
+fn lookup_ens_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
+    let address = params
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    let m = tri7_core::ens_reverse::lookup_with(&keys, address, |name| {
+        crate::gui::ens_flow::resolve_once(name, None).map(|c| {
+            tri7_core::ens_resolver::Candidate {
+                name: c.name,
+                address: c.address,
+                record: c.record,
+                chain_id: c.chain_id,
+                coin_type: c.coin_type,
+                block_number: c.block_number,
+                block_hash: c.block_hash,
+            }
+        })
+    })
+    .map_err(|e| (-8, e))?;
+    Ok(serde_json::json!({"address": m.address, "name": m.name}))
+}
+
+/// `setensname <address> <name>` — store a wallet-local reverse record only
+/// after the address is held and the name forward-resolves to it.
+fn set_ens_name_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
+    let address = params
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+    let raw = params
+        .get(1)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected ENS name parameter".to_string()))?;
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    if !tri7_core::ens_reverse::held_addresses(&keys).iter().any(|a| a == address) {
+        return Err((-5, "That address is not held by this wallet.".to_string()));
+    }
+    let canonical = crate::ens_resolver::canonical(raw)
+        .filter(|c| c == raw)
+        .ok_or_else(|| (-8, "Invalid ENS name".to_string()))?;
+    let c = crate::gui::ens_flow::resolve_once(&canonical, None).map_err(|e| (-8, e))?;
+    if c.address != address {
+        return Err((-5, "That ENS name does not resolve to that address.".to_string()));
+    }
+    let path = adapter
+        .wallet_path
+        .clone()
+        .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+    // Serialize the file write and the live-view name update under the same
+    // wallet lock so another RPC cannot observe a half-applied label.
+    let mut wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+    let w = wl.as_mut().ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?;
+    if !tri7_core::ens_reverse::held_addresses(&w.wallet).iter().any(|a| a == address) {
+        return Err((-5, "That address is not held by this wallet.".to_string()));
+    }
+    if let Some((other, _)) = w.wallet.names.iter().find(|(a, l)| l == &canonical && a != address) {
+        return Err((-5, format!("That ENS name is already stored for {other}.")));
+    }
+    let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&path)
+        .map_err(|e| (-1, format!("open wallet: {e}")))?;
+    wh.set_label(address, &canonical)
+        .map_err(|e| (-1, format!("setensname: {e}")))?;
+    w.wallet.names.retain(|(a, _)| a != address);
+    w.wallet.names.push((address.to_string(), canonical.clone()));
+    Ok(serde_json::json!({"address": address, "name": canonical}))
+}
+
+/// `listensnames` — wallet-local reverse records only.
+fn list_ens_names_verb(adapter: &OpsAdapter) -> Result<serde_json::Value, (i64, String)> {
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    let rows: Vec<serde_json::Value> = tri7_core::ens_reverse::list(&keys)
+        .into_iter()
+        .map(|(address, name)| serde_json::json!({"address": address, "name": name}))
+        .collect();
+    Ok(serde_json::Value::Array(rows))
 }
 
 /// `resolveonionaddress <onion>[:port]` — outbound onion recipient lookup

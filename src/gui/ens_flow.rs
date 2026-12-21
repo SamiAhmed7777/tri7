@@ -347,6 +347,36 @@ impl Flow {
     }
 }
 
+/// One synchronous, bounded resolver call for the daemon RPC surface.
+///
+/// The GUI and the RPC path use the SAME configured bridge and the SAME
+/// native validation; this is the bridge call the GUI worker already makes,
+/// exposed without the GUI's asynchronous state machine.
+pub(crate) fn resolve_once(
+    name: &str,
+    previous: Option<&Candidate>,
+) -> Result<Candidate, String> {
+    let canonical_name = canonical(name).ok_or("Not a valid ENS name.")?;
+    let config = Config::read()?;
+    let request = if let Some(c) = previous {
+        serde_json::json!({"action": "recheck", "candidate": c})
+    } else {
+        serde_json::json!({"action": "lookup", "name": canonical_name})
+    };
+    let request = serde_json::to_vec(&request).map_err(|_| "Invalid ENS request.")?;
+    let cancel = AtomicBool::new(false);
+    let bytes = run(config, request, &cancel)?;
+    decode_reply(&bytes, &canonical_name, previous)
+}
+
+/// Resolve, then re-check the same name before a caller may use the
+/// destination. This is the same two-call discipline the classic send path
+/// uses and refuses a changed recipient or a backwards block.
+pub(crate) fn resolve_with_recheck(name: &str) -> Result<Candidate, String> {
+    let first = resolve_once(name, None)?;
+    resolve_once(name, Some(&first))
+}
+
 // NOTE: the shared ENS rules now live in `crate::ens_resolver`, which is
 // the copy BOTH wallets implement. This module keeps its own `validate`
 // for the GUI's in-flight candidate (it also carries the GUI's block
@@ -403,4 +433,64 @@ mod tests {
         assert!(canonical("xn--foo.eth").is_none());
         assert!(!valid_block("001"));
     }
+    static ENS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mock_bridge(dir: &crate::testsupport::TestDir, changed: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+        let node = dir.path().join("node");
+        let bridge = dir.path().join("ens-desktop.mjs");
+        let c = fixture();
+        let ok = serde_json::to_string(&serde_json::json!({"ok": true, "candidate": c})).unwrap();
+        let mut bad = c.clone();
+        bad.block_number = "122".into();
+        let changed_json = serde_json::to_string(&serde_json::json!({"ok": true, "candidate": bad})).unwrap();
+        let script = if changed {
+            format!("#!/bin/sh\nreq=$(cat)\ncase \"$req\" in *recheck*) printf '%s' '{}';; *) printf '%s' '{}';; esac\n", changed_json, ok)
+        } else {
+            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{}'\n", ok)
+        };
+        std::fs::write(&node, script).unwrap();
+        std::fs::write(&bridge, b"// fixture\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (node, bridge)
+    }
+
+    #[test]
+    fn resolve_once_uses_the_configured_bridge_and_validates_the_reply() {
+        let _guard = ENS_ENV_LOCK.lock().unwrap();
+        let dir = crate::testsupport::test_dir("ens-resolve-once");
+        let (node, bridge) = mock_bridge(&dir, false);
+        let old = ["TRI_ENS_NODE", "TRI_ENS_BRIDGE", "TRI_ENS_RPC_URL"];
+        let prev: Vec<_> = old.iter().map(|k| std::env::var_os(k)).collect();
+        std::env::set_var("TRI_ENS_NODE", &node);
+        std::env::set_var("TRI_ENS_BRIDGE", &bridge);
+        std::env::set_var("TRI_ENS_RPC_URL", "https://127.0.0.1:1/");
+        let got = resolve_once("example.eth", None).unwrap();
+        assert_eq!(got.address, fixture().address);
+        assert_eq!(got.name, "example.eth");
+        for (k, v) in old.iter().zip(prev) {
+            match v { Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k) }
+        }
+    }
+
+    #[test]
+    fn resolve_once_recheck_rejects_a_changed_candidate() {
+        let _guard = ENS_ENV_LOCK.lock().unwrap();
+        let dir = crate::testsupport::test_dir("ens-resolve-recheck");
+        let (node, bridge) = mock_bridge(&dir, true);
+        let old = ["TRI_ENS_NODE", "TRI_ENS_BRIDGE", "TRI_ENS_RPC_URL"];
+        let prev: Vec<_> = old.iter().map(|k| std::env::var_os(k)).collect();
+        std::env::set_var("TRI_ENS_NODE", &node);
+        std::env::set_var("TRI_ENS_BRIDGE", &bridge);
+        std::env::set_var("TRI_ENS_RPC_URL", "https://127.0.0.1:1/");
+        let first = fixture();
+        assert!(resolve_once("example.eth", Some(&first)).is_err());
+        for (k, v) in old.iter().zip(prev) {
+            match v { Some(v) => std::env::set_var(k, v), None => std::env::remove_var(k) }
+        }
+    }
+
 }
