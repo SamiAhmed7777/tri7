@@ -4934,7 +4934,7 @@ fn handshake(
         addr_you,
         addr_me: addr_me.clone(),
         nonce,
-        user_agent: "/tri7:7.0.0/".into(),
+        user_agent: crate::rpc::TRI7_SUBVERSION.into(),
         start_height: our_height as i32,
     };
     sess.send("version", &tri7_core::p2p::encode_version(&vp), stats)?;
@@ -22482,7 +22482,7 @@ fn accept_handshake(
         addr_you,
         addr_me,
         nonce,
-        user_agent: "/tri7:7.0.0/".into(),
+        user_agent: crate::rpc::TRI7_SUBVERSION.into(),
         start_height: our_height as i32,
     };
     sess.send("version", &tri7_core::p2p::encode_version(&vp), stats)?;
@@ -22958,7 +22958,7 @@ fn finish(cfg: &Config, st: &ChainState, stats: &Stats, rpc: &Rpc, code: i32, no
             "outbound_targets": cfg.peers.iter().map(|t| t.endpoint()).collect::<Vec<_>>(),
             "listen": cfg.listen_port.map(|p| format!("{}:{}", cfg.listen_bind, p)),
             "protocol_version": tri7_core::p2p::PROTOCOL_VERSION,
-            "user_agent": "/tri7:7.0.0/",
+            "user_agent": crate::rpc::TRI7_SUBVERSION,
         },
         "messages": stats_json(stats),
     });
@@ -30810,7 +30810,7 @@ addnode=host:notaport
             onion_reply_attempted: false,
             transport: Transport::I2p,
             version: 70206,
-            subver: "/tri7:7.0.0/".into(),
+            subver: crate::rpc::TRI7_SUBVERSION.into(),
             start_height: 0,
             claimed_tip: None,
             msgs_in: 0,
@@ -30902,7 +30902,7 @@ addnode=host:notaport
             onion_reply_attempted: false,
             transport: Transport::Tor,
             version: 70206,
-            subver: "/tri7:7.0.0/".into(),
+            subver: crate::rpc::TRI7_SUBVERSION.into(),
             start_height: 0,
             claimed_tip: None,
             msgs_in: 0,

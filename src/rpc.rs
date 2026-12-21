@@ -61,7 +61,14 @@ use crate::p2p::internal_to_display;
 
 /// tri7's own RPC version marker (daemon-replacement build, phase 5b).
 pub const TRI7_RPC_VERSION: i64 = 70000;
-pub const TRI7_SUBVERSION: &str = "/tri7:7.0.0/";
+/// The daemon's user agent: "/tri7:<version>/".
+///
+/// It is derived from the CRATE's version, not written out. A hardcoded
+/// version here is a trap: the daemon would report a version it is not
+/// running, so every version audit would read "7.0.0" no matter what
+/// was deployed - which is exactly what the 2026-12-20 fleet survey
+/// found on every single node.
+pub const TRI7_SUBVERSION: &str = concat!("/tri7:", env!("CARGO_PKG_VERSION"), "/");
 /// Wire protocol version tri7 speaks (p2p.rs PROTOCOL_VERSION).
 pub const TRI7_PROTOCOL_VERSION: i64 = 70206;
 /// Default request cap: 1 MB (task requirement).
