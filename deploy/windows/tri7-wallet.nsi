@@ -80,6 +80,13 @@ Section "Install"
   ; disk (the GUI ignores them — harmless); the uninstaller removes them.
   File "${EXEDIR}\tri7_wallet_gui.exe"
 
+  ; The TUF trust root ships INSIDE the install, next to the exe, at
+  ; exactly the path the updater looks for (default_trust_root_path() ->
+  ; <exe dir>/trust/tri7-update-root.json). Without it the client has no
+  ; authenticated source and the updater stays INACTIVE.
+  SetOutPath "$INSTDIR\bin\trust"
+  File /oname=tri7-update-root.json "${EXEDIR}\tri7-update-root.json"
+
   ; Tor — the wallet SHIPS the REAL tor daemon (Sami 2026-11-11: "I want
   ; tor Fully integrated into the wallet so that it should work on the
   ; laptop as well"). CI fetches the PINNED Tor Expert Bundle with a
