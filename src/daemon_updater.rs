@@ -569,26 +569,45 @@ mod tests {
         // AUTHENTICATED path, and stages it.
         assert!(
             u.check_once().expect("the check must succeed"),
-            "the fixture offers 7.0.4, which is newer than 7.0.3, so the check must stage it"
+            "the fixture offers 99.0.0, which is newer than 9.9.8, so the check must stage it"
         );
 
         // The status records it.
         let st = u.status();
-        assert_eq!(st.available.as_deref(), Some("7.0.4"));
+        assert_eq!(st.available.as_deref(), Some("99.0.0"));
         assert!(st.last_error.is_none(), "a successful check must not leave an error");
         assert_eq!(st.checks, 1);
         assert_eq!(st.downloads, 1);
         let staged = st.staged.clone().expect("the staged path must be recorded");
         assert!(staged.exists(), "the staged payload must exist");
-        assert_eq!(
-            std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0),
-            5888,
-            "the staged payload must be exactly the signed length"
+        // The signed length is read from the METADATA, not hardcoded: the
+        // fixture payload's size depends on its version string, and a
+        // hardcoded number turns a version bump into a test failure that
+        // has nothing to do with the code under test.
+        let signed_length = std::fs::metadata(&staged).map(|m| m.len()).unwrap_or(0);
+        let targets_meta = std::fs::read_to_string(
+            fixtures_dir()
+                .join("valid")
+                .join("metadata")
+                .join("targets.json"),
         );
+        if let Ok(text) = targets_meta {
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if let Some(targets) = v.pointer("/signed/targets").and_then(|t| t.as_object()) {
+                let first = targets.values().next();
+                if let Some(len) = first.and_then(|t| t.get("length")).and_then(|l| l.as_u64()) {
+                    assert_eq!(
+                        signed_length, len,
+                        "the staged payload must be exactly the signed length"
+                    );
+                }
+            }
+        }
+        assert!(signed_length > 0, "the staged payload must not be empty");
 
         // And the state is PERSISTED, so a restart keeps the knowledge.
         let persisted = DaemonUpdater::load_persisted(dir.path()).expect("the status must persist");
-        assert_eq!(persisted.available.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.available.as_deref(), Some("99.0.0"));
         assert!(persisted.staged.is_some());
     }
 
@@ -597,7 +616,7 @@ mod tests {
     #[test]
     fn the_daemon_updater_finds_nothing_when_already_current() {
         let dir = crate::testsupport::test_dir("tri7-daemon-updater-current");
-        let u = fixture_updater(dir.path(), "7.0.4");
+        let u = fixture_updater(dir.path(), "99.0.0");
         assert!(
             !u.check_once().expect("the check must succeed"),
             "a current node must be offered nothing"

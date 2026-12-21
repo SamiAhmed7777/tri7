@@ -130,6 +130,61 @@ fn the_real_client_accepts_a_repository_from_the_real_publisher() {
     assert!(digest.is_ok(), "the payload must satisfy the signed digest");
 }
 
+/// Publishing a SECOND release must NOT change the trust root's
+/// fingerprint.
+///
+/// This is a regression test for a real defect: the publisher used to
+/// mint a NEW root on every publish, which is an implicit root ROTATION.
+/// A node that pins the old root would then reject the whole repository -
+/// and the fingerprint an installer pins would no longer match the served
+/// file. The root must therefore be REUSED, byte-identically.
+#[test]
+fn publishing_again_does_not_change_the_trust_root() {
+    let (Some(pubdir), Some(py), Some(keys)) = (publisher_dir(), publisher_python(), key_store())
+    else {
+        eprintln!("SKIP: the publisher (or its key store) is not present here");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!(
+        "tri7-publisher-root-stability-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = dir.join("repo");
+    let artifact = dir.join("artifact.bin");
+    std::fs::write(&artifact, [0x7f, b'E', b'L', b'F'].to_vec().repeat(64)).unwrap();
+
+    let publish = |version: &str| {
+        let out = Command::new(&py)
+            .arg(pubdir.join("publish.py"))
+            .arg("--key-store")
+            .arg(&keys)
+            .arg("--out")
+            .arg(&repo)
+            .arg("--artifact")
+            .arg(format!("{version}:linux-x64:portable:{}", artifact.display()))
+            .output()
+            .expect("the publisher must run");
+        assert!(
+            out.status.success(),
+            "the publisher failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read(repo.join("metadata").join("root.json")).expect("the root must be written")
+    };
+
+    let first = publish("9.9.9");
+    let second = publish("9.9.10");
+    assert_eq!(
+        first, second,
+        "the trust root must be byte-identical across publishes: a changed root is \
+         an implicit root rotation, and every node that pins the old one would \
+         reject the repository"
+    );
+}
+
 /// The publisher must REFUSE to publish a target whose custom block the
 /// client would reject - the two must agree on the shape.
 #[test]

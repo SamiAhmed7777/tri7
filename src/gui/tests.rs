@@ -2209,14 +2209,14 @@ fn updater_banner_line_pins_the_offered_jump() {
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
     st.updater.flavor_override = Some(crate::updater::UpdateFlavor::WindowsInstaller);
     st.updater.request_check().unwrap();
-    let rel = upd_release("7.0.4", 12_345_678);
+    let rel = upd_release("99.0.0", 12_345_678);
     st.updater.handle_event(UpdateEvent::Checked(Ok(
         crate::updater::CheckResult::Available(rel),
     )));
     assert_eq!(st.updater.phase, UpdatePhase::Available);
     assert_eq!(
         st.updater_banner_line().as_deref(),
-        Some("Cryptographic Triangles 7.0.4 available")
+        Some("Cryptographic Triangles 99.0.0 available")
     );
     // download refused while a broadcast is in flight — banner stays honest
     st.broadcast.busy = true;
@@ -2251,13 +2251,13 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     let fixture_payload = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/update_tuf/fixtures/tri7/valid/targets")
-            .join("tri7-7.0.4-windows-x64-installer.bin"),
+            .join("tri7-99.0.0-windows-x64-installer.bin"),
     )
     .unwrap();
     let sha = crate::updater::sha256_hex(&fixture_payload);
     let rel = crate::updater::Release {
-        version: Version::parse("7.0.4").unwrap(),
-        target_name: "tri7-7.0.4-windows-x64-installer.bin".into(),
+        version: Version::parse("99.0.0").unwrap(),
+        target_name: "tri7-99.0.0-windows-x64-installer.bin".into(),
         length: fixture_payload.len() as u64,
         sha256: sha.clone(),
         product: "tri7".into(),

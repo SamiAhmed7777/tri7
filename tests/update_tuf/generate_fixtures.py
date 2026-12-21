@@ -152,7 +152,16 @@ def main():
 
     specs = {
         "tri7": {
-            "version": "7.0.4",
+            # The fixture version MUST be NEWER than the crate's own
+            # version, because the state machine compares the offered
+            # release against CARGO_PKG_VERSION. When the crate reached
+            # 7.0.4 the fixture's 7.0.4 stopped being newer and five
+            # tests failed with "UpToDate".
+            #
+            # 99.0.0 is a deliberate sentinel: it is ahead of every
+            # version the project will realistically ship, so the
+            # fixture never has to be regenerated for a version bump.
+            "version": "99.0.0",
             "seed": 10,
             "pkgs": [
                 ("windows-x64", "portable"),
