@@ -3,6 +3,13 @@ name: CI
 on:
   push:
     branches: [master, main]
+    # TAGS TOO. The release assets have to be BUILT for the exact tag
+    # that is being released, and release-publish.yml downloads the
+    # artifacts of this workflow for that tag. Before this, the CI only
+    # ran on branch pushes, so a tag push produced a release with no
+    # assets at all and every published release had been assembled by
+    # hand.
+    tags: ['v*']
   pull_request:
     paths-ignore:
       - '**.md'
