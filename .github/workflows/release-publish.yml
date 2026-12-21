@@ -60,16 +60,72 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "publishing $VERSION"
 
+      - name: Find the CI run that built this tag's assets
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The artifacts belong to the CI run for THIS tag. Without
+          # finding it, `download-artifact` would look at THIS run - which
+          # has no artifacts - and publish an empty release. (That is
+          # exactly what happened on the first attempt: "Total of 0
+          # artifact(s) downloaded".)
+          RUN=""
+          for i in $(seq 1 60); do
+            RUN=$(gh api "repos/${{ github.repository }}/actions/runs?branch=${TAG}&event=push&per_page=20" \
+              --jq '[.workflow_runs[] | select(.name == "CI" and .head_branch == env.TAG)]
+                    | sort_by(.created_at) | last | .id // empty' 2>/dev/null || true)
+            if [ -n "$RUN" ]; then break; fi
+            echo "  waiting for the CI run for $TAG (attempt $i)"
+            sleep 20
+          done
+          if [ -z "$RUN" ]; then
+            echo "::error::no CI run found for $TAG"
+            exit 1
+          fi
+          echo "run_id=$RUN" >> "$GITHUB_OUTPUT"
+          echo "the CI run for $TAG is $RUN"
+
+      - name: Wait for that CI run to finish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ steps.ci.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 90); do
+            S=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN" --jq '.status')
+            C=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN" --jq '.conclusion // ""')
+            echo "  [$i] the CI run is $S $C"
+            if [ "$S" = "completed" ]; then
+              if [ "$C" != "success" ]; then
+                echo "::error::the CI run for this tag did not succeed ($C) - not publishing"
+                exit 1
+              fi
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::timed out waiting for the CI run"
+          exit 1
+
       - name: Download the artifacts built for this tag
         uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: 'CryptographicTriangles-*'
           merge-multiple: true
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: List what was downloaded
         run: |
           set -euo pipefail
+          if [ ! -d dist ]; then
+            echo "::error::no artifacts were downloaded for this tag"
+            exit 1
+          fi
           find dist -type f | sed 's/^/  /'
           echo "--- the SHA256SUMS ---"
           cat dist/SHA256SUMS 2>/dev/null | sed 's/^/  /' || echo "  (none)"
