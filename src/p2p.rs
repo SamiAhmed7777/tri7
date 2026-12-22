@@ -78,7 +78,18 @@ fn push_compact_size(w: &mut Vec<u8>, n: u64) {
 // Frame encode / decode
 // ---------------------------------------------------------------------------
 /// Build one wire message: header + payload (net.h BeginMessage/EndMessage).
+/// Uses the active network's magic (mainnet unless `--testnet` selected it).
 pub fn encode_message(command: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+    encode_message_with_magic(command, payload, crate::network::active().magic())
+}
+
+/// Build one wire message with an explicit magic (tests / fixture tooling
+/// that must not depend on the process-wide network).
+pub fn encode_message_with_magic(
+    command: &str,
+    payload: &[u8],
+    magic: [u8; 4],
+) -> Result<Vec<u8>, String> {
     let cb = command.as_bytes();
     if cb.is_empty() || cb.len() > 12 {
         return Err(format!("command {:?} must be 1..=12 bytes", command));
@@ -95,7 +106,7 @@ pub fn encode_message(command: &str, payload: &[u8]) -> Result<Vec<u8>, String> 
         return Err(format!("payload too large: {}", payload.len()));
     }
     let mut out = Vec::with_capacity(HEADER_SIZE + payload.len());
-    out.extend_from_slice(&MAGIC); // 0..4
+    out.extend_from_slice(&magic); // 0..4
     out.extend_from_slice(cb); // 4..4+cmd
     out.resize(4 + 12, 0); // pad command field to offset 16
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // 16..20
@@ -115,11 +126,25 @@ pub struct RawMessage {
 /// matching ProcessMessages' "INVALID MESSAGESTART" behavior).
 pub struct MessageDecoder {
     buf: Vec<u8>,
+    /// Expected framing magic. Captured from the active network at
+    /// construction (mainnet unless the node was started with `--testnet`).
+    magic: [u8; 4],
 }
 
 impl MessageDecoder {
     pub fn new() -> Self {
-        MessageDecoder { buf: Vec::new() }
+        MessageDecoder {
+            buf: Vec::new(),
+            magic: crate::network::active().magic(),
+        }
+    }
+
+    /// Decoder pinned to an explicit magic (tests / fixture tooling).
+    pub fn with_magic(magic: [u8; 4]) -> Self {
+        MessageDecoder {
+            buf: Vec::new(),
+            magic,
+        }
     }
 
     /// Buffer cap: one max-size message plus slack. Beyond that the peer is
@@ -136,11 +161,11 @@ impl MessageDecoder {
             if self.buf.len() < HEADER_SIZE {
                 break;
             }
-            if self.buf[0..4] != MAGIC {
+            if self.buf[0..4] != self.magic {
                 return Err(format!(
                     "bad magic {:02x?} (want {:02x?})",
                     &self.buf[0..4],
-                    MAGIC
+                    self.magic
                 ));
             }
             // CMessageHeader::IsValid() command rule (protocol.cpp:46-64):
@@ -1002,6 +1027,22 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testnet_magic_roundtrips_and_mainnet_decoder_rejects_it() {
+        use crate::network::{MAINNET_MAGIC, TESTNET_MAGIC};
+        let frame = encode_message_with_magic("version", b"abc", TESTNET_MAGIC).unwrap();
+        assert_eq!(&frame[0..4], &TESTNET_MAGIC);
+        let mut dec = MessageDecoder::with_magic(TESTNET_MAGIC);
+        let msgs = dec.feed(&frame).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].command, "version");
+        assert_eq!(msgs[0].payload, b"abc");
+        // A mainnet decoder must reject the testnet frame (bad magic).
+        let mut main_dec = MessageDecoder::with_magic(MAINNET_MAGIC);
+        let err = main_dec.feed(&frame).unwrap_err();
+        assert!(err.contains("bad magic"), "got: {err}");
+    }
 
     #[test]
     fn twelve_byte_full_command_accepted() {

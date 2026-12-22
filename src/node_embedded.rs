@@ -3458,6 +3458,72 @@ struct PeerTarget {
     transport: Transport,
 }
 
+/// True when `host` is an IP literal inside a loopback range (127.0.0.0/8 or
+/// ::1). Hostnames are never treated as loopback here: resolving one would
+/// make the clearnet policy depend on DNS.
+fn is_loopback_host(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// Mainnet: never (Tor/I2P native). Testnet fixture: loopback literals only.
+fn clearnet_target_allowed(host: &str, testnet: bool) -> bool {
+    testnet && is_loopback_host(host)
+}
+
+/// A `--testnet` fixture state directory must be empty (or not exist yet):
+/// any entry at all — tipstate.json, blk0001.dat, wallet.dat, an index, a
+/// lock — means the directory may hold mainnet state, so the fixture refuses
+/// to reuse it. Missing directory counts as fresh (it is created later).
+fn state_dir_is_fresh(dir: &std::path::Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        // Only a missing directory counts as fresh.  Anything else that
+        // fails read_dir — an existing regular file at that path, a
+        // permission error — is refused (fail closed).
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// TESTNET FIXTURE post-processing (see `parse_args`): default port, loopback
+/// listener, and a peer list restricted to loopback clearnet targets (the
+/// mainnet onion/i2p seed floor is never added on this path — `parse_args`
+/// only calls `augment_default_seeds` in its `else` branch).
+fn finalize_testnet_fixture(
+    cfg: &mut Config,
+    explicit_peers: bool,
+    listen_port_set: bool,
+    listen_bind_set: bool,
+) {
+    if !state_dir_is_fresh(&cfg.state_dir) {
+        die(
+            EXIT_USAGE,
+            "--testnet requires a fresh (empty) --state-dir (existing state present)",
+        );
+    }
+    if !listen_port_set {
+        cfg.listen_port = Some(crate::network::TESTNET_PORT);
+    }
+    // Fixture listener is loopback-only (never a public/LAN bind).
+    if listen_bind_set && !is_loopback_host(&cfg.listen_bind) {
+        die(
+            EXIT_USAGE,
+            "--testnet requires a loopback --listen-bind (fixture is peer-isolated)",
+        );
+    }
+    cfg.listen_bind = "127.0.0.1".into();
+    // Drop any mainnet default/seed target: the fixture dials only what the
+    // operator passed explicitly, and only on loopback.
+    if !explicit_peers {
+        cfg.peers.clear();
+    }
+    cfg.peers.retain(|p| {
+        p.transport == Transport::Clearnet && is_loopback_host(&p.host)
+    });
+}
+
 impl PeerTarget {
     fn parse(
         spec: &str,
@@ -3477,6 +3543,13 @@ impl PeerTarget {
             (Some(socks_default.clone()), Transport::Tor)
         } else if host.ends_with(".b32.i2p") || host.ends_with(".i2p") {
             (Some(i2p_socks.clone()), Transport::I2p)
+        } else if clearnet_target_allowed(host, crate::network::active().is_testnet()) {
+            // TESTNET FIXTURE ONLY: a loopback IP literal is allowed when the
+            // process was started with --testnet (peer-isolated disposable
+            // fixture against `trianglesd -testnet`). Mainnet keeps the
+            // Tor/I2P native refusal below, and non-loopback clearnet is
+            // refused in BOTH networks.
+            (None, Transport::Clearnet)
         } else {
             // TOR/I2P NATIVE: reject a clearnet peer target. The classic
             // does exactly this in ConnectNode ("REJECTED clearnet
@@ -3507,6 +3580,9 @@ impl PeerTarget {
 #[derive(Clone)]
 struct Config {
     no_proxy: bool,
+    /// --testnet: disposable fixture network (classic testnet magic/port,
+    /// loopback-only peers, never mainnet seeds). Default false = mainnet.
+    testnet: bool,
     /// outbound attach targets, tried in rotation starting after the last
     /// successful one (multi-target attach with fallback)
     peers: Vec<PeerTarget>,
@@ -3587,7 +3663,7 @@ struct Config {
 fn usage() -> ! {
     eprintln!(
         "usage: follow_tip [--daemon HOST:PORT[,...]] [--onion HOST:PORT] [--socks IP:PORT]\n\
-         [--listen-bind ADDR] [--listen-port N] [--no-listen] [--static]\n\
+         [--listen-bind ADDR] [--listen-port N] [--no-listen] [--static]\n         [--testnet] (disposable fixture: classic testnet magic, port 24111,\n         loopback peers only, fresh --state-dir required)\n\
          [--rpc-port N] [--conf PATH] [--archive PATH] [--state-dir DIR]\n\
          [--seconds N] [--backfill N] [--backfill-blocks N] [--reseed]\n\
          [--forever] [--status] [--max-write-age SECS] [--summary PATH]\n\
@@ -3760,6 +3836,7 @@ fn augment_default_seeds(cfg: &mut Config) {
 
 fn parse_args(argv: &[String]) -> Config {
     let mut cfg = Config {
+        testnet: false,
         peers: vec![PeerTarget {
             host: "127.0.0.1".into(),
             port: 24113,
@@ -3813,8 +3890,18 @@ fn parse_args(argv: &[String]) -> Config {
     cfg.wallet_utxos_path = cfg.state_dir.join("wallet_utxos.json");
     cfg.index_dir = cfg.state_dir.join("index");
     let args: Vec<String> = argv.to_vec();
+    // Prescan: --testnet must select the network BEFORE any peer target is
+    // parsed, or a loopback fixture target is refused as clearnet (the
+    // peer-target policy reads network::active()).
+    if args.iter().any(|a| a == "--testnet")
+        && crate::network::set_active(crate::network::Network::Testnet).is_err()
+    {
+        die(EXIT_USAGE, "network already selected in this process");
+    }
     let mut i = 0;
     let mut explicit_peers = false; // first --daemon/--onion replaces the default
+    let mut listen_port_set = false; // --listen-port given explicitly
+    let mut listen_bind_set = false; // --listen-bind given explicitly
     let mut socks_from_argv = false; // --socks overrides the conf socks= line
     while i < args.len() {
         let need = |i: &mut usize, args: &[String]| -> String {
@@ -3903,11 +3990,16 @@ fn parse_args(argv: &[String]) -> Config {
                 cfg.stake_tick_secs = need(&mut i, &args).parse().unwrap_or_else(|_| usage())
             }
             "--wallet" => cfg.wallet_path = Some(PathBuf::from(need(&mut i, &args))),
-            "--listen-bind" => cfg.listen_bind = need(&mut i, &args),
+            "--listen-bind" => {
+                cfg.listen_bind = need(&mut i, &args);
+                listen_bind_set = true;
+            }
             "--listen-port" => {
-                cfg.listen_port = Some(need(&mut i, &args).parse().unwrap_or_else(|_| usage()))
+                cfg.listen_port = Some(need(&mut i, &args).parse().unwrap_or_else(|_| usage()));
+                listen_port_set = true;
             }
             "--no-listen" => cfg.listen_port = None,
+            "--testnet" => cfg.testnet = true,
             "--static" => cfg.static_mode = true,
             "--peer-quiet-secs" => {
                 cfg.peer_quiet_secs = need(&mut i, &args).parse().unwrap_or_else(|_| usage())
@@ -4045,9 +4137,22 @@ fn parse_args(argv: &[String]) -> Config {
         }
     }
     cfg.explicit_peers = explicit_peers;
-    // HIGH-5: the fleet seed floor rides EVERY boot — appended after the
-    // operator's own targets (augment, never replace), deduped by endpoint.
-    augment_default_seeds(&mut cfg);
+    if cfg.testnet {
+        // TESTNET FIXTURE (--testnet): classic testnet framing magic and
+        // default port, peer-isolated (loopback clearnet targets only, never
+        // the mainnet onion/i2p seeds), and an empty state directory so a
+        // testnet node can never touch mainnet chain state.
+        if crate::network::set_active(crate::network::Network::Testnet).is_err() {
+            die(EXIT_USAGE, "network already selected in this process");
+        }
+        finalize_testnet_fixture(&mut cfg, explicit_peers, listen_port_set, listen_bind_set);
+    } else {
+        // HIGH-5: the fleet seed floor rides EVERY boot — appended after the
+        // operator's own targets (augment, never replace), deduped by
+        // endpoint.  Mainnet only: the testnet fixture branch above never
+        // reaches this line, so no mainnet seed can leak into a fixture.
+        augment_default_seeds(&mut cfg);
+    }
     cfg
 }
 
@@ -24780,6 +24885,93 @@ mod tests {
         assert!(e.contains("clearnet"), "got: {e}");
     }
 
+    /// --testnet fixture policy: loopback clearnet targets are allowed ONLY
+    /// in testnet mode; mainnet (the default) keeps refusing every clearnet
+    /// target, and non-loopback clearnet is refused in both networks.
+    #[test]
+    fn testnet_fixture_allows_only_loopback_clearnet() {
+        assert!(clearnet_target_allowed("127.0.0.1", true));
+        assert!(clearnet_target_allowed("127.5.5.5", true));
+        assert!(clearnet_target_allowed("::1", true));
+        // mainnet: never
+        assert!(!clearnet_target_allowed("127.0.0.1", false));
+        // non-loopback clearnet: refused even on testnet
+        assert!(!clearnet_target_allowed("100.85.236.10", true));
+        assert!(!clearnet_target_allowed("example.com", true));
+        assert!(!clearnet_target_allowed("localhost", true));
+        // and the active network defaults to mainnet, so PeerTarget::parse
+        // keeps its existing refusal (pinned above)
+        assert!(!crate::network::active().is_testnet());
+    }
+
+    /// A --testnet fixture must never reuse a state directory that already
+    /// holds anything (mainnet tipstate/blk files, a wallet, an index, ...).
+    #[test]
+    fn testnet_fixture_requires_empty_state_dir() {
+        let dir = crate::testsupport::test_dir("testnetfresh");
+        // missing directory counts as fresh
+        assert!(state_dir_is_fresh(&dir.join("does-not-exist")));
+        // an existing empty directory is fresh
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(state_dir_is_fresh(&dir));
+        // any file at all makes it non-fresh — not just tipstate.json / blk0001.dat
+        for name in ["tipstate.json", "blk0001.dat", "wallet.dat", "index.dat"] {
+            let f = dir.join(name);
+            std::fs::write(&f, b"x").unwrap();
+            assert!(
+                !state_dir_is_fresh(&dir),
+                "state dir with {} must not be reused by --testnet",
+                name
+            );
+            std::fs::remove_file(&f).unwrap();
+        }
+        // a subdirectory alone is also enough to refuse
+        std::fs::create_dir_all(dir.join("blocks")).unwrap();
+        assert!(!state_dir_is_fresh(&dir));
+        // an existing regular FILE at the state-dir path is refused (fail closed)
+        let file_path = dir.join("not-a-dir");
+        std::fs::write(&file_path, b"x").unwrap();
+        assert!(!state_dir_is_fresh(&file_path));
+    }
+
+    /// `--testnet` must never pick up the mainnet onion/i2p seed floor: the
+    /// fixture post-processing keeps loopback clearnet targets only, and
+    /// parse_args only calls augment_default_seeds on the mainnet branch.
+    #[test]
+    fn testnet_fixture_drops_mainnet_seed_floor() {
+        let dir = crate::testsupport::test_dir("testnetseeds");
+        let fresh = dir.join("fresh-state");
+        // mainnet parse with no explicit peer: the seed floor comes from
+        // augment_default_seeds (a clearnet --daemon target would be refused
+        // on mainnet, which is a different guard).
+        let argv = vec![
+            "--state-dir".to_string(),
+            fresh.display().to_string(),
+        ];
+        let mut cfg = parse_args(&argv);
+        assert!(!cfg.testnet);
+        // mainnet really does carry the seed floor
+        assert!(
+            cfg.peers.iter().any(|p| p.transport == Transport::Tor),
+            "mainnet parse must add the onion seed floor"
+        );
+        // now run the testnet post-processing on the same config
+        cfg.testnet = true;
+        finalize_testnet_fixture(&mut cfg, true, false, false);
+        assert!(
+            cfg.peers.iter().all(|p| p.transport == Transport::Clearnet
+                && is_loopback_host(&p.host)),
+            "testnet fixture must keep loopback clearnet peers only: {:?}",
+            cfg.peers
+        );
+        assert!(
+            !cfg.peers.iter().any(|p| p.transport != Transport::Clearnet),
+            "no onion/i2p seed may survive into a testnet fixture"
+        );
+        assert_eq!(cfg.listen_bind, "127.0.0.1");
+        assert_eq!(cfg.listen_port, Some(crate::network::TESTNET_PORT));
+    }
+
     /// conf-file `socks=<ip>:<port>` — the tor SOCKS listener the GUI
     /// supervisor writes when its bundled tor child is live; applies unless
     /// the CLI --socks flag overrides. A conf `addnode=<...>.onion` target
@@ -25751,6 +25943,7 @@ mod tests {
     fn gate_test_cfg() -> Config {
         Config {
             no_proxy: true,
+            testnet: false,
             peers: Vec::new(),
             socks: ("127.0.0.1".into(), 9050),
             listen_bind: "127.0.0.1".into(),
@@ -40552,6 +40745,7 @@ mod maturity_tests {
     fn migration_test_cfg(blocks: &Path, index: &Path) -> Config {
         Config {
             no_proxy: true,
+            testnet: false,
             peers: Vec::new(),
             socks: ("127.0.0.1".into(), 9050),
             listen_bind: "127.0.0.1".into(),

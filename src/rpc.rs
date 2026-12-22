@@ -2976,7 +2976,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "connections": deps.tip.peers(),
                 "proxy": "",
                 "difficulty": difficulty_json(deps),
-                "testnet": false,
+                "testnet": crate::network::active().is_testnet(),
                 "moneysupply": bal.as_ref().map(|b| sats_to_tri(b.supply_sats)),
                 "moneysupply_coverage_height": bal.as_ref().map(|b| b.coverage_height),
                 "balance_coverage_height": total.as_ref().and_then(|t2| t2.coverage_height),
@@ -3381,7 +3381,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 },
                 "search-interval": ops_get("search-interval"),
                 "stakeinterest": 0.33, // COIN_YEAR_REWARD = 33 * CENT (main.h:61)
-                "testnet": false,
+                "testnet": crate::network::active().is_testnet(),
             }))
         }
 
