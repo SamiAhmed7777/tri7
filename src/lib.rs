@@ -26,6 +26,9 @@ pub mod forkchoice;
 pub mod gui;
 pub mod history;
 pub mod i2p_bridge;
+pub mod i2p_health;
+#[cfg(test)]
+pub mod fake_peer;
 pub mod kernel;
 pub mod keytool;
 pub mod legacy;

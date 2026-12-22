@@ -2309,6 +2309,7 @@ impl eframe::App for Tri7App {
                         crate::gui::node_supervisor::DEFAULT_PEER.to_string(),
                         crate::gui::node_supervisor::FALLBACK_PEER.to_string(),
                     ],
+                    self.st.cfg.no_default_seeds,
                 ));
             }
             if let Some(n) = &self.node {

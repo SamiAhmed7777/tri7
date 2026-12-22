@@ -157,6 +157,15 @@ pub struct UiConfig {
     /// Default FALSE: the weld's whole point — double-click starts the node
     /// inside the wallet. Attach is an explicit opt-in (fleet/advanced).
     pub attach_external: bool,
+    /// The operator's way to say "my own peers only": the fleet seed
+    /// floor is NOT appended to the node's peer list.
+    ///
+    /// The seed floor rides every boot by default (`augment_default_seeds`
+    /// in the library's `parse_args`). A private network — or an
+    /// operator who wants a CLOSED set of peers — needs to turn it off,
+    /// and the node daemon has to be told. Forwarded to the daemon as
+    /// `--no-default-seeds`.
+    pub no_default_seeds: bool,
     pub profile_dir: String, // GUI side files (keystore/addressbook/options)
     pub balances_path: String, // phase-1e snapshot (explorer rich list)
     pub explorer_endpoints: Vec<String>, // tried in order; 19112 native first
@@ -188,6 +197,7 @@ impl Default for UiConfig {
                 stake_dryrun_path: format!("{local}\\Tri7Wallet\\stake_dryrun.json"),
                 rpc_addr: Some("127.0.0.1:19114".into()),
                 attach_external: false,
+                no_default_seeds: false,
                 profile_dir: format!("{local}\\Tri7Wallet\\profile"),
                 balances_path: format!("{local}\\Tri7Wallet\\balances.json"),
                 explorer_endpoints: explorer_defaults(),
@@ -201,6 +211,7 @@ impl Default for UiConfig {
                 stake_dryrun_path: "/root/tri7/stake_dryrun.json".into(),
                 rpc_addr: Some("127.0.0.1:19112".into()),
                 attach_external: false,
+                no_default_seeds: false,
                 profile_dir: "/root/.tri7_gui".into(),
                 balances_path: "/root/tri7/balances.json".into(),
                 explorer_endpoints: explorer_defaults(),
