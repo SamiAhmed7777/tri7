@@ -168,7 +168,7 @@ pub fn brand_icon() -> Option<(Vec<u8>, u32)> {
 /// normal way back into the wallet.
 pub fn create_tray() -> Option<TrayIcon> {
     let (rgba, size) = brand_icon()?;
-    TrayIcon::new(rgba, size, "Cryptographic Triangles")
+    TrayIcon::new(rgba, size, "Cryptographic Triangles Tri7")
 }
 
 /// Whether this build/platform has a system tray at all. The Options tab
