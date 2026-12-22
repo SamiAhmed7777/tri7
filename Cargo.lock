@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "tri7-core"
-version = "7.0.3"
+version = "7.0.4"
 dependencies = [
  "aes",
  "arboard",

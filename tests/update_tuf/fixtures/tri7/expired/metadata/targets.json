@@ -2,7 +2,7 @@
  "signatures": [
   {
    "keyid": "48fb161d03445e4d97155a96ee648f3af8dfe3ad562c76e582dd665b42eb913b",
-   "sig": "7c71bcd3bb09e84e82f2e1cededcc915f55ae1d2dabbb926655bfa9401b0169465b2d317de40524689f140e856e47b0da68685ddfcf13bb7dae5faf90a386106"
+   "sig": "53a98ca0bbdd9d776c09195448ca10780f231b340a7183fb126de64e1fc8747203b056972fec51022247837d03eb3ef3d334ad0b991de8fa1cb36369a12f9500"
   }
  ],
  "signed": {
@@ -10,61 +10,61 @@
   "expires": "2020-01-01T00:00:00Z",
   "spec_version": "1.0.31",
   "targets": {
-   "tri7-7.0.4-linux-x64-portable.bin": {
+   "tri7-99.0.0-linux-x64-portable.bin": {
     "custom": {
      "channel": "stable",
      "package": "portable",
      "platform": "linux-x64",
      "product": "tri7",
      "schema": 1,
-     "version": "7.0.4"
+     "version": "99.0.0"
     },
     "hashes": {
-     "sha256": "193dbad5e99856480aa3d36878ef114f4fc2cd17f3eadfd1610ccf5ee3b08e64"
+     "sha256": "a7f830c4baad620836ae9dacfffafb6e89dc73d6dd1371da47cbca03571d05de"
     },
-    "length": 5888
+    "length": 5952
    },
-   "tri7-7.0.4-macos-arm64-portable.bin": {
+   "tri7-99.0.0-macos-arm64-portable.bin": {
     "custom": {
      "channel": "stable",
      "package": "portable",
      "platform": "macos-arm64",
      "product": "tri7",
      "schema": 1,
-     "version": "7.0.4"
+     "version": "99.0.0"
     },
     "hashes": {
-     "sha256": "24937a9598e3baa1388a7d1cb3060b3245f97b6dc2571413eee0519142c7deb5"
+     "sha256": "15772dfb2c13b566760465e081c54d5b03468eccff4c8320c97a25df354e9cea"
     },
-    "length": 6016
+    "length": 6080
    },
-   "tri7-7.0.4-windows-x64-installer.bin": {
+   "tri7-99.0.0-windows-x64-installer.bin": {
     "custom": {
      "channel": "stable",
      "package": "installer",
      "platform": "windows-x64",
      "product": "tri7",
      "schema": 1,
-     "version": "7.0.4"
+     "version": "99.0.0"
     },
     "hashes": {
-     "sha256": "3a8a3f140e74884e3a9997b979563ef813b071c5ceda45e41e8b6bc485bff68b"
+     "sha256": "17a6d8bd90a0db7f06642efadfca0687b1cdcef4971fbcffe9c7b3a030cb9861"
     },
-    "length": 6080
+    "length": 6144
    },
-   "tri7-7.0.4-windows-x64-portable.bin": {
+   "tri7-99.0.0-windows-x64-portable.bin": {
     "custom": {
      "channel": "stable",
      "package": "portable",
      "platform": "windows-x64",
      "product": "tri7",
      "schema": 1,
-     "version": "7.0.4"
+     "version": "99.0.0"
     },
     "hashes": {
-     "sha256": "793cc91ca9d12bd73cfbf3bfa6ee60464c41ae3dcaf629111ae29550bb4b74e1"
+     "sha256": "319b059621585ead6c2e4b3e214077e0a737b943fb58783d47305ca8b255d984"
     },
-    "length": 6016
+    "length": 6080
    }
   },
   "version": 2

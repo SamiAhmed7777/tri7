@@ -1676,16 +1676,16 @@ impl AppState {
             .map(|r| r.version.to_string_short());
         match &self.updater.phase {
             crate::updater::UpdatePhase::Available => {
-                ver.map(|v| format!("Cryptographic Triangles {v} available"))
+                ver.map(|v| format!("Cryptographic Triangles Tri7 {v} available"))
             }
             crate::updater::UpdatePhase::Downloading { received, total } => Some(format!(
-                "Downloading Cryptographic Triangles {} — {}/{} MiB",
+                "Downloading Cryptographic Triangles Tri7 {} — {}/{} MiB",
                 ver.unwrap_or_default(),
                 received / (1024 * 1024),
                 (total / (1024 * 1024)).max(1)
             )),
             crate::updater::UpdatePhase::ReadyToInstall => {
-                ver.map(|v| format!("Cryptographic Triangles {v} downloaded — install to restart"))
+                ver.map(|v| format!("Cryptographic Triangles Tri7 {v} downloaded — install to restart"))
             }
             crate::updater::UpdatePhase::Failed(e) => Some(format!("Update failed: {e}")),
             _ => None,
@@ -1706,7 +1706,7 @@ impl AppState {
             .unwrap_or_default();
         match &self.updater.phase {
             crate::updater::UpdatePhase::Available => format!(
-                "Cryptographic Triangles {} available — checked {}{}",
+                "Cryptographic Triangles Tri7 {} available — checked {}{}",
                 self.updater
                     .release
                     .as_ref()
@@ -3441,7 +3441,7 @@ impl AppState {
             if let Some(delta) =
                 stake_alert_decision(self.notify_last_balance_sats, bal, syncing, enabled)
             {
-                let title = "Coins received — Cryptographic Triangles".to_string();
+                let title = "Coins received — Cryptographic Triangles Tri7".to_string();
                 let text = format!(
                     "+{} TRI received (balance {} TRI)",
                     format_tri(delta),

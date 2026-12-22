@@ -285,6 +285,44 @@ pub fn local_rpc(method: &str, params: &[serde_json::Value]) -> Result<serde_jso
 /// supervisor-provided file the embedded run TEEs its log() lines into
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// The daemon's auto-updater, once the daemon has built it. It is a
+/// OnceLock-with-replacement because the daemon is also run IN-PROCESS by
+/// the GUI, which builds its own updater for the same state dir.
+pub static DAEMON_UPDATER: OnceLock<
+    std::sync::Mutex<Option<std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>>>,
+> = OnceLock::new();
+
+/// Install the daemon's updater so the RPC verbs can find it.
+///
+/// This SETS the slot on first use. A slot that is only ever read is
+/// never populated, and the updater would be invisible to `updatestatus`
+/// even though it was running.
+pub fn install_daemon_updater(
+    updater: std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>,
+) -> Result<(), String> {
+    let slot = DAEMON_UPDATER.get_or_init(|| std::sync::Mutex::new(None));
+    match slot.lock() {
+        Ok(mut guard) => {
+            *guard = Some(updater);
+            Ok(())
+        }
+        // A poisoned lock must not stop the daemon: the updater is a
+        // convenience, not a correctness requirement, and the node has a
+        // chain to serve.
+        Err(_) => {
+            log("updater: the updater slot is poisoned; continuing without it");
+            Err("the updater slot is poisoned".to_string())
+        }
+    }
+}
+
+/// The daemon's updater, if one has been installed.
+pub fn daemon_updater() -> Option<std::sync::Arc<tri7_core::daemon_updater::DaemonUpdater>> {
+    DAEMON_UPDATER
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+}
+
 /// Point the embedded log() TEE at the supervisor's node.log (set once per
 /// process, before run_embedded).
 pub fn set_embedded_log_path(path: &Path) {
@@ -636,7 +674,15 @@ fn iso_from_secs(secs: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, h, mi, s)
 }
 
-fn log(msg: &str) {
+/// The daemon's log line. It goes to stdout (which the systemd unit
+/// captures) and, in an embedded run, is teed to the supervisor's
+/// node.log.
+///
+/// It is PUBLIC so the daemon-side updater (src/daemon_updater.rs) can
+/// report what it is doing through the SAME channel as everything else
+/// the daemon does - an updater that logs somewhere else is an updater
+/// nobody sees.
+pub fn log(msg: &str) {
     println!("[{}] {}", now_iso(), msg);
     // embedded run: TEE the same line to the supervisor's node.log
     if EMBEDDED.load(Ordering::SeqCst) {
@@ -4888,7 +4934,7 @@ fn handshake(
         addr_you,
         addr_me: addr_me.clone(),
         nonce,
-        user_agent: "/tri7:7.0.0/".into(),
+        user_agent: crate::rpc::TRI7_SUBVERSION.into(),
         start_height: our_height as i32,
     };
     sess.send("version", &tri7_core::p2p::encode_version(&vp), stats)?;
@@ -6979,7 +7025,12 @@ fn headers_round(
                 inflight.drain(..excess);
             }
             walk.anchors.push(expect_prev);
-            let excess = walk.anchors.len().saturating_sub(8);
+            // The cap protects against unbounded growth, but it must not
+            // evict an anchor that is still LIVE while keeping spent ones.
+            // Spent anchors are pruned when their segment is accepted (see
+            // below), so the list here only holds live epochs - keep a
+            // comfortable margin above the 8 that used to be needed.
+            let excess = walk.anchors.len().saturating_sub(64);
             if excess > 0 {
                 walk.anchors.drain(..excess);
             }
@@ -7055,6 +7106,22 @@ fn headers_round(
                     }
                     // the live epoch for this cursor is answered
                     inflight.retain(|(_, anchor)| *anchor != expect_prev);
+                    // The anchor we just consumed is SPENT: the cursor has
+                    // moved past it, so a later reply anchored on it is a
+                    // duplicate of a segment we already have, not a
+                    // supersede of a live epoch.
+                    //
+                    // It must be pruned here. `anchors` was capped at 8 but
+                    // never pruned, so spent anchors accumulated: the 9th
+                    // request evicted the OLDEST (still-relevant) one while
+                    // keeping 8 already-consumed ones, and any peer that
+                    // re-served a spent segment was classified DropStale
+                    // forever. The walk then re-requested the same segment,
+                    // got the same stale copy, dropped it again, and the
+                    // from-zero sweep restarted from the beginning - which
+                    // is why samihost's re-seed kept looping instead of
+                    // advancing.
+                    walk.anchors.retain(|a| *a != expect_prev);
                     for hdr in batch {
                         if hdr.prev_hash != expect_prev {
                             return Err(format!(
@@ -13349,6 +13416,11 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // the same accept+announce path as sendrawtransaction.
             "sendtoaddress" => {
                 let to = ps(0).ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+                let to = if crate::ens_resolver::looks_like_a_name(&to) {
+                    resolve_ens_recipient(&to)?
+                } else {
+                    to
+                };
                 let amount_tri = p(1)
                     .and_then(|v| v.as_f64())
                     .ok_or_else(|| (-8, "expected amount parameter".to_string()))?;
@@ -13386,6 +13458,13 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                     if !(amount > 0.0) {
                         return Err((-3, format!("sendmany: amount for {addr} out of range")));
                     }
+                    let resolved;
+                    let addr = if crate::ens_resolver::looks_like_a_name(addr) {
+                        resolved = resolve_ens_recipient(addr)?;
+                        resolved.as_str()
+                    } else {
+                        addr.as_str()
+                    };
                     let payload = tri7_core::address::address_to_payload(addr)
                         .map_err(|e| (-5, format!("Invalid address {addr}: {e}")))?;
                     outs.push(tri7_core::legacy::Vout {
@@ -14751,6 +14830,9 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
             // clearnet fallback); returns {onion, address} after verifying
             // the peer's signed walletaddr.
             "resolveonionaddress" => resolve_onion_address(self, params),
+            "lookupens" => lookup_ens_verb(self, params),
+            "setensname" => set_ens_name_verb(self, params),
+            "listensnames" => list_ens_names_verb(self),
             // disconnectnode <node> — v5 rpcnet.cpp:186: drop the LIVE session
             // by endpoint; unknown endpoint is the legacy error string.
             "disconnectnode" => disconnectnode_verb(self, params),
@@ -17813,6 +17895,29 @@ pub fn main_args(argv: &[String]) -> i32 {
         Ok(l) => l,
         Err(e) => die(EXIT_USAGE, &e),
     };
+    // DAEMON AUTO-UPDATER (2026-12-20): the fleet runs the DAEMON, and
+    // the updater was only ever wired into the GUI - so a fleet node sat on
+    // an old build with nothing noticing. The daemon now runs the same
+    // authenticated TUF check on a timer and STAGES a newer release.
+    //
+    // It does NOT install over a running node: a chain node that replaces
+    // its own binary, or restarts itself mid-block, is a way to lose a
+    // synced chain. The staged payload waits for an explicit restart.
+    //
+    // It is INACTIVE unless a trust root is present next to the binary or
+    // in the state dir: with no authenticated source there is nothing to
+    // check against, and the updater must not fetch anything it cannot
+    // authenticate.
+    let daemon_updater = std::sync::Arc::new(tri7_core::daemon_updater::DaemonUpdater::new(
+        &cfg.state_dir,
+    ));
+    if let Err(e) = install_daemon_updater(std::sync::Arc::clone(&daemon_updater)) {
+        log(&format!("updater: could not be installed: {e}"));
+    }
+    // The checking thread is spawned DIRECTLY. Wrapping it in another
+    // thread and dropping the JoinHandle would detach it silently and
+    // lose the ability to see that it died.
+    let _updater_thread = daemon_updater.spawn();
     // --new-wallet: brand-new wallet with BRAND-NEW keys (never copied) —
     // bootstrap the SQLite TRIw container (the wallet writer opens rw but
     // never creates), then insert freshly generated secrets via add_key.
@@ -21216,6 +21321,130 @@ fn addnode_verb(
     }
 }
 
+/// Resolve and re-check an ENS recipient for the money path. The canonical
+/// name must be the requested name, the candidate's record must decode to the
+/// displayed address (P2PKH only), and the second lookup must agree.
+fn resolve_ens_recipient(raw: &str) -> Result<String, (i64, String)> {
+    let canonical = crate::ens_resolver::canonical(raw)
+        .filter(|c| c == raw)
+        .ok_or_else(|| (-8, "Invalid ENS name".to_string()))?;
+    let c = crate::gui::ens_flow::resolve_with_recheck(&canonical)
+        .map_err(|e| (-8, e))?;
+    if c.name != canonical {
+        return Err((-8, "The resolver returned a different name.".to_string()));
+    }
+    crate::ens_record::validate_send_candidate(
+        &c.record, &c.address, c.chain_id, c.coin_type, false,
+    )
+    .map_err(|e| (-8, e))?;
+    Ok(c.address)
+}
+
+/// `lookupens <address>` — wallet-scoped reverse lookup. The held-address
+/// refusal is local; only a held address with a stored name reaches the
+/// resolver, and the stored name must still forward-resolve to that address.
+fn lookup_ens_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
+    let address = params
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    let m = tri7_core::ens_reverse::lookup_with(&keys, address, |name| {
+        crate::gui::ens_flow::resolve_once(name, None).map(|c| {
+            tri7_core::ens_resolver::Candidate {
+                name: c.name,
+                address: c.address,
+                record: c.record,
+                chain_id: c.chain_id,
+                coin_type: c.coin_type,
+                block_number: c.block_number,
+                block_hash: c.block_hash,
+            }
+        })
+    })
+    .map_err(|e| (-8, e))?;
+    Ok(serde_json::json!({"address": m.address, "name": m.name}))
+}
+
+/// `setensname <address> <name>` — store a wallet-local reverse record only
+/// after the address is held and the name forward-resolves to it.
+fn set_ens_name_verb(
+    adapter: &OpsAdapter,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, String)> {
+    let address = params
+        .get(0)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected address parameter".to_string()))?;
+    let raw = params
+        .get(1)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| (-8, "expected ENS name parameter".to_string()))?;
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    if !tri7_core::ens_reverse::held_addresses(&keys).iter().any(|a| a == address) {
+        return Err((-5, "That address is not held by this wallet.".to_string()));
+    }
+    let canonical = crate::ens_resolver::canonical(raw)
+        .filter(|c| c == raw)
+        .ok_or_else(|| (-8, "Invalid ENS name".to_string()))?;
+    let c = crate::gui::ens_flow::resolve_once(&canonical, None).map_err(|e| (-8, e))?;
+    if c.address != address {
+        return Err((-5, "That ENS name does not resolve to that address.".to_string()));
+    }
+    let path = adapter
+        .wallet_path
+        .clone()
+        .ok_or_else(|| (-1, "no wallet loaded (start the node with --wallet)".to_string()))?;
+    // Serialize the file write and the live-view name update under the same
+    // wallet lock so another RPC cannot observe a half-applied label.
+    let mut wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+    let w = wl.as_mut().ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?;
+    if !tri7_core::ens_reverse::held_addresses(&w.wallet).iter().any(|a| a == address) {
+        return Err((-5, "That address is not held by this wallet.".to_string()));
+    }
+    if let Some((other, _)) = w.wallet.names.iter().find(|(a, l)| l == &canonical && a != address) {
+        return Err((-5, format!("That ENS name is already stored for {other}.")));
+    }
+    let mut wh = tri7_core::wallet::WalletHandle::open_readwrite(&path)
+        .map_err(|e| (-1, format!("open wallet: {e}")))?;
+    wh.set_label(address, &canonical)
+        .map_err(|e| (-1, format!("setensname: {e}")))?;
+    w.wallet.names.retain(|(a, _)| a != address);
+    w.wallet.names.push((address.to_string(), canonical.clone()));
+    Ok(serde_json::json!({"address": address, "name": canonical}))
+}
+
+/// `listensnames` — wallet-local reverse records only.
+fn list_ens_names_verb(adapter: &OpsAdapter) -> Result<serde_json::Value, (i64, String)> {
+    let keys = {
+        let wl = adapter.wl.lock().map_err(|_| (-1, "wallet live view mutex poisoned".to_string()))?;
+        wl.as_ref()
+            .ok_or_else(|| (-1, "wallet live UTXO view not ready yet".to_string()))?
+            .wallet
+            .clone()
+    };
+    let rows: Vec<serde_json::Value> = tri7_core::ens_reverse::list(&keys)
+        .into_iter()
+        .map(|(address, name)| serde_json::json!({"address": address, "name": name}))
+        .collect();
+    Ok(serde_json::Value::Array(rows))
+}
+
 /// `resolveonionaddress <onion>[:port]` — outbound onion recipient lookup
 /// (issue #22 step 2). Dials the .onion peer through the tor SOCKS proxy,
 /// handshakes, asks it for its `walletaddr`, and verifies the signed reply
@@ -22413,7 +22642,7 @@ fn accept_handshake(
         addr_you,
         addr_me,
         nonce,
-        user_agent: "/tri7:7.0.0/".into(),
+        user_agent: crate::rpc::TRI7_SUBVERSION.into(),
         start_height: our_height as i32,
     };
     sess.send("version", &tri7_core::p2p::encode_version(&vp), stats)?;
@@ -22889,7 +23118,7 @@ fn finish(cfg: &Config, st: &ChainState, stats: &Stats, rpc: &Rpc, code: i32, no
             "outbound_targets": cfg.peers.iter().map(|t| t.endpoint()).collect::<Vec<_>>(),
             "listen": cfg.listen_port.map(|p| format!("{}:{}", cfg.listen_bind, p)),
             "protocol_version": tri7_core::p2p::PROTOCOL_VERSION,
-            "user_agent": "/tri7:7.0.0/",
+            "user_agent": crate::rpc::TRI7_SUBVERSION,
         },
         "messages": stats_json(stats),
     });
@@ -30741,7 +30970,7 @@ addnode=host:notaport
             onion_reply_attempted: false,
             transport: Transport::I2p,
             version: 70206,
-            subver: "/tri7:7.0.0/".into(),
+            subver: crate::rpc::TRI7_SUBVERSION.into(),
             start_height: 0,
             claimed_tip: None,
             msgs_in: 0,
@@ -30833,7 +31062,7 @@ addnode=host:notaport
             onion_reply_attempted: false,
             transport: Transport::Tor,
             version: 70206,
-            subver: "/tri7:7.0.0/".into(),
+            subver: crate::rpc::TRI7_SUBVERSION.into(),
             start_height: 0,
             claimed_tip: None,
             msgs_in: 0,

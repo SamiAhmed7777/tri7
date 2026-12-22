@@ -1,0 +1,222 @@
+# release-publish.yml
+#
+# tri7 — Publish the GitHub RELEASE from the CI-built artifacts.
+#
+# THE GAP THIS CLOSES. Before this workflow, the release was made BY
+# HAND: `ci.yml` built the release assets but only ran on BRANCH pushes,
+# and `distribute.yml` consumed them but only ran on TAGS. The two never
+# met, so every published release had been assembled manually — and a
+# tag push alone produced a release with NO assets, while the winget /
+# chocolatey / homebrew / aur jobs sat in "Wait for release artifacts"
+# forever.
+#
+# So: this workflow runs on a TAG, downloads the artifacts that ci.yml
+# built for that exact tag, and publishes them as a GitHub release.
+#
+# It is deliberately separate from ci.yml so that the heavy multi-platform
+# BUILD stays where it is (on branch pushes, where it gates every merge)
+# and the PUBLISH is a small, quick, tag-only job.
+#
+# The tag is also the trigger for trigger-tri-pi-arm64.yml, so the ARM64
+# build and the release happen together.
+
+name: Publish Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (e.g. 7.0.4). Leave blank to use the tag.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish the GitHub release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Resolve the version
+        id: ver
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$DISPATCH_VERSION" ]; then
+            VERSION="$DISPATCH_VERSION"
+          else
+            VERSION="${TAG_NAME#v}"
+          fi
+          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$VERSION' is not a release version (expected X.Y.Z)."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publishing $VERSION"
+
+      - name: Find the CI run that built this tag's assets
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The artifacts belong to the CI run for THIS tag. Without
+          # finding it, `download-artifact` would look at THIS run - which
+          # has no artifacts - and publish an empty release. (That is
+          # exactly what happened on the first attempt: "Total of 0
+          # artifact(s) downloaded".)
+          RUN=""
+          for i in $(seq 1 60); do
+            RUN=$(gh api "repos/${{ github.repository }}/actions/runs?branch=${TAG}&event=push&per_page=20" \
+              --jq '[.workflow_runs[] | select(.name == "CI" and .head_branch == env.TAG)]
+                    | sort_by(.created_at) | last | .id // empty' 2>/dev/null || true)
+            if [ -n "$RUN" ]; then break; fi
+            echo "  waiting for the CI run for $TAG (attempt $i)"
+            sleep 20
+          done
+          if [ -z "$RUN" ]; then
+            echo "::error::no CI run found for $TAG"
+            exit 1
+          fi
+          echo "run_id=$RUN" >> "$GITHUB_OUTPUT"
+          echo "the CI run for $TAG is $RUN"
+
+      - name: Wait for that CI run to finish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ steps.ci.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 90); do
+            S=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN" --jq '.status')
+            C=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN" --jq '.conclusion // ""')
+            echo "  [$i] the CI run is $S $C"
+            if [ "$S" = "completed" ]; then
+              if [ "$C" != "success" ]; then
+                echo "::error::the CI run for this tag did not succeed ($C) - not publishing"
+                exit 1
+              fi
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::timed out waiting for the CI run"
+          exit 1
+
+      - name: Check out the repository
+        # The tag verification in the release-creation command verifies
+        # the tag against the REPOSITORY, so the repository has to be
+        # checked out. Without it the publish died with "failed to run
+        # git: fatal: not a git repository" - right AFTER the four
+        # artifacts had downloaded correctly, so the failure looked like
+        # it was about the assets, and it was not.
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download the artifacts built for this tag
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: 'CryptographicTriangles-*'
+          merge-multiple: true
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: List what was downloaded
+        run: |
+          set -euo pipefail
+          if [ ! -d dist ]; then
+            echo "::error::no artifacts were downloaded for this tag"
+            exit 1
+          fi
+          find dist -type f | sed 's/^/  /'
+          echo "--- the SHA256SUMS ---"
+          cat dist/SHA256SUMS 2>/dev/null | sed 's/^/  /' || echo "  (none)"
+
+      - name: Rebuild the SHA256SUMS over EVERY asset
+        # Each platform's CI job writes its own SHA256SUMS and they
+        # OVERWRITE each other in the artifact download - so the file that
+        # came down covered only the Windows assets. The release body
+        # quotes that file, so the quote was incomplete.
+        #
+        # The digest file is rebuilt here, over every asset that is about
+        # to be published, so it always covers ALL of them.
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum $(ls | grep -v '^SHA256SUMS$' | sort) > SHA256SUMS
+          echo "--- the digest file ---"
+          cat SHA256SUMS | sed 's/^/  /'
+          N=$(wc -l < SHA256SUMS)
+          echo "--- $N asset(s) covered ---"
+          if [ "$N" -lt 2 ]; then
+            echo "::error::the digest file covers only $N asset(s)"
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS >/dev/null
+          echo "every digest verifies"
+
+      - name: Publish the release
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The release body quotes the SHA256SUMS, so the digest source
+          # is part of the release, not just the artifacts.
+          {
+            echo "Cryptographic Triangles v${VERSION}"
+            echo
+            echo "## Downloads"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS 2>/dev/null || echo "(no SHA256SUMS)"
+            echo '```'
+            echo
+            echo "## The updater"
+            echo
+            echo "This release ships the TUF trust root inside the package, at"
+            echo "\`trust/tri7-update-root.json\` - the path the updater looks for."
+            echo "A node without it has no authenticated source and its updater stays"
+            echo "inactive (fail-closed)."
+            echo
+            echo "The update channel is \`https://updates.cryptographic-triangles.org/tri7/\`."
+          } > /tmp/release-notes.md
+
+          # A release that already exists (a re-run of the tag) is updated
+          # rather than failed: the artifacts are the same, and a failed
+          # publish would leave the fleet without a downloadable release.
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "the release v${VERSION} already exists - updating its assets"
+            gh release upload "v${VERSION}" dist/* --clobber
+            gh release edit "v${VERSION}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "v${VERSION}" dist/* \
+              --title "Cryptographic Triangles ${VERSION}" \
+              --notes-file /tmp/release-notes.md \
+              --verify-tag
+          fi
+
+      - name: Verify the release
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "--- the published assets ---"
+          gh release view "v${VERSION}" --json assets --jq '.assets[]|"  \(.name)  \(.size) bytes"'
+          N=$(gh release view "v${VERSION}" --json assets --jq '.assets | length')
+          echo "--- $N asset(s) published ---"
+          if [ "$N" -lt 1 ]; then
+            echo "::error::the release has no assets"
+            exit 1
+          fi

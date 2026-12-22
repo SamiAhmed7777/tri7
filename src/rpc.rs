@@ -61,7 +61,14 @@ use crate::p2p::internal_to_display;
 
 /// tri7's own RPC version marker (daemon-replacement build, phase 5b).
 pub const TRI7_RPC_VERSION: i64 = 70000;
-pub const TRI7_SUBVERSION: &str = "/tri7:7.0.0/";
+/// The daemon's user agent: "/tri7:<version>/".
+///
+/// It is derived from the CRATE's version, not written out. A hardcoded
+/// version here is a trap: the daemon would report a version it is not
+/// running, so every version audit would read "7.0.0" no matter what
+/// was deployed - which is exactly what the 2026-12-20 fleet survey
+/// found on every single node.
+pub const TRI7_SUBVERSION: &str = concat!("/tri7:", env!("CARGO_PKG_VERSION"), "/");
 /// Wire protocol version tri7 speaks (p2p.rs PROTOCOL_VERSION).
 pub const TRI7_PROTOCOL_VERSION: i64 = 70206;
 /// Default request cap: 1 MB (task requirement).
@@ -101,6 +108,15 @@ pub const NATIVE_METHODS: &[&str] = &[
     "makekeypair",
     "health",
     "getsyncinfo",
+    // ---- the daemon-side auto-updater (2026-12-20) ----
+    // The fleet runs the daemon, so the daemon has to be able to say
+    // what the updater is doing. These are READ-ONLY except
+    // "checkupdate" (which performs the authenticated check the timer
+    // would perform anyway) and "requestupdaterestart" (which records
+    // the request; it never restarts the node by itself).
+    "updatecheck",
+    "updatestatus",
+    "requestupdaterestart",
     // ---- phase 7 milestone 2: broadcast / staking / connections / smsg ----
     "sendrawtransaction",
     "getstakinginfo",
@@ -228,6 +244,15 @@ pub const NATIVE_METHODS: &[&str] = &[
     // ---- issue #22 step 2: outbound onion recipient lookup (tor SOCKS
     // only, signed walletaddr verify) — live-engine verb, never early. ----
     "resolveonionaddress",
+    // ---- ENS: every wallet surface shares these verbs. Forward lookup and
+    // validation need only the configured resolver; reverse/set/list are
+    // wallet-scoped and ride the live engine. ----
+    "resolveens",
+    "validatename",
+    "getensrecord",
+    "lookupens",
+    "setensname",
+    "listensnames",
 ];
 
 /// Ops verbs with a passive implementation that needs no live wallet view.
@@ -335,6 +360,12 @@ pub const OPS_METHODS: &[&str] = &[
     // the tor SOCKS proxy and verifies its signed walletaddr — live-engine
     // verb (needs the adapter's socks config), never early. ----
     "resolveonionaddress",
+    // ---- ENS wallet-scoped verbs: reverse lookup and wallet-local name
+    // records need the live wallet keys; forward lookup/validation are pure
+    // native calls. ----
+    "lookupens",
+    "setensname",
+    "listensnames",
 ];
 
 /// Methods allowed to fall back to the legacy proxy when the native path
@@ -2126,6 +2157,54 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
 
         "getconnectioncount" => NativeOutcome::Ok(json!(deps.tip.peers())),
 
+        // ---- the daemon-side auto-updater ----
+        //
+        // These talk to the daemon's updater through the global slot the
+        // daemon installs when it starts. When there is no updater (a
+        // node running without one, or a test harness), the verbs report
+        // that plainly rather than pretending to work.
+        "updatestatus" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => NativeOutcome::Ok(tri7_core::daemon_updater::status_json(&u)),
+                None => NativeOutcome::Ok(json!({
+                    "active": false,
+                    "installed": tri7_core::updater::current_version().to_string_short(),
+                    "error": "no updater is running in this process",
+                })),
+            }
+        }
+        "updatecheck" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => match u.check_once() {
+                    Ok(true) => NativeOutcome::Ok(json!({
+                        "staged": true,
+                        "status": tri7_core::daemon_updater::status_json(&u),
+                    })),
+                    Ok(false) => NativeOutcome::Ok(json!({
+                        "staged": false,
+                        "status": tri7_core::daemon_updater::status_json(&u),
+                    })),
+                    Err(e) => NativeOutcome::Err(-1, format!("update check failed: {e}")),
+                },
+                None => NativeOutcome::Err(-1, "no updater is running in this process".to_string()),
+            }
+        }
+        "requestupdaterestart" => {
+            let updater = tri7_core::node_embedded::daemon_updater();
+            match updater {
+                Some(u) => match u.request_restart() {
+                    Ok(()) => NativeOutcome::Ok(json!({
+                        "restart_requested": true,
+                        "note": "the staged update will be installed on the next restart; this verb does not restart the node",
+                    })),
+                    Err(e) => NativeOutcome::Err(-1, e),
+                },
+                None => NativeOutcome::Err(-1, "no updater is running in this process".to_string()),
+            }
+        }
+
         // ---- tri7 replay-derived wallet snapshots ----
         "getbalance" => {
             // ONE source hierarchy for every money-path surface: the
@@ -3720,6 +3799,49 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "redeemScript": hex_encode(&redeem),
             }))
         }
+
+        // ---- ENS forward lookup / validation (shared bridge, no wallet) ----
+        "resolveens" => {
+            let raw = match params.get(0).and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => return NativeOutcome::Err(-8, "expected ENS name".into()),
+            };
+            let canonical = match crate::ens_resolver::canonical(raw) {
+                Some(c) if c == raw => c,
+                _ => return NativeOutcome::Err(-8, "Invalid ENS name".into()),
+            };
+            match crate::gui::ens_flow::resolve_once(&canonical, None) {
+                Ok(c) => NativeOutcome::Ok(json!(c)),
+                Err(e) => NativeOutcome::Err(-8, e),
+            }
+        }
+        "validatename" => {
+            let raw = match params.get(0).and_then(|v| v.as_str()) {
+                Some(s) => s,
+                None => return NativeOutcome::Err(-8, "expected ENS name".into()),
+            };
+            let canonical = crate::ens_resolver::canonical(raw);
+            let is_canonical = canonical.as_deref() == Some(raw);
+            let mut out = json!({
+                "name": canonical.as_deref().unwrap_or(raw),
+                "canonical": is_canonical,
+                "resolves": false,
+            });
+            if is_canonical {
+                match crate::gui::ens_flow::resolve_once(raw, None) {
+                    Ok(c) => {
+                        out["resolves"] = json!(true);
+                        out["address"] = json!(c.address);
+                    }
+                    Err(e) => return NativeOutcome::Err(-8, e),
+                }
+            }
+            NativeOutcome::Ok(out)
+        }
+        "getensrecord" => NativeOutcome::Err(
+            -1,
+            "ENS text records are not supported by the configured address bridge".into(),
+        ),
 
         // Ops verbs that may run before the live wallet view is ready (a pure
         // codec, the wallet FILE, or the process) answer from the passive
@@ -11345,4 +11467,25 @@ pub(crate) mod tests {
             "freed cap admits new subscribers"
         );
     }
+    #[test]
+    fn ens_rpc_verbs_are_routed_and_local_validation_is_honest() {
+        for m in ["resolveens", "validatename", "getensrecord", "lookupens", "setensname", "listensnames"] {
+            assert!(NATIVE_METHODS.contains(&m), "{m} missing from NATIVE_METHODS");
+        }
+        for m in ["lookupens", "setensname", "listensnames"] {
+            assert!(OPS_METHODS.contains(&m), "{m} missing from OPS_METHODS");
+        }
+        let t = StubTip;
+        let w = StubWallet::default();
+        let b = StubBlocks { ready: true, chain_hash: None };
+        let d = deps(&t, &w, &b, None);
+        let v = call(&d, "validatename", json!(["Example.ETH"]));
+        assert_eq!(v["result"]["canonical"], false);
+        assert_eq!(v["result"]["resolves"], false);
+        let v = call(&d, "resolveens", json!(["not a name"]));
+        assert_eq!(v["error"]["code"], -8);
+        let v = call(&d, "getensrecord", json!(["example.eth"]));
+        assert_eq!(v["error"]["code"], -1);
+    }
+
 }

@@ -3,6 +3,13 @@ name: CI
 on:
   push:
     branches: [master, main]
+    # TAGS TOO. The release assets have to be BUILT for the exact tag
+    # that is being released, and release-publish.yml downloads the
+    # artifacts of this workflow for that tag. Before this, the CI only
+    # ran on branch pushes, so a tag push produced a release with no
+    # assets at all and every published release had been assembled by
+    # hand.
+    tags: ['v*']
   pull_request:
     paths-ignore:
       - '**.md'
@@ -62,9 +69,15 @@ jobs:
         run: |
           VER=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
           ASSET="CryptographicTriangles-${VER}-linux-x64.tar.gz"
-          mkdir -p pkg
+          mkdir -p pkg/trust
           cp target/release/tri7_wallet_gui pkg/
-          tar czf "$ASSET" -C pkg tri7_wallet_gui
+          # The TUF trust root ships INSIDE the release, next to the
+          # binary, at exactly the path the updater looks for
+          # (default_trust_root_path() -> <exe dir>/trust/
+          # tri7-update-root.json). Without it the client has no
+          # authenticated source and the updater stays INACTIVE.
+          cp trust/tri7-update-root.json pkg/trust/
+          tar czf "$ASSET" -C pkg tri7_wallet_gui trust
           # digest pinning keyed by the RELEASE ASSET (the tarball itself —
           # the updater downloads and hashes the asset, not its contents)
           sha256sum "$ASSET" > SHA256SUMS
@@ -191,6 +204,10 @@ jobs:
         run: |
           choco install nsis -y --no-progress
           Copy-Item target\release\tri7_wallet_gui.exe deploy\windows\
+          # Stage the TUF trust root for the NSIS installer (it installs it
+          # to $INSTDIR\bin\trust\tri7-update-root.json, the path the
+          # updater looks for next to the exe).
+          Copy-Item trust\tri7-update-root.json deploy\windows\tri7-update-root.json
           if (-not (Test-Path "$env:ChocolateyInstall\bin\makensis.exe")) {
             $mk = Get-ChildItem 'C:\Program Files*\NSIS\makensis.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           } else {
@@ -215,6 +232,13 @@ jobs:
           Copy-Item deploy\windows\i2pd-bundle\i2pd.exe (Join-Path $stage 'i2pd\i2pd.exe')
           Copy-Item deploy\windows\i2pd-bundle\certificates\* (Join-Path $stage 'i2pd\certificates\') -Recurse -Force
           Copy-Item deploy\windows\i2pd-bundle\I2PD-LICENSE.txt (Join-Path $stage 'i2pd\I2PD-LICENSE.txt')
+          # The TUF trust root ships INSIDE the portable package, next to
+          # the exe, at exactly the path the updater looks for
+          # (default_trust_root_path() -> <exe dir>/trust/
+          # tri7-update-root.json). Without it the client has no
+          # authenticated source and the updater stays INACTIVE.
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'trust') | Out-Null
+          Copy-Item trust\tri7-update-root.json (Join-Path $stage 'trust\tri7-update-root.json')
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath "CryptographicTriangles-${{ steps.ver.outputs.version }}-win64-gui-portable-tor.zip" -Force
       - name: SHA256SUMS (digest pinning for the updater)
         shell: pwsh
@@ -262,9 +286,12 @@ jobs:
         run: |
           VER=$(cargo metadata --no-deps --format-version 1 | /usr/bin/python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
           ASSET="CryptographicTriangles-${VER}-macos-arm64.tar.gz"
-          mkdir -p pkg
+          mkdir -p pkg/trust
           cp target/release/tri7_wallet_gui pkg/
-          tar czf "$ASSET" -C pkg tri7_wallet_gui
+          # The TUF trust root ships inside the release, next to the
+          # binary, at the path the updater looks for.
+          cp trust/tri7-update-root.json pkg/trust/
+          tar czf "$ASSET" -C pkg tri7_wallet_gui trust
           # digest pinning keyed by the RELEASE ASSET (the tarball itself)
           shasum -a 256 "$ASSET" > SHA256SUMS
           echo "asset=$ASSET" >> "$GITHUB_OUTPUT"

@@ -1788,7 +1788,7 @@ mod tests {
         let p = fixtures_dir()
             .join("valid")
             .join("targets")
-            .join("tri7-7.0.4-linux-x64-portable.bin");
+            .join("tri7-99.0.0-linux-x64-portable.bin");
         std::fs::read(p).unwrap()
     }
 
@@ -2015,7 +2015,7 @@ mod tests {
         let t = crate::update_tuf::check_for_update(&settings, &local())
             .unwrap()
             .expect("newer target");
-        assert_eq!(t.version, "7.0.4");
+        assert_eq!(t.version, "99.0.0");
         assert_eq!(t.platform, "linux-x64");
         assert_eq!(t.package, "portable");
         assert_eq!(t.length, payload().len() as u64);
@@ -2023,7 +2023,7 @@ mod tests {
             &std::fs::read_to_string(settings.datastore_dir.join("high-water.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(high_water, "7.0.4");
+        assert_eq!(high_water, "99.0.0");
     }
 
     #[cfg(unix)]
@@ -2075,7 +2075,7 @@ mod tests {
         let t = crate::update_tuf::check_for_update(&settings, &local())
             .unwrap()
             .expect("rotated target");
-        assert_eq!(t.version, "7.0.4");
+        assert_eq!(t.version, "99.0.0");
         let repo = crate::update_tuf::load_repository(&settings).unwrap();
         assert_eq!(repo.root().signed.version.get(), 2);
     }
@@ -2187,7 +2187,7 @@ mod tests {
 
     // ---- state machine, high-water, background download, restart-install ----
 
-    fn release_7_0_4() -> Release {
+    fn fixture_release() -> Release {
         let dir = crate::testsupport::test_dir("release-fixture");
         let settings = test_settings("valid", dir.path());
         let t = crate::update_tuf::check_for_update(&settings, &local())
@@ -2204,20 +2204,20 @@ mod tests {
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         assert_eq!(st.phase, UpdatePhase::Available);
         let persisted: UpdatePersist = serde_json::from_str(
             &std::fs::read_to_string(st.persist_path.as_ref().unwrap()).unwrap(),
         )
         .unwrap();
-        assert_eq!(persisted.highest_verified_version.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.highest_verified_version.as_deref(), Some("99.0.0"));
         assert_eq!(persisted.product, "tri7");
         st.request_download(false).unwrap();
         assert!(matches!(st.phase, UpdatePhase::Downloading { .. }));
         let (dest, flavor, digest) = st.download_started_meta();
         assert_eq!(flavor, UpdateFlavor::LinuxTarball);
-        assert_eq!(digest.as_deref(), Some(release_7_0_4().sha256.as_str()));
+        assert_eq!(digest.as_deref(), Some(fixture_release().sha256.as_str()));
         assert!(dest.starts_with(st.staging_dir()));
     }
 
@@ -2231,7 +2231,7 @@ mod tests {
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         assert!(matches!(st.phase, UpdatePhase::Failed(_)));
         assert!(st.release.is_none(), "no release offered when high-water not durable");
@@ -2251,7 +2251,7 @@ mod tests {
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         assert!(matches!(st.phase, UpdatePhase::Failed(_)));
         assert!(st.save_persist().is_err());
@@ -2276,12 +2276,12 @@ mod tests {
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         let persisted: UpdatePersist =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(persisted.product, "tri7");
-        assert_eq!(persisted.highest_verified_version.as_deref(), Some("7.0.4"));
+        assert_eq!(persisted.highest_verified_version.as_deref(), Some("99.0.0"));
         assert_eq!(persisted.skipped_version.as_deref(), Some("7.0.4"));
     }
 
@@ -2319,7 +2319,7 @@ mod tests {
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         assert_eq!(st.phase, UpdatePhase::Available);
         assert!(!st.maybe_start_background_download(false).unwrap());
@@ -2393,7 +2393,7 @@ mod tests {
         st.tuf = Some(test_settings("valid", wd.path()));
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         st.install_on_restart = true;
         st.save_persist().unwrap();
@@ -2411,7 +2411,7 @@ mod tests {
         assert!(reopened.release.is_some(), "release must survive the restart");
         let staging = reopened.staging_dir();
         std::fs::create_dir_all(&staging).unwrap();
-        let payload = staging.join(release_7_0_4().target_name);
+        let payload = staging.join(fixture_release().target_name);
         std::fs::write(&payload, payload_fixture()).unwrap();
         (reopened, wd, rd, payload)
     }
@@ -2424,8 +2424,8 @@ mod tests {
             .unwrap()
             .expect("a staged, authenticated payload must install");
         assert_eq!(got.path, payload);
-        assert_eq!(got.version, release_7_0_4().version);
-        assert_eq!(got.pinned_digest.as_deref(), Some(release_7_0_4().sha256.as_str()));
+        assert_eq!(got.version, fixture_release().version);
+        assert_eq!(got.pinned_digest.as_deref(), Some(fixture_release().sha256.as_str()));
         // Gate off in production: the same state must be inert, not installed.
         assert!(reopened.apply_pending_restart_install().is_ok());
         assert!(reopened.apply_pending_restart_install().unwrap().is_none());
@@ -2480,7 +2480,7 @@ mod tests {
         st.tuf = Some(test_settings("valid", wd.path()));
         st.request_check().unwrap();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(
-            release_7_0_4(),
+            fixture_release(),
         ))));
         st.install_on_restart = true;
         st.save_persist().unwrap();
@@ -2502,7 +2502,7 @@ mod tests {
         // recovery finds a payload and has to reject the tampered record.
         let staging = reopened.staging_dir();
         std::fs::create_dir_all(&staging).unwrap();
-        let payload = staging.join(release_7_0_4().target_name);
+        let payload = staging.join(fixture_release().target_name);
         std::fs::write(&payload, payload_fixture()).unwrap();
         (reopened, wd, rd, payload)
     }
@@ -2631,7 +2631,7 @@ mod tests {
         st.persist_path = Some(dir.path().join("updater.json"));
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
-        let rel = release_7_0_4();
+        let rel = fixture_release();
         let staging = st.staging_dir();
         std::fs::create_dir_all(&staging).unwrap();
         let payload = staging.join(&rel.target_name);
@@ -2639,9 +2639,13 @@ mod tests {
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
         st.request_download(false).unwrap();
         assert!(st.request_install(true).is_err());
+        // The version comes from the OFFERED release, not from a literal:
+        // a hardcoded version that drifts from the release is a mismatch
+        // the install guard rejects, and the failure reads as a security
+        // bug rather than as a stale test constant.
         let done = || DownloadedUpdate {
             flavor: UpdateFlavor::WindowsPortable,
-            version: v("7.0.4"),
+            version: rel.version.clone(),
             path: payload.clone(),
             size: rel.length,
             pinned_digest: Some(rel.sha256.clone()),
@@ -2669,13 +2673,13 @@ mod tests {
         st.persist_path = Some(dir.path().join("updater.json"));
         st.flavor_override = Some(UpdateFlavor::LinuxTarball);
         st.request_check().unwrap();
-        let rel = release_7_0_4();
+        let rel = fixture_release();
         st.handle_event(UpdateEvent::Checked(Ok(CheckResult::Available(rel.clone()))));
         let outside = dir.path().join(&rel.target_name);
         std::fs::write(&outside, payload_fixture()).unwrap();
         st.downloaded = Some(DownloadedUpdate {
             flavor: UpdateFlavor::WindowsPortable,
-            version: v("7.0.4"),
+            version: v("99.0.0"),
             path: outside,
             size: rel.length,
             pinned_digest: Some(rel.sha256),
@@ -2738,7 +2742,7 @@ mod tests {
         st2.load_persist();
         assert_eq!(st2.high_water().unwrap().to_string_short(), "7.0.4");
         let l = LocalPolicy {
-            high_water: "7.0.4".into(),
+            high_water: "99.0.0".into(),
             installed: "7.0.3".into(),
             ..local()
         };
@@ -2972,7 +2976,7 @@ mod tests {
         header.set_cksum();
         tar.append_data(&mut header, "tri7_wallet_gui", image.as_slice()).unwrap();
         let archive = tar.into_inner().unwrap().finish().unwrap();
-        let mut rel = release_7_0_4();
+        let mut rel = fixture_release();
         rel.target_name = "fixture.tar.gz".into();
         rel.platform = flavor.platform().into();
         rel.package = flavor.package().into();
