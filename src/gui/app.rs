@@ -536,7 +536,7 @@ impl Tri7App {
 
     fn menu_help(&mut self, ui: &mut egui::Ui) {
         Self::scoped_menu_button(ui, "Help", |ui| {
-            if ui.button("About Cryptographic Triangles").clicked() {
+            if ui.button("About Cryptographic Triangles Tri7").clicked() {
                 self.st.dialogs.about = true;
                 ui.close_menu();
             }
@@ -7637,7 +7637,7 @@ impl Tri7App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.st.dialogs.about {
             let mut open = true;
-            egui::Window::new("About Cryptographic Triangles")
+            egui::Window::new("About Cryptographic Triangles Tri7")
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(480.0)
@@ -7650,7 +7650,7 @@ impl Tri7App {
                     });
                     ui.separator();
                     ui.label(
-                        egui::RichText::new("Cryptographic Triangles")
+                        egui::RichText::new("Cryptographic Triangles Tri7")
                             .size(17.0)
                             .strong()
                             .color(th::TEXT_PRIMARY),
@@ -8027,7 +8027,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 780.0])
             .with_min_inner_size([1040.0, 700.0])
-            .with_title("Cryptographic Triangles")
+            .with_title("Cryptographic Triangles Tri7")
             .with_icon(load_icon()),
         ..Default::default()
     };
@@ -8089,7 +8089,7 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             startup_splash_started: None,
         }))
     });
-    if let Err(e) = eframe::run_native("Cryptographic Triangles", opts, app) {
+    if let Err(e) = eframe::run_native("Cryptographic Triangles Tri7", opts, app) {
         eprintln!("eframe failed: {}", e);
         std::process::exit(1);
     }

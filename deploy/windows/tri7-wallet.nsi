@@ -8,13 +8,16 @@
 ; CryptographicTriangles-<ver>-win64-setup.exe.
 
 !define APPNAME "Cryptographic Triangles"
+; Shown to the user (shortcuts, Start Menu, Add/Remove Programs, installer title).
+; APPNAME stays the folder/registry identity so upgrades keep the same install.
+!define DISPLAYNAME "Cryptographic Triangles Tri7"
 !define COMPANY "Triangles"
 !ifndef VERSION
 !define VERSION "7.0.2"
 !endif
 !define EXEDIR "."
 
-Name "${APPNAME} ${VERSION}"
+Name "${DISPLAYNAME} ${VERSION}"
 OutFile "CryptographicTriangles-${VERSION}-win64-setup.exe"
 InstallDir "$LOCALAPPDATA\Tri7Wallet"
 InstallDirRegKey HKCU "Software\Tri7Wallet" "InstallDir"
@@ -132,7 +135,7 @@ Section "Install"
   ; registry for reinstall path memory + uninstall entry
   WriteRegStr HKCU "Software\Tri7Wallet" "InstallDir" $INSTDIR
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet" \
-    "DisplayName" "${APPNAME} ${VERSION}"
+    "DisplayName" "${DISPLAYNAME} ${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet" \
     "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet" \
@@ -140,20 +143,33 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet" \
     "Publisher" "${COMPANY}"
 
-  ; shortcuts
-  CreateDirectory "$SMPROGRAMS\${APPNAME}"
+  ; shortcuts — shown as "Cryptographic Triangles Tri7 ..." so the wallet is
+  ; distinguishable from Cryptographic Triangles Classic wherever both are installed
+  CreateDirectory "$SMPROGRAMS\${DISPLAYNAME}"
   ; legacy shortcut cleanup: upgrades over pre-weld installs must not leave
   ; launchers for exes that no longer ship (a stray follow_tip.exe on disk
   ; from an old install stays harmless, but its shortcut is gone)
+  Delete "$SMPROGRAMS\${DISPLAYNAME}\tri7d daemon.lnk"
+  Delete "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME} node (staking).lnk"
+  ; the previous display name ("Cryptographic Triangles") is replaced, not duplicated
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk"
   Delete "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk"
   Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
+  Delete "$DESKTOP\${APPNAME} Wallet.lnk"
+  Delete "$DESKTOP\${DISPLAYNAME} Wallet.lnk"
   ; the wallet shortcut opens THIS folder's wallet — it IS the node now
-  CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk" \
+  CreateShortcut "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME}.lnk" \
     "$INSTDIR\bin\tri7_wallet_gui.exe" '--wallet "$INSTDIR\wallet.dat"' \
     "$INSTDIR\bin\tri7_wallet_gui.exe" 0
-  CreateShortcut "$SMPROGRAMS\${APPNAME}\Uninstall.lnk" \
+  CreateShortcut "$SMPROGRAMS\${DISPLAYNAME}\Uninstall.lnk" \
     "$INSTDIR\uninstall.exe" "" "$INSTDIR" 0
-  CreateShortcut "$DESKTOP\${APPNAME} Wallet.lnk" \
+  CreateShortcut "$DESKTOP\${DISPLAYNAME}.lnk" \
     "$INSTDIR\bin\tri7_wallet_gui.exe" '--wallet "$INSTDIR\wallet.dat"' \
     "$INSTDIR\bin\tri7_wallet_gui.exe" 0
 
@@ -197,8 +213,19 @@ Section "Uninstall"
   RMDir "$INSTDIR\bin"
   RMDir /r "$INSTDIR\node\state"
   RMDir /r "$INSTDIR\node\index"
+  Delete "$DESKTOP\${DISPLAYNAME}.lnk"
   Delete "$DESKTOP\${APPNAME} Wallet.lnk"
-  RMDir /r "$SMPROGRAMS\${APPNAME}"
+  Delete "$DESKTOP\${DISPLAYNAME} Wallet.lnk"
+  RMDir /r "$SMPROGRAMS\${DISPLAYNAME}"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} Wallet.lnk"
+  Delete "$SMPROGRAMS\${APPNAME}\tri7d daemon.lnk"
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} node (staking).lnk"
+  ; Both pre-branding installers shared this folder and generic Uninstall.lnk.
+  ; Preserve it while the other edition has a legacy launcher.
+  IfFileExists "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" legacy_shared_done
+  Delete "$SMPROGRAMS\${APPNAME}\Uninstall.lnk"
+legacy_shared_done:
+  RMDir "$SMPROGRAMS\${APPNAME}"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet"
   DeleteRegKey HKCU "Software\Tri7Wallet"
 SectionEnd

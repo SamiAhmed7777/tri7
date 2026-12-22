@@ -121,8 +121,8 @@ fn embed_windows_resources() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico);
-    res.set("FileDescription", "Cryptographic Triangles Wallet");
-    res.set("ProductName", "Cryptographic Triangles");
+    res.set("FileDescription", "Cryptographic Triangles Tri7 Wallet");
+    res.set("ProductName", "Cryptographic Triangles Tri7");
     res.set("OriginalFilename", "tri7_wallet_gui.exe");
     if let Ok(v) = std::env::var("CARGO_PKG_VERSION") {
         res.set("FileVersion", &format!("{}.0.0", v));
