@@ -2027,6 +2027,10 @@ impl Tri7App {
             _ => return,
         };
         th::inline_notice(ui, kind, &title, "");
+        if let Some(blocker) = self.st.updater_managed_install_blocker() {
+            th::inline_notice(ui, th::Notice::Info, blocker, "");
+            return;
+        }
         // authenticated target details: the user sees WHAT they are getting
         // before any download button does anything
         let notes: Option<(String, String)> = self.st.updater.release.as_ref().map(|r| {
@@ -6415,7 +6419,7 @@ impl Tri7App {
                 ui.label(
                     egui::RichText::new(
                         "Checks authenticated TUF metadata on startup and every 6 hours. \
-                         Update & restart approves the shown download, installation and restart; \
+                         Update & restart approves the shown portable download, installation and restart; \
                          background downloads still require separate installation approval.",
                     )
                     .size(12.0)
@@ -6459,7 +6463,9 @@ impl Tri7App {
                 if th::ghost_button(ui, "View latest release notes").clicked() {
                     self.st.updater_view_notes_action();
                 }
-                if matches!(
+                if let Some(blocker) = self.st.updater_managed_install_blocker() {
+                    th::inline_notice(ui, th::Notice::Info, blocker, "");
+                } else if matches!(
                     self.st.updater.phase,
                     crate::updater::UpdatePhase::Available
                 ) {

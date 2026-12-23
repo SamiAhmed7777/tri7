@@ -1499,6 +1499,7 @@ impl AppState {
         // Background download never grants permission to install.
         if self.updater_rx.is_none()
             && self.foreground_update.is_none()
+            && self.updater_managed_install_blocker().is_none()
             && self.updater.background_download
             && matches!(self.updater.phase, crate::updater::UpdatePhase::Available)
             && !self.updater.is_inflight()
@@ -1553,17 +1554,29 @@ impl AppState {
     /// the download worker. The user has SEEN version + notes at this point.
     pub fn updater_download_action(&mut self) -> Result<(), String> {
         self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() { return Err(blocker.into()); }
         self.updater_install_safety()?;
         let consent = self.updater.release.clone();
         self.updater.request_download(self.broadcast.busy)?;
         self.updater_spawn_download()?;
         // Windows foreground click is explicit approval to install this exact
         // target and restart. Other platforms retain the separate install click.
-        if cfg!(target_os = "windows") &&
+        if cfg!(target_os = "windows") && consent.as_ref().is_some_and(|r| r.package == "portable") &&
             matches!(self.updater.phase, crate::updater::UpdatePhase::Downloading { .. }) {
             self.foreground_update = consent;
         }
         Ok(())
+    }
+
+    /// Installer packages have a separate multi-file transaction gate.
+    /// Do not offer managed install until the signed package's staged
+    /// lifecycle and rollback are verified. Portable updates remain available.
+    pub fn updater_managed_install_blocker(&self) -> Option<&'static str> {
+        if self.updater.release.as_ref().is_some_and(|release| {
+            release.platform == "windows-x64" && release.package == "installer"
+        }) {
+            Some("Installer update paused until verified package installation and rollback are available.")
+        } else { None }
     }
 
     fn updater_install_safety(&self) -> Result<(), String> {
@@ -1584,6 +1597,7 @@ impl AppState {
             return false;
         }
         let Some(consent) = self.foreground_update.take() else { return false; };
+        if self.updater_managed_install_blocker().is_some() { return false; }
         if self.updater.release.as_ref() != Some(&consent) {
             self.status_log.push("update: offered target changed — confirm the new update".into());
             return false;
@@ -1657,6 +1671,7 @@ impl AppState {
     /// 3. hand the payload to the platform installer (exit + relaunch).
     pub fn updater_install_action(&mut self, stop_owned_node: impl FnOnce() -> bool) -> Result<String, String> {
         self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() { return Err(blocker.into()); }
         self.updater_install_safety()?;
         let mut plan = self.updater.request_install(self.broadcast.busy)?;
         if let Err(e) = self.updater_relaunch_args().and_then(|args| plan.set_relaunch_args(args)) {
@@ -1701,6 +1716,10 @@ impl AppState {
     /// in-flight slot and start a fresh manual check (no hang).
     pub fn updater_retry_action(&mut self) {
         self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() {
+            self.status_log.push(blocker.into());
+            return;
+        }
         let busy = self.broadcast.busy;
         if self.updater.release.is_some() {
             // retry() re-runs the pure download transition; we only spawn the

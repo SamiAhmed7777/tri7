@@ -2240,7 +2240,15 @@ fn foreground_update_consent_is_one_shot_exact_and_not_background() {
     use crate::updater::UpdatePhase;
     let dir = gui_test_dir("upd_one_shot");
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
-    let rel = upd_release("99.0.0", 100);
+    let mut rel = upd_release("99.0.0", 100);
+    // Installer one-click remains gated until the signed package transaction is verified.
+    st.updater.release = Some(rel.clone());
+    st.updater.phase = UpdatePhase::ReadyToInstall;
+    st.authorize_foreground_update_for_test(rel.clone());
+    assert!(!st.take_ready_foreground_update());
+    assert!(st.updater_install_action(|| panic!("blocked installer cannot stop worker")).is_err());
+    rel.package = "portable".into();
+    rel.target_name = "tri7-99.0.0-windows-x64-portable.bin".into();
     st.updater.release = Some(rel.clone());
     st.updater.phase = UpdatePhase::ReadyToInstall;
     assert!(!st.take_ready_foreground_update(), "background has no consent");
@@ -2289,19 +2297,19 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     let fixture_payload = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/update_tuf/fixtures/tri7/valid/targets")
-            .join("tri7-99.0.0-windows-x64-installer.bin"),
+            .join("tri7-99.0.0-windows-x64-portable.bin"),
     )
     .unwrap();
     let sha = crate::updater::sha256_hex(&fixture_payload);
     let rel = crate::updater::Release {
         version: Version::parse("99.0.0").unwrap(),
-        target_name: "tri7-99.0.0-windows-x64-installer.bin".into(),
+        target_name: "tri7-99.0.0-windows-x64-portable.bin".into(),
         length: fixture_payload.len() as u64,
         sha256: sha.clone(),
         product: "tri7".into(),
         channel: "stable".into(),
         platform: "windows-x64".into(),
-        package: "installer".into(),
+        package: "portable".into(),
     };
     let staging = st.updater.staging_dir();
     std::fs::create_dir_all(&staging).unwrap();
@@ -2309,7 +2317,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     std::fs::write(&payload, &fixture_payload).unwrap();
     st.updater.release = Some(rel.clone());
     st.updater.downloaded = Some(DownloadedUpdate {
-        flavor: UpdateFlavor::WindowsInstaller,
+        flavor: UpdateFlavor::WindowsPortable,
         version: rel.version.clone(),
         path: payload.clone(),
         size: rel.length,
@@ -2330,7 +2338,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     // the plan pins the Windows flow on ANY host (describe is host-independent)
     st.broadcast.busy = false;
     let plan = st.updater.request_install(false).unwrap();
-    assert!(plan.describe.contains("/S"), "{}", plan.describe);
+    assert!(plan.describe.contains("replace"), "{}", plan.describe);
     st.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
 
     // Even a verified staged payload cannot launch when the node has not
@@ -2368,7 +2376,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     #[cfg(not(feature = "gui"))]
     {
         let desc = st.updater_install_action(|| true).expect("install accepted");
-        assert!(desc.contains("/S"));
+        assert!(desc.contains("replace"));
         assert_eq!(st.updater.phase, crate::updater::UpdatePhase::InstallPending);
         // 2026-11-10 (operator report, laptop): a successful install action
         // MUST arm the exit flag — the wrapper's first wait-loop polls for
