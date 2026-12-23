@@ -25,7 +25,7 @@ fn digest(path: &Path) -> String { sha256_hex(&fs::read(path).unwrap()) }
 fn report_args(root: &Path, report: &Path) -> Vec<String> {
     vec![
         "--selfcheck".into(), "--report".into(), report.display().to_string(),
-        "--wallet".into(), root.join("missing wallet.dat").display().to_string(),
+        "--wallet".into(), root.join("selected wallet.dat").display().to_string(),
         "--profile-dir".into(), root.join("test profile").display().to_string(),
         "--state-dir".into(), root.join("empty state").display().to_string(),
         "--rpc".into(), "none".into(),
@@ -42,7 +42,12 @@ fn wait_report(path: &Path) {
         if let Ok(bytes) = fs::read(path) {
             if let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 assert_eq!(report["result"], "FAIL");
-                assert!(report["error"].as_str().unwrap().contains("wallet load"), "{report}");
+                assert_eq!(report["error"], "no funded address for selfcheck send", "{report}");
+                assert_eq!(report["wallet"]["keys"], 1, "{report}");
+                assert_eq!(report["balances"]["total_sats"], 0, "{report}");
+                let selected = PathBuf::from(report["wallet"]["path"].as_str().expect("opened wallet path"));
+                assert_eq!(fs::canonicalize(selected).unwrap(),
+                    fs::canonicalize(path.parent().unwrap().join("selected wallet.dat")).unwrap());
                 return;
             }
         }
@@ -89,6 +94,23 @@ fn real_installed_gui_upgrade_and_interrupted_relaunch() {
     copy_dir(&prior.join("trust"), &bin.join("trust"));
     copy_dir(&prior.join("tor"), &root.join("tor"));
     copy_dir(&prior.join("i2pd"), &root.join("i2pd"));
+    let wallet = root.join("selected wallet.dat");
+    tri7_core::wallet::create_wallet_file(&wallet).unwrap();
+    let mut handle = tri7_core::wallet::WalletHandle::open_readwrite(&wallet).unwrap();
+    handle.write_fresh_identity_rows().unwrap();
+    let (secret, _) = tri7_core::spend::synthetic_key("disposable-windows-update-lifecycle");
+    handle.add_key(&secret, "disposable").unwrap();
+    handle.close();
+    let state = root.join("empty state");
+    fs::create_dir_all(&state).unwrap();
+    let blockhash = "ab".repeat(32);
+    fs::write(state.join("tipstate.json"), serde_json::json!({
+        "height": 2204064, "blockhash": blockhash, "window_base": 2199465, "entries": []
+    }).to_string()).unwrap();
+    fs::write(state.join("wallet_utxos.json"), serde_json::json!({
+        "height": 2204064, "covered_tip_hash": blockhash, "count": 0, "total_value_sats": 0, "utxos": []
+    }).to_string()).unwrap();
+    let wallet_hash = digest(&wallet);
     let wallet_marker = root.join("wallet.dat");
     fs::write(&wallet_marker, b"untouched disposable wallet marker").unwrap();
     let old_hash = digest(&exe);
@@ -127,7 +149,11 @@ fn real_installed_gui_upgrade_and_interrupted_relaunch() {
     assert!(wait_status(&mut wrapper_process).success(), "staged update wrapper failed");
     assert_eq!(digest(&exe), candidate_hash);
     wait_report(&next_report);
+    let actual: serde_json::Value = serde_json::from_slice(&fs::read(&next_report).unwrap()).unwrap();
+    assert_eq!(actual["managed_installer_ready"], true, "actual installed GUI acquired recovery gate");
+    assert_eq!(actual["update_package"], "installer", "actual installed GUI chooses authenticated installer targets");
     assert_eq!(fs::read(&wallet_marker).unwrap(), b"untouched disposable wallet marker");
+    assert_eq!(digest(&wallet), wallet_hash, "selected valid zero-funds wallet changed");
     let lock_path = bin.join(".tri7-package.lock");
     let lock = acquire_lock(&lock_path);
     let blocked_report = root.join("blocked report.json");
@@ -163,5 +189,6 @@ fn real_installed_gui_upgrade_and_interrupted_relaunch() {
     assert!(!active.exists(), "previous image opened before journal cleared");
     assert_eq!(digest(&exe), old_hash, "exact previously released GUI restored");
     assert_eq!(fs::read(&wallet_marker).unwrap(), b"untouched disposable wallet marker");
+    assert_eq!(digest(&wallet), wallet_hash, "selected valid zero-funds wallet changed");
     println!("PASS: real prior GUI -> authenticated staged candidate -> actual candidate startup lock -> actual interrupted startup restore and prior GUI restart with the same explicit report/profile/state arguments");
 }
