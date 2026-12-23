@@ -291,6 +291,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $stage 'trust') | Out-Null
           Copy-Item trust\tri7-update-root.json (Join-Path $stage 'trust\tri7-update-root.json')
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath "CryptographicTriangles-${{ steps.ver.outputs.version }}-win64-gui-portable-tor.zip" -Force
+      - name: Real installed GUI update and interrupted relaunch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Public immutable prior archive: pinned by the v7.0.4 GitHub
+          # release asset SHA256. No production feed or signing keys used.
+          $zip = Join-Path $env:RUNNER_TEMP 'tri7-prior-7.0.4.zip'
+          Invoke-WebRequest -Uri 'https://github.com/SamiAhmed7777/tri7/releases/download/v7.0.4/CryptographicTriangles-7.0.4-win64-gui-portable-tor.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '3a0ced3c448566a12f355f5b679673391ac1f171f63a3c73d22b49c33bbbf8a2') { throw 'prior GUI archive hash mismatch' }
+          $prior = Join-Path $env:RUNNER_TEMP 'prior-7.0.4-disposable'
+          Expand-Archive -LiteralPath $zip -DestinationPath $prior
+          $env:TRI7_TEST_PRIOR = $prior
+          $env:TRI7_TEST_VERSION = "${{ steps.ver.outputs.version }}"
+          $env:TRI7_TEST_CANDIDATE = (Resolve-Path target\release\tri7_wallet_gui.exe).Path
+          $env:TRI7_TEST_INSTALLER = (Resolve-Path "deploy\windows\CryptographicTriangles-$($env:TRI7_TEST_VERSION)-win64-setup.exe").Path
+          cargo test --release --features gui --test windows_installed_update real_installed_gui_upgrade_and_interrupted_relaunch -- --exact --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'real installed GUI lifecycle failed' }
       - name: SHA256SUMS (digest pinning for the updater)
         shell: pwsh
         run: |

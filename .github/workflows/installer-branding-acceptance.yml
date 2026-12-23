@@ -218,6 +218,28 @@ jobs:
           $active = Get-Tri7ActiveJournal $root
           Assert-Absent $active
           $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
+          # Same-volume foreign root must not pass the new native identity
+          # check. A failed preflight leaves every candidate byte intact.
+          $recordedRoot = $record.root
+          $record.root = $wrong
+          Write-Tri7ActiveJournal $active $record $record.nonce
+          $packageLock = Open-Tri7PackageLock $root
+          try {
+            $rejected = $false
+            try { $null = Restore-Tri7ActiveJournal $root }
+            catch {
+              if ($_.Exception.Message -notlike '*another installation root*') { throw }
+              $rejected = $true
+            }
+            if (!$rejected) { throw 'foreign-root recovery was accepted' }
+          } finally { $packageLock.Dispose() }
+          Assert-Present $active
+          foreach ($entry in $candidateManifest.files) {
+            $file = Join-Path $root $entry.path
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) { throw "Foreign-root preflight changed $file" }
+          }
+          [IO.File]::Delete($active) # disposable fixture's deliberately invalid journal
+          $record.root = $recordedRoot
           Write-Tri7ActiveJournal $active $record $record.nonce
           Assert-Present $active
           $env:TRI7_RECOVERY_ROOT = $root
