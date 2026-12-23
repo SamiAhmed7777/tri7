@@ -1307,10 +1307,10 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join("tri7-update.ps1");
-            let script = windows_wait_install_script(&d.path, &relaunch, &backup, d.pinned_digest.as_deref().unwrap_or(""));
+            let script = windows_staged_install_script(&d.path, &relaunch, &d.version.to_string_short(), d.pinned_digest.as_deref().unwrap_or(""), std::process::id());
             InstallPlan {
                 describe: format!(
-                    "run NSIS installer {} /S after GUI exit, relaunch {}",
+                    "apply authenticated staged package {} after GUI exit, relaunch {}",
                     d.path.display(),
                     relaunch.display()
                 ),
@@ -1504,6 +1504,131 @@ try {
         if installer { "$true" } else { "$false" },
         if payload == backup { "$true" } else { "$false" },
         marker
+    )
+}
+
+/// On startup, an interrupted managed package must recover before any wallet
+/// or embedded node opens. Recovery is a separate process because Windows
+/// cannot atomically replace the executable currently running.
+#[cfg(target_os = "windows")]
+pub enum WindowsPackageStartup {
+    Proceed(Option<std::fs::File>),
+    Exit,
+}
+#[cfg(target_os = "windows")]
+pub fn recover_interrupted_windows_package(args: &[String]) -> Result<WindowsPackageStartup, String> {
+    use std::io::Write as _;
+    use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
+    let executable = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let Some(bin) = executable.parent() else { return Ok(WindowsPackageStartup::Proceed(None)); };
+    if !bin.file_name().is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("bin")) ||
+        !executable.file_name().is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("tri7_wallet_gui.exe")) {
+        return Ok(WindowsPackageStartup::Proceed(None));
+    }
+    let Some(root) = bin.parent() else { return Ok(WindowsPackageStartup::Proceed(None)); };
+    // Keep an exclusive root lock for the entire GUI lifetime. An updater
+    // cannot apply files while a second GUI of this installation is running.
+    let lock_path = bin.join(".tri7-package.lock");
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true)
+        .share_mode(0).open(&lock_path)
+        .map_err(|e| format!("installation is locked or updating: {e}"))?;
+    let active = bin.join(".tri7-package-active.json");
+    match std::fs::symlink_metadata(&active) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WindowsPackageStartup::Proceed(Some(lock))),
+        Err(e) => return Err(format!("inspect package recovery journal: {e}")),
+    }
+    let script_path = bin.join(format!(".tri7-package-recover-{}.ps1", std::process::id()));
+    let launch_args = args.iter().map(|v| windows_quote_arg(v)).collect::<Vec<_>>().join(" ");
+    let script = format!(
+        "$root = {}\n$target = {}\n$parentPid = {}\n$launchArgs = '{}'\n{}\n{}",
+        ps_literal(root), ps_literal(&executable), std::process::id(),
+        launch_args.replace('\'', "''"),
+        include_str!("../scripts/windows-staged-package.ps1"),
+        r#"
+$ErrorActionPreference = 'Stop'
+try {
+    $p = Get-Process -Id $parentPid -ErrorAction SilentlyContinue
+    if ($null -ne $p) {
+        try {
+            $null = $p.Handle
+            if (!$p.WaitForExit(60000)) { throw 'Recovery GUI exit timed out' }
+        } finally { $p.Dispose() }
+    }
+    if (Get-Process -Name 'follow_tip' -ErrorAction SilentlyContinue) { throw 'Separate legacy node is running' }
+    $lock = Open-Tri7PackageLock $root
+    try { $recovered = Restore-Tri7ActiveJournal $root }
+    finally { $lock.Dispose() }
+    if ($recovered) {
+        $launch = New-Object System.Diagnostics.ProcessStartInfo
+        $launch.FileName = $target
+        $launch.Arguments = $launchArgs
+        $launch.UseShellExecute = $false
+        $null = [System.Diagnostics.Process]::Start($launch)
+    }
+    exit 0
+} catch {
+    $message = 'TRI7 package recovery did not complete. Wallet and node were not opened. ' + $_.Exception.Message
+    [IO.File]::WriteAllText([IO.Path]::Combine($root, 'bin', '.tri7-package-recovery-failed.txt'), $message)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show($message, 'TRI7 update recovery')
+    } catch { }
+    exit 1
+}
+"#
+    );
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&script_path)
+        .map_err(|e| format!("create package recovery script: {e}"))?;
+    file.write_all(script.as_bytes()).and_then(|_| file.sync_all())
+        .map_err(|e| format!("write package recovery script: {e}"))?;
+    drop(file);
+    let system_root = std::env::var_os("SystemRoot").ok_or("Windows system root missing")?;
+    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    std::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script_path)
+        .creation_flags(0x0800_0000)
+        .spawn().map_err(|e| format!("start package recovery: {e}"))?;
+    Ok(WindowsPackageStartup::Exit)
+}
+
+/// Managed NSIS updates use only the authenticated payload-only contract.
+/// The GUI gate remains closed until its complete interruption/relaunch
+/// lifecycle is verified on Windows, including initial legacy bootstrap.
+fn windows_staged_install_script(
+    installer: &Path,
+    target: &Path,
+    version: &str,
+    expected: &str,
+    parent_pid: u32,
+) -> String {
+    format!(
+        "$parentPid = {}\n$payload = {}\n$target = {}\n$version = '{}'\n$expected = '{}'\n{}\n{}",
+        parent_pid, ps_literal(installer), ps_literal(target),
+        version.replace('\'', "''"), expected.replace('\'', "''"),
+        include_str!("../scripts/windows-staged-package.ps1"),
+        r#"
+$ErrorActionPreference = 'Stop'
+$marker = Join-Path $PSScriptRoot 'install-failed.marker'
+try {
+    $p = Get-Process -Id $parentPid -ErrorAction SilentlyContinue
+    if ($null -ne $p) {
+        try {
+            $null = $p.Handle
+            if (!$p.WaitForExit(60000)) { throw 'GUI exit timed out' }
+        } finally { $p.Dispose() }
+    }
+    if (Get-Process -Name 'follow_tip' -ErrorAction SilentlyContinue) { throw 'Separate legacy node is running' }
+    $stage = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Tri7PackageStaging')
+    $null = Invoke-Tri7StagedPackage -Installer $payload -ExpectedSha256 $expected -ExpectedVersion $version -RunningExe $target -PrivateStageRoot $stage
+    Start-Process -FilePath $target
+    exit 0
+} catch {
+    Set-Content -LiteralPath $marker -Value $_.Exception.Message -Encoding UTF8
+    exit 1
+}
+"#
     )
 }
 
@@ -2924,22 +3049,23 @@ mod tests {
         let plan = build_install_plan_for(&d, exe);
         let (path, script) = plan.windows_script.clone().expect("windows plan");
         assert!(path.ends_with("tri7-update.ps1"));
-        assert!(script.contains("'/S'"), "silent NSIS flag");
+        assert!(script.contains("/S /TRI7STAGE=$nonce /D=$scratch"), "payload-only NSIS flag");
         assert!(script.contains("Get-Process -Id $parentPid"));
         assert!(script.contains("WaitForExit(60000)"));
         assert!(script.contains("Get-Process -Name 'follow_tip'"), "refuse active legacy node");
         assert!(!script.contains("taskkill"));
         assert!(!script.contains("Stop-ScheduledTask"));
         assert!(!script.contains("Get-ScheduledTask"));
-        assert!(script.contains("$info.FileName = $payload"));
-        assert!(script.contains("$info.UseShellExecute = $false"));
-        assert!(script.contains("$setup.WaitForExit()"));
+        assert!(script.contains("$start.FileName = $Installer"));
+        assert!(script.contains("$start.UseShellExecute = $false"));
+        assert!(script.contains("$setup.WaitForExit(120000)"));
         assert!(script.contains("$setup.ExitCode -ne 0"));
         assert!(script.contains("install-failed.marker"));
         assert!(script.contains("Start-Process -FilePath $target"));
-        assert!(script.contains("[System.Security.Cryptography.SHA256]::Create()"));
-        assert!(script.contains("Get-UpdateSha256 $payload"));
-        assert!(script.contains("Previous executable backup failed verification"));
+        assert!(script.contains("[Security.Cryptography.SHA256]::Create()"));
+        assert!(script.contains("Signed installer hash mismatch"));
+        assert!(script.contains("Write-Tri7ActiveJournal $active"));
+        assert!(script.contains("Installed GUI identity mismatch"));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
     }

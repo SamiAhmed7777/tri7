@@ -80,6 +80,15 @@ fn main() {
         eprintln!("PANIC at {loc}: {msg}");
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    let _package_lock = match tri7_core::updater::recover_interrupted_windows_package(&args) {
+        Ok(tri7_core::updater::WindowsPackageStartup::Exit) => std::process::exit(0),
+        Ok(tri7_core::updater::WindowsPackageStartup::Proceed(lock)) => lock,
+        Err(error) => {
+            eprintln!("package recovery refused: {error}");
+            std::process::exit(1);
+        }
+    };
     let selfcheck = args.iter().any(|a| a == "--selfcheck");
     let history_probe = args.iter().any(|a| a == "--history-probe");
     // v5 -min: start MINIMIZED (the start-on-login registration launches
