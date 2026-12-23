@@ -75,6 +75,35 @@ jobs:
           cargo test --release --features gui --lib -- --list > "$RUNNER_TEMP/tri7-gui-tests.txt"
           grep -Fx "$TEST: test" "$RUNNER_TEMP/tri7-gui-tests.txt"
           cargo test --release --features gui --lib "$TEST" -- --exact
+      - name: Capture actual startup-to-wallet transition
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth openbox imagemagick xdotool python3-opencv libgl1-mesa-dri
+          fixture="$(mktemp -d "$RUNNER_TEMP/splash-home.XXXXXX")"
+          mkdir -m 700 "$fixture/runtime"
+          output="$RUNNER_TEMP/splash-evidence"
+          mkdir -p "$output"
+          # Only a disposable home and loopback network are available to the
+          # wallet. Never run this GUI smoke against personal wallet data.
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            ip link set lo up
+            test "$(ls /sys/class/net | paste -sd, -)" = lo
+            exec runuser -u "$1" -- env -i HOME="$2" XDG_RUNTIME_DIR="$2/runtime" \
+              PATH=/usr/bin:/bin LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
+              xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
+              bash -c "openbox >/dev/null 2>&1 & wm=\$!; trap \"kill \$wm 2>/dev/null || true\" EXIT; \"\$@\"" \
+              bash /usr/bin/python3 "$3/scripts/ci/check-startup-splash.py" tri7 "$3/target/release/tri7_wallet_gui" "$3/src/gui/assets/images/splash.png" "$4"
+          ' bash "$(id -un)" "$fixture" "$GITHUB_WORKSPACE" "$output"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tri7-startup-visual-evidence
+          path: ${{ runner.temp }}/splash-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Package tarball + SHA256SUMS
         run: |
           VER=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
