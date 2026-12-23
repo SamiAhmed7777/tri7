@@ -1,0 +1,30 @@
+name: Release intake and immutability checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-publish.yml'
+      - '.github/workflows/release-intake-tests.yml'
+      - 'scripts/release-intake.py'
+      - 'scripts/test-release-intake.py'
+      - 'scripts/verify-published-release.py'
+      - 'scripts/test-verify-published-release.py'
+  push:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/release-publish.yml'
+      - '.github/workflows/release-intake-tests.yml'
+      - 'scripts/release-intake.py'
+      - 'scripts/test-release-intake.py'
+      - 'scripts/verify-published-release.py'
+      - 'scripts/test-verify-published-release.py'
+permissions:
+  contents: read
+jobs:
+  release-input-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          python3 scripts/test-release-intake.py
+          python3 scripts/test-verify-published-release.py

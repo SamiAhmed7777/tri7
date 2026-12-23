@@ -109,7 +109,23 @@ jobs:
           }
           if ((Stage-Fixture $stage $token) -ne 0) { throw 'stage extraction failed' }
           $meta = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
-          if ($meta.Comments -cne 'TRI7 update-stage-v1') { throw 'stage contract missing' }
+          if ($meta.Comments -cne 'TRI7 update-stage-v1' -or $meta.ProductVersion -cne '99.0.0' -or
+              $meta.FileVersion -cne '99.0.0.0' -or $meta.PrivateBuild -ine $guiHash -or
+              $meta.SpecialBuild -ine $manifestHash) {
+            throw "stage resource mismatch: language=$($meta.Language) file=$($meta.FileVersion) product=$($meta.ProductVersion) comments=$($meta.Comments) private=$($meta.PrivateBuild) special=$($meta.SpecialBuild)"
+          }
+          # The updater wrapper also runs in Windows PowerShell 5.1.
+          $env:TRI7_FIXTURE_SETUP = $setup
+          $env:TRI7_FIXTURE_GUI_HASH = $guiHash
+          $env:TRI7_FIXTURE_MANIFEST_HASH = $manifestHash
+          & powershell.exe -NoProfile -NonInteractive -Command {
+            $m = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:TRI7_FIXTURE_SETUP)
+            if ($m.Comments -cne 'TRI7 update-stage-v1' -or $m.ProductVersion -cne '99.0.0' -or
+                $m.FileVersion -cne '99.0.0.0' -or $m.PrivateBuild -ine $env:TRI7_FIXTURE_GUI_HASH -or
+                $m.SpecialBuild -ine $env:TRI7_FIXTURE_MANIFEST_HASH) { exit 1 }
+            exit 0
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 could not verify the same embedded resource' }
           $manifest = Join-Path $stage 'tri7-update-payload.json'
           if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ine $meta.SpecialBuild) {
             throw 'manifest resource digest mismatch'

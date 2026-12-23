@@ -43,6 +43,10 @@ Var TRI7Stage
     !error "GUI_SHA256 requires MANIFEST_SHA256"
   !endif
   VIProductVersion "${VERSION}.0"
+  ; FileVersionInfo requires FileVersion to select a populated language table.
+  VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}.0"
+  VIAddVersionKey /LANG=1033 "FileDescription" "${DISPLAYNAME} Installer"
+  VIAddVersionKey /LANG=1033 "ProductName" "${DISPLAYNAME}"
   VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
   VIAddVersionKey /LANG=1033 "PrivateBuild" "${GUI_SHA256}"
   VIAddVersionKey /LANG=1033 "SpecialBuild" "${MANIFEST_SHA256}"

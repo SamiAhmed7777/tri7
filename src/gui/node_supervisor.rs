@@ -3114,28 +3114,42 @@ impl EmbeddedNode {
     /// wait a BOUNDED time for the thread to finish, then let the caller drop
     /// this supervisor so tor/i2pd children are killed by their Drop impls.
     /// Never blocks the exit longer than `timeout`.
-    pub fn shutdown(&mut self, timeout: Duration) {
-        let Some(handle) = self.node_thread.take() else {
-            return;
-        };
-        if !self.node_finished.load(Ordering::SeqCst) {
+    pub fn shutdown_checked(&mut self, timeout: Duration) -> Result<bool, String> {
+        let deadline = Instant::now() + timeout;
+        if self.node_thread.is_some() {
             crate::shutdown::request();
-            let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline && !self.node_finished.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(50));
+            // Retain ownership on timeout. A finished flag alone does not
+            // prove the thread returned, and a successful join alone does
+            // not prove the node's final state persistence succeeded.
+            while let Some(handle) = self.node_thread.as_ref() {
+                if handle.is_finished() { break; }
+                if Instant::now() >= deadline { return Ok(false); }
+                std::thread::sleep(Duration::from_millis(25));
             }
-            if self.node_finished.load(Ordering::SeqCst) {
-                crate::node_embedded::embedded_log(
-                    "supervisor: node stopped cleanly on wallet exit (state persisted)",
-                );
-                let _ = handle.join();
-                return;
+            if let Some(handle) = self.node_thread.take() {
+                handle.join().map_err(|_| "embedded node panicked during shutdown".to_string())?;
+                if self.node_exit_code.load(Ordering::SeqCst) != 0 {
+                    return Err("embedded node did not report successful shutdown".into());
+                }
             }
-            crate::node_embedded::embedded_log(&format!(
-                "supervisor: node still running {}s after the stop request — exiting anyway (state on disk is resumable)",
-                timeout.as_secs()
-            ));
         }
+        // A snapshot child may still read or write the wallet's node state.
+        // Wait for that owned child instead of killing it or losing the handle.
+        if let Some(child) = self.snapshot_child.as_mut() {
+            loop {
+                match child.try_wait().map_err(|e| format!("snapshot child wait: {e}"))? {
+                    Some(_) => break,
+                    None if Instant::now() >= deadline => return Ok(false),
+                    None => std::thread::sleep(Duration::from_millis(25)),
+                }
+            }
+        }
+        self.snapshot_child = None;
+        Ok(true)
+    }
+
+    pub fn shutdown(&mut self, timeout: Duration) {
+        let _ = self.shutdown_checked(timeout);
     }
 
     /// restart counter (read by the GUI worker for its status snapshot)
@@ -6872,7 +6886,8 @@ pub struct NodeStatusView {
 pub struct NodeWorker {
     status: Arc<Mutex<NodeStatusView>>,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<std::thread::JoinHandle<bool>>,
+    shutdown_result: Option<bool>,
 }
 
 impl NodeWorker {
@@ -6933,10 +6948,19 @@ impl NodeWorker {
                         std::thread::sleep(Duration::from_millis(250));
                     }
                 }
-                node.shutdown(Duration::from_secs(3));
-                crate::node_embedded::embedded_log(
-                    "supervisor: node worker stopped (state persisted)",
-                );
+                // Continue cooperative shutdown on the worker thread. The GUI
+                // may time out, but neither the worker nor its owned node is
+                // detached. Only a positive checked result authorizes update.
+                loop {
+                    match node.shutdown_checked(Duration::from_secs(3)) {
+                        Ok(true) => break true,
+                        Ok(false) => continue,
+                        Err(error) => {
+                            crate::node_embedded::embedded_log(&format!("supervisor: update shutdown refused: {error}"));
+                            break false;
+                        }
+                    }
+                }
             }) {
             Ok(h) => Some(h),
             Err(e) => {
@@ -6951,6 +6975,7 @@ impl NodeWorker {
             status,
             stop,
             handle,
+            shutdown_result: None,
         }
     }
 
@@ -6968,23 +6993,67 @@ impl NodeWorker {
         }
     }
 
-    pub fn stop_and_join(&mut self, timeout: Duration) {
+    /// Returns true only after the owned worker returns a positive shutdown
+    /// result. Timeout retains the JoinHandle for a later conscious retry.
+    pub fn stop_and_join_checked(&mut self, timeout: Duration) -> bool {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let deadline = Instant::now() + timeout;
-            while !h.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            } else {
-                // said out loud rather than silent: the node keeps running in
-                // the background until its own stop completes
-                crate::node_embedded::embedded_log(
-                    "supervisor: node worker did not stop in time; it keeps stopping in the background",
-                );
-            }
+        if let Some(result) = self.shutdown_result { return result; }
+        let Some(h) = self.handle.as_ref() else {
+            // Failure to start a worker is not evidence of a clean stop.
+            return false;
+        };
+        let deadline = Instant::now() + timeout;
+        while !h.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
         }
+        if !h.is_finished() { return false; }
+        let result = self.handle.take().expect("joined handle").join().unwrap_or(false);
+        self.shutdown_result = Some(result);
+        result
+    }
+
+    pub fn stop_and_join(&mut self, timeout: Duration) {
+        let _ = self.stop_and_join_checked(timeout);
+    }
+
+}
+
+#[cfg(test)]
+mod checked_stop_tests {
+    use super::*;
+
+    #[test]
+    fn timeout_retains_worker_and_success_is_positive() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || rx.recv().unwrap());
+        let mut worker = NodeWorker {
+            status: Arc::new(Mutex::new(NodeStatusView {
+                tor: TorStatus::Unavailable, i2p: I2pStatus::Unavailable,
+                running: true, restarts: 0, hung: false, last_error: None,
+            })),
+            stop: Arc::new(AtomicBool::new(false)), handle: Some(handle),
+            shutdown_result: None,
+        };
+        assert!(!worker.stop_and_join_checked(Duration::ZERO));
+        assert!(worker.handle.is_some(), "timeout must retain the worker");
+        tx.send(true).unwrap();
+        assert!(worker.stop_and_join_checked(Duration::from_secs(2)));
+        assert!(worker.handle.is_none());
+        assert!(worker.stop_and_join_checked(Duration::ZERO));
+    }
+
+    #[test]
+    fn failed_worker_never_authorizes_update() {
+        let mut worker = NodeWorker {
+            status: Arc::new(Mutex::new(NodeStatusView {
+                tor: TorStatus::Unavailable, i2p: I2pStatus::Unavailable,
+                running: false, restarts: 0, hung: false, last_error: None,
+            })),
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: Some(std::thread::spawn(|| false)), shutdown_result: None,
+        };
+        assert!(!worker.stop_and_join_checked(Duration::from_secs(2)));
+        assert!(!worker.stop_and_join_checked(Duration::ZERO));
     }
 }
 
