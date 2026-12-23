@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture the actual GUI's splash and ordinary window on an isolated X server."""
 import argparse
+import json
 import os
 from pathlib import Path
 import signal
@@ -42,6 +43,11 @@ def main():
     p.add_argument('art', type=Path)
     p.add_argument('output', type=Path)
     a = p.parse_args()
+    # Fail closed before starting any wallet: the enclosing runner must have
+    # entered a fresh network namespace with only loopback.
+    interfaces = json.loads(subprocess.check_output(['ip', '-j', 'link', 'show'], timeout=5))
+    if [link['ifname'] for link in interfaces] != ['lo']:
+        raise RuntimeError('Refusing to launch wallet outside a loopback-only network namespace')
     art = cv2.imread(str(a.art), cv2.IMREAD_COLOR)
     if art is None or art.shape[1] <= art.shape[0]:
         raise RuntimeError('Invalid startup image')
@@ -53,10 +59,19 @@ def main():
     title = 'Cryptographic Triangles Classic' if a.edition == 'classic' else 'Cryptographic Triangles Tri7'
     args = [str(a.binary.resolve())]
     if a.edition == 'classic':
-        args += [f'-datadir={data}', '-listen=0', '-connect=0', '-dnsseed=0', '-staking=0', '-splash=1']
+        # This is a disposable, no-egress GUI diagnostic, not normal network
+        # operation. The production Tor boot cannot complete in this namespace.
+        # Use the existing explicit recovery options, not a product-code change.
+        args += [f'-datadir={data}', '-listen=0', '-connect=0', '-dnsseed=0', '-staking=0',
+                 '-notor=1', '-recovery-mode=1', '-i2p=0', '-splash=1']
     else:
         args += ['--wallet', str(data / 'wallet.dat'), '--state-dir', str(data), '--profile-dir', str(home / 'profile'), '--rpc', 'none']
-    proc = subprocess.Popen(args, cwd=home, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Preserve diagnostics in the disposable fixture rather than throwing
+    # away the Rust panic / Qt startup error. Never upload wallet files.
+    stderr_path = home / 'wallet-stderr.log'
+    with stderr_path.open('wb') as stderr:
+        proc = subprocess.Popen(args, cwd=home, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=stderr)
     try:
         deadline = time.monotonic() + 65
         seen = False
@@ -88,6 +103,17 @@ def main():
             time.sleep(.05)
         cv2.imwrite(str(a.output / 'last-frame.png'), screenshot)
         raise RuntimeError(f'No verified splash-to-wallet transition; best similarity {best:.3f}')
+    except Exception:
+        # Only selected diagnostic lines (no state/config/wallet dumps) go to CI.
+        if stderr_path.exists():
+            for line in stderr_path.read_text(errors='replace').splitlines()[-100:]:
+                if any(word in line.lower() for word in ('panic at', 'eframe failed', 'error', 'failed', 'glx', 'xkb')):
+                    print(line[:1000], flush=True)
+        try:
+            cv2.imwrite(str(a.output / 'failure-frame.png'), frame())
+        except Exception as capture_error:
+            print(f'Failure frame unavailable: {capture_error}', flush=True)
+        raise
     finally:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
