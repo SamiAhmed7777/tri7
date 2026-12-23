@@ -1673,7 +1673,8 @@ try {
     }
     if (Get-Process -Name 'follow_tip' -ErrorAction SilentlyContinue) { throw 'Separate legacy node is running' }
     $stage = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Tri7PackageStaging')
-    $null = Invoke-Tri7StagedPackage -Installer $payload -ExpectedSha256 $expected -ExpectedVersion $version -RunningExe $target -PrivateStageRoot $stage
+    $journal = Invoke-Tri7StagedPackage -Installer $payload -ExpectedSha256 $expected -ExpectedVersion $version -RunningExe $target -PrivateStageRoot $stage
+    Write-Output ('TRI7_PACKAGE_JOURNAL=' + $journal)
     Start-Process -FilePath $target
     exit 0
 } catch {

@@ -3,8 +3,9 @@
 // the exact built NSIS package and a pinned public 7.0.4 portable archive.
 // It never opens a real wallet, starts a node, or contacts a payment service.
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use std::os::windows::fs::OpenOptionsExt;
 use tri7_core::updater::{build_install_plan_for, preflight_windows_staged_installer, sha256_hex, DownloadedUpdate, UpdateFlavor, Version};
@@ -118,7 +119,7 @@ fn real_installed_gui_upgrade_and_interrupted_relaunch() {
     let script = script.replacen(&anchor, &format!("$parentPid = {prior_pid}"), 1);
     let wrapper = sandbox.path().join("real update.ps1");
     fs::write(&wrapper, script).unwrap();
-    let mut wrapper_process = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&wrapper).spawn().unwrap();
+    let mut wrapper_process = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&wrapper).stdout(Stdio::piped()).spawn().unwrap();
     assert!(wait_status(&mut wrapper_process).success(), "staged update wrapper failed");
     assert_eq!(digest(&exe), candidate_hash);
     wait_report(&next_report);
@@ -133,17 +134,24 @@ fn real_installed_gui_upgrade_and_interrupted_relaunch() {
 
     // Reconstitute the real interrupted transaction boundary, using the
     // exact records and retained previous bytes from the completed updater.
-    let stage = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("Tri7PackageStaging");
-    let matching = fs::read_dir(stage).unwrap().filter_map(Result::ok).filter_map(|e| {
-        let path = e.path().join("transaction.json");
-        let bytes = fs::read(&path).ok()?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        value["root"].as_str()?.eq_ignore_ascii_case(&root.to_string_lossy()).then_some(bytes)
-    }).collect::<Vec<_>>();
-    assert_eq!(matching.len(), 1, "exact single prior package transaction");
+    let mut output = String::new();
+    wrapper_process.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    let journals = output.lines().filter_map(|line| line.trim().strip_prefix("TRI7_PACKAGE_JOURNAL=")).collect::<Vec<_>>();
+    assert_eq!(journals.len(), 1, "exact single returned package journal: {output}");
+    let journal = PathBuf::from(journals[0]);
+    assert_eq!(journal.file_name().unwrap(), "transaction.json");
+    let bytes = fs::read(&journal).expect("read exact returned transaction journal");
+    let record: serde_json::Value = serde_json::from_slice(&bytes).expect("decode returned journal");
+    let recorded_root = PathBuf::from(record["root"].as_str().expect("recorded installation root"));
+    // Windows runner temporary paths can use a DOS alias (RUNNER~1) while
+    // .NET resolves the long name. Compare their exact filesystem identity.
+    assert_eq!(fs::canonicalize(&recorded_root).unwrap(), fs::canonicalize(&root).unwrap(), "journal belongs to another install root");
+    let gui_record = record["files"].as_array().unwrap().iter().find(|f| f["relative"] == "bin/tri7_wallet_gui.exe").expect("GUI transaction entry");
+    assert_eq!(gui_record["oldHash"].as_str(), Some(old_hash.as_str()));
+    assert_eq!(gui_record["newHash"].as_str(), Some(candidate_hash.as_str()));
     let active = bin.join(".tri7-package-active.json");
     assert!(!active.exists());
-    fs::write(&active, &matching[0]).unwrap();
+    fs::write(&active, &bytes).unwrap();
     let recovery_report = root.join("recovery report.json");
     let mut recovering = Command::new(&exe).args(report_args(&root, &recovery_report)).spawn().unwrap();
     assert_eq!(wait_status(&mut recovering).code(), Some(0), "GUI must exit before opening wallet and hand recovery to helper");
