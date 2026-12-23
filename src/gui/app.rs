@@ -1995,6 +1995,25 @@ impl Tri7App {
     // ONLY when the pure state machine in src/updater.rs holds a banner
     // phase; never downloads or installs without the user's click.
     // -----------------------------------------------------------------------
+    fn install_foreground_update(&mut self) {
+        // Borrow the node and state independently; no wrapper is launched
+        // until the existing worker reports a successful cooperative stop.
+        let node = &mut self.node;
+        let result = self.st.updater_install_action(|| {
+            node.as_mut().map(|worker| worker.stop_and_join_checked(
+                std::time::Duration::from_secs(5))).unwrap_or(true)
+        });
+        match result {
+            Ok(desc) => {
+                self.st.status_log.push(format!("update: {desc}"));
+                // State has been flushed; the owned worker positively
+                // stopped. Exit now so no other GUI events can write again.
+                std::process::exit(0);
+            }
+            Err(error) => self.st.status_log.push(format!("update: {error}")),
+        }
+    }
+
     fn update_banner(&mut self, ui: &mut egui::Ui) {
         let Some(line) = self.st.updater_banner_line() else {
             return;
@@ -2038,7 +2057,7 @@ impl Tri7App {
         ui.add_space(2.0);
         ui.horizontal(|ui| match &phase {
             UpdatePhaseKind::Available => {
-                if th::primary_button(ui, "Download & Install").clicked() {
+                if th::primary_button(ui, if cfg!(windows) { "Update & restart" } else { "Download & Install" }).clicked() {
                     if let Err(e) = self.st.updater_download_action() {
                         self.st.status_log.push(format!("update: {e}"));
                     }
@@ -2059,10 +2078,7 @@ impl Tri7App {
             }
             UpdatePhaseKind::ReadyToInstall => {
                 if th::primary_button(ui, "Install now & restart").clicked() {
-                    match self.st.updater_install_action() {
-                        Ok(desc) => self.st.status_log.push(format!("update: {desc}")),
-                        Err(e) => self.st.status_log.push(format!("update: {e}")),
-                    }
+                    self.install_foreground_update();
                 }
                 if th::ghost_button(ui, "Skip this version").clicked() {
                     self.st.updater_skip_action();
@@ -2394,6 +2410,9 @@ impl eframe::App for Tri7App {
         }
         // auto-update: startup + every 6h auto-check, event drain (non-blocking)
         self.st.updater_tick();
+        if self.st.take_ready_foreground_update() {
+            self.install_foreground_update();
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(
             // smooth staking pulse when on; modest idle cadence otherwise
             if self
@@ -6395,8 +6414,9 @@ impl Tri7App {
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Checks authenticated TUF metadata on startup and every 6 hours; \
-                         nothing downloads or installs without your confirmation.",
+                        "Checks authenticated TUF metadata on startup and every 6 hours. \
+                         Update & restart approves the shown download, installation and restart; \
+                         background downloads still require separate installation approval.",
                     )
                     .size(12.0)
                     .color(th::TEXT_MUTED),
@@ -6406,8 +6426,15 @@ impl Tri7App {
                         self.st.updater_manual_check_action();
                     }
                     if th::ghost_button(ui, "Restore previous version").clicked() {
-                        match self.st.updater_restore_previous_action() {
-                            Ok(desc) => self.st.status_log.push(format!("update: {desc}")),
+                        let node = &mut self.node;
+                        match self.st.updater_restore_previous_action(|| {
+                            node.as_mut().map(|worker| worker.stop_and_join_checked(
+                                std::time::Duration::from_secs(5))).unwrap_or(true)
+                        }) {
+                            Ok(desc) => {
+                                self.st.status_log.push(format!("update: {desc}"));
+                                std::process::exit(0);
+                            }
                             Err(e) => self.st.status_log.push(format!("update: {e}")),
                         }
                     }
@@ -6436,7 +6463,7 @@ impl Tri7App {
                     self.st.updater.phase,
                     crate::updater::UpdatePhase::Available
                 ) {
-                    if th::primary_button(ui, "Download & Install").clicked() {
+                    if th::primary_button(ui, if cfg!(windows) { "Update & restart" } else { "Download & Install" }).clicked() {
                         if let Err(e) = self.st.updater_download_action() {
                             self.st.status_log.push(format!("update: {e}"));
                         }

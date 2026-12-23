@@ -1241,10 +1241,59 @@ pub struct InstallPlan {
     pub windows_script: Option<(PathBuf, String)>,
     pub posix: Option<(PathBuf, PathBuf)>,
     pub relaunch: PathBuf,
+    pub relaunch_args: Vec<String>,
     pub backup: PathBuf,
     /// Authenticated expected payload length + SHA256 for install-time
     /// re-verification (None for tests/rollback plans that are not new payloads).
     pub expected: Option<(u64, String)>,
+}
+
+// Quote one Windows argv token according to the CreateProcess/MS CRT
+// convention. Paths can contain spaces, quotes or trailing backslashes.
+fn windows_quote_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if ch == '"' {
+            out.extend(std::iter::repeat('\\').take(slashes * 2 + 1));
+        } else {
+            out.extend(std::iter::repeat('\\').take(slashes));
+        }
+        slashes = 0;
+        out.push(ch);
+    }
+    out.extend(std::iter::repeat('\\').take(slashes * 2));
+    out.push('"');
+    out
+}
+
+impl InstallPlan {
+    /// Preserve the explicitly selected wallet/profile on relaunch. Only
+    /// the new literal PowerShell wrapper accepts these arguments; never
+    /// interpolate them into a cmd.exe script.
+    pub fn set_relaunch_args(&mut self, args: Vec<String>) -> Result<(), String> {
+        if let Some((path, script)) = &mut self.windows_script {
+            if path.extension().and_then(|v| v.to_str()) != Some("ps1") {
+                return Err("relaunch arguments unavailable for legacy wrapper".into());
+            }
+            let anchor = "    Start-Process -FilePath $target";
+            if !script.contains(anchor) {
+                return Err("relaunch point missing from update wrapper".into());
+            }
+            let quoted = args.iter().map(|a| windows_quote_arg(a)).collect::<Vec<_>>().join(" ");
+            let replacement = format!(
+                "    $launch = New-Object System.Diagnostics.ProcessStartInfo\n    $launch.FileName = $target\n    $launch.Arguments = '{}'\n    $launch.UseShellExecute = $false\n    $null = [System.Diagnostics.Process]::Start($launch)",
+                quoted.replace('\'', "''")
+            );
+            *script = script.replace(anchor, &replacement);
+        }
+        self.relaunch_args = args;
+        Ok(())
+    }
 }
 
 pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
@@ -1269,6 +1318,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch,
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1290,6 +1340,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch: exe.clone(),
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1306,6 +1357,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: Some((new_bin, exe.clone())),
                 relaunch: exe.clone(),
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1504,6 +1556,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: None,
             relaunch: exe.to_path_buf(),
             backup,
+            relaunch_args: Vec::new(),
             expected: None,
         })
     } else {
@@ -1517,6 +1570,7 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: Some((backup.clone(), exe.to_path_buf())),
             relaunch: exe.to_path_buf(),
             backup,
+            relaunch_args: Vec::new(),
             expected: None,
         })
     }
@@ -1749,6 +1803,7 @@ pub mod runtime {
                 .map(|(len, sha)| (*len, sha.as_str()));
             apply_posix_install_verified(new_bin, target, &plan.backup, exp)?;
             std::process::Command::new(target)
+                .args(&plan.relaunch_args)
                 .arg("--relaunched-after-update")
                 .spawn()
                 .map_err(|e| format!("relaunch: {e}"))?;
@@ -2915,6 +2970,27 @@ mod tests {
         assert!(!script.contains("Stop-ScheduledTask"));
         assert_eq!(plan.relaunch, exe);
         assert_eq!(plan.backup, backup_path_for(exe));
+    }
+
+    #[test]
+    fn windows_relaunch_arguments_are_quoted_and_literal() {
+        assert_eq!(windows_quote_arg("C:\\Our Wallet\\"),
+                   "\"C:\\Our Wallet\\\\\"");
+        assert_eq!(windows_quote_arg("quote\"test"), "\"quote\\\"test\"");
+        let update = DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("99.0.0"),
+            path: PathBuf::from("C:\\stage\\update.exe"),
+            size: 1,
+            pinned_digest: Some("0".repeat(64)),
+        };
+        let mut plan = build_install_plan_for(&update, Path::new("C:\\Wallet\\tri7_wallet_gui.exe"));
+        let args = vec!["--wallet".to_string(), "C:\\O'Brien\\100%\\wallet & data.dat".to_string()];
+        plan.set_relaunch_args(args.clone()).unwrap();
+        let script = &plan.windows_script.as_ref().unwrap().1;
+        assert!(script.contains("\"C:\\O''Brien\\100%\\wallet & data.dat\""));
+        assert!(script.contains("$launch.UseShellExecute = $false"));
+        assert_eq!(plan.relaunch_args, args);
     }
 
     #[test]
