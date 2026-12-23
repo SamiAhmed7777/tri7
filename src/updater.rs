@@ -1257,7 +1257,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .path
                 .parent()
                 .unwrap_or(Path::new("."))
-                .join("tri7-update.bat");
+                .join("tri7-update.ps1");
             let script = windows_wait_install_script(&d.path, &relaunch, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
@@ -1277,7 +1277,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 .path
                 .parent()
                 .unwrap_or(Path::new("."))
-                .join("tri7-update.bat");
+                .join("tri7-update.ps1");
             let script = windows_wait_replace_script(&d.path, &exe, &backup, d.pinned_digest.as_deref().unwrap_or(""));
             InstallPlan {
                 describe: format!(
@@ -1331,58 +1331,97 @@ pub fn backup_digest_path(backup: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+// PowerShell's literal quoting is independent of cmd.exe expansion, so
+// paths containing apostrophes, percent signs, and shell metacharacters
+// stay data. These scripts are launched directly via -File, never via cmd.
+fn ps_literal(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+}
+
+fn windows_update_script(
+    payload: &Path,
+    target: &Path,
+    backup: &Path,
+    expected_sha256: &str,
+    parent_pid: u32,
+    installer: bool,
+) -> String {
+    let marker = r#"
+$ErrorActionPreference = 'Stop'
+$marker = Join-Path $PSScriptRoot 'install-failed.marker'
+try {
+    # Retain the specific process object/handle while waiting. A recycled
+    # PID can at worst delay the update; nothing is terminated.
+    $p = Get-Process -Id $parentPid -ErrorAction SilentlyContinue
+    if ($null -ne $p) {
+        try {
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { throw 'GUI exit timed out' }
+        } finally { $p.Dispose() }
+    }
+    # A separately launched legacy node is not owned by this updater.
+    # Refuse rather than stop a service, scheduled job, or other wallet.
+    if (Get-Process -Name 'follow_tip' -ErrorAction SilentlyContinue) {
+        throw 'A separate legacy node is running; update deferred'
+    }
+    if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid authenticated hash' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $payload).Hash -ine $expected) {
+        throw 'Update payload hash mismatch'
+    }
+    # Verify the backup before replacing anything.
+    $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash
+    Copy-Item -LiteralPath $target -Destination $backup -Force
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $backup).Hash -ine $oldHash) {
+        throw 'Previous executable backup failed verification'
+    }
+    Set-Content -LiteralPath ($backup + '.sha256') -Value ($oldHash.ToLowerInvariant()) -Encoding ASCII
+    if ($installer) {
+        $setup = Start-Process -FilePath $payload -ArgumentList '/S' -Wait -PassThru
+        if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed executable missing' }
+    } else {
+        # Copy to a new file in the destination directory, reverify, then
+        # atomically replace on the same filesystem. Never delete the old
+        # target first or mistake a failed copy/move for a completed update.
+        $staged = $target + '.new'
+        if (Test-Path -LiteralPath $staged) { throw 'Existing replacement staging file; update deferred' }
+        Copy-Item -LiteralPath $payload -Destination $staged
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $staged).Hash -ine $expected) {
+            throw 'Staged executable hash mismatch'
+        }
+        [System.IO.File]::Replace($staged, $target, $null)
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -ine $expected) {
+            throw 'Replaced executable hash mismatch; verified backup retained'
+        }
+    }
+    Start-Process -FilePath $target
+    exit 0
+} catch {
+    Set-Content -LiteralPath $marker -Value $_.Exception.Message -Encoding UTF8
+    exit 1
+}
+"#;
+    // Only numeric process IDs and a boolean are emitted as executable
+    // syntax. The authenticated hash is a quoted value and validated again.
+    format!(
+        "$parentPid = {}\n$payload = {}\n$target = {}\n$backup = {}\n$expected = '{}'\n$installer = {}\n{}",
+        parent_pid,
+        ps_literal(payload),
+        ps_literal(target),
+        ps_literal(backup),
+        expected_sha256.replace('\'', "''"),
+        if installer { "$true" } else { "$false" },
+        marker
+    )
+}
+
 pub fn windows_wait_install_script(
     installer: &Path,
     relaunch: &Path,
     backup: &Path,
     expected_sha256: &str,
 ) -> String {
-    format!(
-        "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify payload, silent-install, relaunch on success\r\n\
-         set /a n=0\r\n\
-         break > \"%~dp0update-tasks.txt\"\r\n\
-         :wait\r\n\
-         tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
-         set /a n=0\r\n\
-         :waitd\r\n\
-         tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
-         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
-         if errorlevel 1 goto :hashfail\r\n\
-         if exist \"{}\" copy /Y \"{}\" \"{}\" >nul\r\n\
-         if exist \"{}\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"$h=(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower(); Set-Content -LiteralPath '{}.sha256' -Value $h\" >nul 2>&1\r\n\
-         powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-ScheduledTask | Where-Object {{ (@($_.Actions | ForEach-Object {{ $_.Execute + ' ' + $_.Arguments }}) -join ' ') -match 'follow_tip|ft_run' }} | ForEach-Object {{ ($_.TaskPath + $_.TaskName) | Out-File \"%~dp0update-tasks.txt\" -Append; Stop-ScheduledTask -TaskPath $_.TaskPath -TaskName $_.TaskName }}\" >nul 2>&1\r\n\
-         taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
-         timeout /t 2 /nobreak >nul\r\n\
-         taskkill /F /IM follow_tip.exe >nul 2>&1\r\n\
-         \"{}\" /S\r\n\
-         set /a rc=%errorlevel%\r\n\
-         if not %rc%==0 > \"%~dp0install-failed.marker\" echo update-install-failed rc=%rc%\r\n\
-         if not %rc%==0 goto :restart_tasks\r\n\
-         start \"\" \"{}\"\r\n\
-         goto :restart_tasks\r\n\
-         :hashfail\r\n\
-         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
-         :restart_tasks\r\n\
-         if exist \"%~dp0update-tasks.txt\" powershell -NoProfile -ExecutionPolicy Bypass -Command \"Get-Content '%~dp0update-tasks.txt' | ForEach-Object {{ $id = $_; $i = $id.LastIndexOf('\\'); Start-ScheduledTask -TaskPath $id.Substring(0, $i + 1) -TaskName $id.Substring($i + 1) }}\" >nul 2>&1\r\n\
-         del \"%~f0\"\r\n\
-         exit /b 0\r\n\
-         :timeout\r\n\
-         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
-         goto :restart_tasks\r\n",
-        installer.display(),
-        expected_sha256,
-        relaunch.display(),
-        relaunch.display(),
-        backup.display(),
-        backup.display(),
-        backup.display(),
-        backup.display(),
-        installer.display(),
-        relaunch.display()
-    )
+    windows_update_script(installer, relaunch, backup, expected_sha256, std::process::id(), true)
 }
 
 pub fn windows_wait_replace_script(
@@ -1391,43 +1430,7 @@ pub fn windows_wait_replace_script(
     backup: &Path,
     expected_sha256: &str,
 ) -> String {
-    format!(
-        "@echo off\r\n\
-         rem tri7 auto-update: wait for GUI exit (max 60s), settle the daemon (max 15s), verify hash, backup, stage+move, relaunch\r\n\
-         set /a n=0\r\n\
-         :wait\r\n\
-         tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 60 goto :timeout & timeout /t 1 /nobreak >nul & goto wait)\r\n\
-         set /a n=0\r\n\
-         :waitd\r\n\
-         tasklist /FI \"IMAGENAME eq follow_tip.exe\" 2>nul | find /I \"follow_tip.exe\" >nul\r\n\
-         if not errorlevel 1 (set /a n+=1 & if %n% GEQ 15 goto :timeout & timeout /t 1 /nobreak >nul & goto waitd)\r\n\
-         powershell -NoProfile -ExecutionPolicy Bypass -Command \"if ((Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower() -ne '{}') {{ exit 2 }}\" >nul 2>&1\r\n\
-         if errorlevel 1 goto :hashfail\r\n\
-         copy /Y \"{}\" \"{}\" >nul\r\n\
-         copy /Y \"{}\" \"{}.new\" >nul\r\n\
-         move /Y \"{}.new\" \"{}\" >nul\r\n\
-         start \"\" \"{}\"\r\n\
-         del \"%~f0\"\r\n\
-         exit /b 0\r\n\
-         :hashfail\r\n\
-         > \"%~dp0install-failed.marker\" echo update-payload-hash-mismatch\r\n\
-         del \"%~f0\"\r\n\
-         exit /b 0\r\n\
-         :timeout\r\n\
-         > \"%~dp0install-failed.marker\" echo update-install-skip-timeout\r\n\
-         del \"%~f0\"\r\n\
-         exit /b 0\r\n",
-        new_payload.display(),
-        expected_sha256,
-        target.display(),
-        backup.display(),
-        new_payload.display(),
-        target.display(),
-        target.display(),
-        target.display(),
-        target.display()
-    )
+    windows_update_script(new_payload, target, backup, expected_sha256, std::process::id(), false)
 }
 
 /// One-click rollback plan ("Restore previous version"). Does not touch the
@@ -1685,9 +1688,18 @@ pub mod runtime {
                 }
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                std::process::Command::new("cmd")
-                    .args(["/C", &script_path.to_string_lossy()])
-                    .creation_flags(CREATE_NO_WINDOW)
+                let mut command = if script_path.extension().and_then(|v| v.to_str()) == Some("ps1") {
+                    let mut command = std::process::Command::new("powershell");
+                    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+                    command.arg(script_path);
+                    command
+                } else {
+                    // Existing explicit restore action has its own wrapper.
+                    let mut command = std::process::Command::new("cmd");
+                    command.args(["/C", &script_path.to_string_lossy()]);
+                    command
+                };
+                command.creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| format!("spawn installer wrapper: {e}"))?;
                 Ok(())
@@ -2826,22 +2838,19 @@ mod tests {
         let exe = Path::new("C:\\Users\\s\\AppData\\Local\\Tri7Wallet\\bin\\tri7_wallet_gui.exe");
         let plan = build_install_plan_for(&d, exe);
         let (path, script) = plan.windows_script.clone().expect("windows plan");
-        assert!(path.ends_with("tri7-update.bat"));
-        assert!(script.contains("/S"), "silent NSIS flag");
-        assert!(script.contains("tasklist"), "wait for GUI exit");
-        assert!(script.contains("follow_tip.exe"), "wait for daemon exit");
-        assert!(script.contains("GEQ 60"), "GUI wait bounded at 60s");
-        assert!(script.contains("GEQ 15"), "daemon wait bounded at 15s");
-        assert!(script.contains("taskkill /F /IM follow_tip.exe"));
-        assert!(script.contains("Get-ScheduledTask") && script.contains("Stop-ScheduledTask"));
-        assert!(script.contains("follow_tip|ft_run"));
-        assert!(script.contains("update-tasks.txt"));
-        assert!(script.contains("set /a rc=%errorlevel%"));
+        assert!(path.ends_with("tri7-update.ps1"));
+        assert!(script.contains("'/S'"), "silent NSIS flag");
+        assert!(script.contains("Get-Process -Id $parentPid"));
+        assert!(script.contains("WaitForExit(60000)"));
+        assert!(script.contains("Get-Process -Name 'follow_tip'"), "refuse active legacy node");
+        assert!(!script.contains("taskkill"));
+        assert!(!script.contains("Stop-ScheduledTask"));
+        assert!(!script.contains("Get-ScheduledTask"));
+        assert!(script.contains("$setup.ExitCode -ne 0"));
         assert!(script.contains("install-failed.marker"));
-        assert!(script.contains("start \"\""));
+        assert!(script.contains("Start-Process -FilePath $target"));
         assert!(script.contains("Get-FileHash"));
-        assert!(script.contains("hashfail"));
-        assert!(script.contains(":timeout"));
+        assert!(script.contains("Previous executable backup failed verification"));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
     }
@@ -2858,15 +2867,72 @@ mod tests {
         let exe = Path::new("D:\\Apps\\tri7_wallet_gui.exe");
         let plan = build_install_plan_for(&d, exe);
         let (_, script) = plan.windows_script.expect("windows plan");
-        assert!(script.contains("copy /Y"));
-        assert!(script.contains(".new\""));
-        assert!(script.contains("move /Y"));
-        assert!(script.contains("follow_tip.exe"));
-        assert!(script.contains("GEQ 60"));
-        assert!(script.contains("GEQ 15"));
+        assert!(script.contains("Copy-Item -LiteralPath $payload -Destination $staged"));
+        assert!(script.contains("[System.IO.File]::Replace($staged, $target, $null)"));
+        assert!(script.contains("Staged executable hash mismatch"));
+        assert!(script.contains("Previous executable backup failed verification"));
+        assert!(script.contains("WaitForExit(60000)"));
         assert!(!script.contains("taskkill"));
+        assert!(!script.contains("Stop-ScheduledTask"));
         assert_eq!(plan.relaunch, exe);
         assert_eq!(plan.backup, backup_path_for(exe));
+    }
+
+    #[test]
+    fn windows_powershell_paths_are_literal() {
+        assert_eq!(ps_literal(Path::new("C:\\O'Brien\\100%\\wallet & data.exe")),
+                   "'C:\\O''Brien\\100%\\wallet & data.exe'");
+    }
+
+    // Actual wrapper execution on disposable copies of system executables.
+    // No real wallet data, no live network, no system install.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_portable_update_waits_verifies_replaces_and_preserves_data() {
+        let dir = crate::testsupport::test_dir("tri7-win-update-wrapper");
+        let target = dir.join("target.exe");
+        let payload = dir.join("payload.exe");
+        let backup = backup_path_for(&target);
+        let script_path = dir.join("update.ps1");
+        let wallet = dir.join("wallet.dat");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+            .join("System32");
+        std::fs::copy(system.join("where.exe"), &target).unwrap();
+        std::fs::copy(system.join("whoami.exe"), &payload).unwrap();
+        std::fs::write(&wallet, b"disposable wallet marker").unwrap();
+        let previous = std::fs::read(&target).unwrap();
+        let replacement = std::fs::read(&payload).unwrap();
+        let mut parent = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 2"])
+            .spawn().unwrap();
+        std::fs::write(&script_path, windows_update_script(
+            &payload, &target, &backup, &sha256_hex(&replacement), parent.id(), false,
+        )).unwrap();
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path).status().unwrap();
+        assert!(parent.try_wait().unwrap().is_some(), "wrapper must wait for its parent");
+        assert!(status.success(), "actual PowerShell wrapper failed: {status}");
+        assert_eq!(std::fs::read(&target).unwrap(), replacement);
+        assert_eq!(std::fs::read(&backup).unwrap(), previous);
+        verify_backup_digest(&backup).unwrap();
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"disposable wallet marker");
+        // Re-run with a deliberately incorrect pin. The new target and
+        // existing verified previous copy must not be touched.
+        let mut exited = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"]).spawn().unwrap();
+        let pid = exited.id();
+        exited.wait().unwrap();
+        std::fs::write(&script_path, windows_update_script(
+            &payload, &target, &backup, &"0".repeat(64), pid, false,
+        )).unwrap();
+        let failed = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path).status().unwrap();
+        assert!(!failed.success());
+        assert_eq!(std::fs::read(&target).unwrap(), replacement);
+        assert_eq!(std::fs::read(&backup).unwrap(), previous);
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"disposable wallet marker");
     }
 
     #[test]
