@@ -1349,6 +1349,19 @@ fn windows_update_script(
     let marker = r#"
 $ErrorActionPreference = 'Stop'
 $marker = Join-Path $PSScriptRoot 'install-failed.marker'
+# Windows PowerShell can run without its utility module (e.g. a sanitized
+# app/test environment). Use the standard .NET streaming SHA256 API rather
+# than depending on Get-FileHash; exactly the same hash is still required.
+function Get-UpdateSha256([string]$path) {
+    $stream = [System.IO.File]::OpenRead($path)
+    try {
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = $hasher.ComputeHash($stream)
+            return [System.BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+        } finally { $hasher.Dispose() }
+    } finally { $stream.Dispose() }
+}
 try {
     # Retain the specific process object/handle while waiting. A recycled
     # PID can at worst delay the update; nothing is terminated.
@@ -1365,13 +1378,13 @@ try {
         throw 'A separate legacy node is running; update deferred'
     }
     if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid authenticated hash' }
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $payload).Hash -ine $expected) {
+    if ((Get-UpdateSha256 $payload) -ine $expected) {
         throw 'Update payload hash mismatch'
     }
     # Verify the backup before replacing anything.
-    $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash
+    $oldHash = (Get-UpdateSha256 $target)
     Copy-Item -LiteralPath $target -Destination $backup -Force
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $backup).Hash -ine $oldHash) {
+    if ((Get-UpdateSha256 $backup) -ine $oldHash) {
         throw 'Previous executable backup failed verification'
     }
     Set-Content -LiteralPath ($backup + '.sha256') -Value ($oldHash.ToLowerInvariant()) -Encoding ASCII
@@ -1395,11 +1408,11 @@ try {
         $staged = $target + '.new'
         if (Test-Path -LiteralPath $staged) { throw 'Existing replacement staging file; update deferred' }
         Copy-Item -LiteralPath $payload -Destination $staged
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $staged).Hash -ine $expected) {
+        if ((Get-UpdateSha256 $staged) -ine $expected) {
             throw 'Staged executable hash mismatch'
         }
         [System.IO.File]::Replace($staged, $target, $null)
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -ine $expected) {
+        if ((Get-UpdateSha256 $target) -ine $expected) {
             throw 'Replaced executable hash mismatch; verified backup retained'
         }
     }
@@ -2861,7 +2874,8 @@ mod tests {
         assert!(script.contains("$setup.ExitCode -ne 0"));
         assert!(script.contains("install-failed.marker"));
         assert!(script.contains("Start-Process -FilePath $target"));
-        assert!(script.contains("Get-FileHash"));
+        assert!(script.contains("[System.Security.Cryptography.SHA256]::Create()"));
+        assert!(script.contains("Get-UpdateSha256 $payload"));
         assert!(script.contains("Previous executable backup failed verification"));
         assert_eq!(plan.relaunch, exe);
         assert!(plan.backup.to_string_lossy().ends_with(".bak"));
@@ -2924,7 +2938,8 @@ mod tests {
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script_path).status().unwrap();
         assert!(parent.try_wait().unwrap().is_some(), "wrapper must wait for its parent");
-        assert!(status.success(), "actual PowerShell wrapper failed: {status}");
+        assert!(status.success(), "actual PowerShell wrapper failed: {status}: {}",
+                std::fs::read_to_string(dir.join("install-failed.marker")).unwrap_or_default());
         assert_eq!(std::fs::read(&target).unwrap(), replacement);
         assert_eq!(std::fs::read(&backup).unwrap(), previous);
         verify_backup_digest(&backup).unwrap();
