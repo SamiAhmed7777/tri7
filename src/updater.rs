@@ -1376,8 +1376,17 @@ try {
     }
     Set-Content -LiteralPath ($backup + '.sha256') -Value ($oldHash.ToLowerInvariant()) -Encoding ASCII
     if ($installer) {
-        $setup = Start-Process -FilePath $payload -ArgumentList '/S' -Wait -PassThru
-        if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
+        # Execute the exact authenticated image, independent of filename
+        # extension or shell file association (TUF target names may be .bin).
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $payload
+        $info.Arguments = '/S'
+        $info.UseShellExecute = $false
+        $setup = [System.Diagnostics.Process]::Start($info)
+        try {
+            $setup.WaitForExit()
+            if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
+        } finally { $setup.Dispose() }
         if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed executable missing' }
     } else {
         # Copy to a new file in the destination directory, reverify, then
@@ -2846,6 +2855,9 @@ mod tests {
         assert!(!script.contains("taskkill"));
         assert!(!script.contains("Stop-ScheduledTask"));
         assert!(!script.contains("Get-ScheduledTask"));
+        assert!(script.contains("$info.FileName = $payload"));
+        assert!(script.contains("$info.UseShellExecute = $false"));
+        assert!(script.contains("$setup.WaitForExit()"));
         assert!(script.contains("$setup.ExitCode -ne 0"));
         assert!(script.contains("install-failed.marker"));
         assert!(script.contains("Start-Process -FilePath $target"));
@@ -2933,6 +2945,40 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), replacement);
         assert_eq!(std::fs::read(&backup).unwrap(), previous);
         assert_eq!(std::fs::read(&wallet).unwrap(), b"disposable wallet marker");
+    }
+
+    // The signed target name need not end in .exe. Exercise direct image
+    // execution using a fixture PE whose /S option is deliberately invalid,
+    // demonstrating a real checked process exit, not shell association.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_installer_executes_exact_bin_image_and_checks_exit() {
+        let dir = crate::testsupport::test_dir("tri7-win-install-wrapper");
+        let target = dir.join("target.exe");
+        let payload = dir.join("fixture-installer.bin");
+        let backup = backup_path_for(&target);
+        let script_path = dir.join("update.ps1");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+            .join("System32");
+        std::fs::copy(system.join("whoami.exe"), &target).unwrap();
+        std::fs::copy(system.join("where.exe"), &payload).unwrap();
+        let previous = std::fs::read(&target).unwrap();
+        let replacement = std::fs::read(&payload).unwrap();
+        let mut exited = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"]).spawn().unwrap();
+        let pid = exited.id();
+        exited.wait().unwrap();
+        std::fs::write(&script_path, windows_update_script(
+            &payload, &target, &backup, &sha256_hex(&replacement), pid, true,
+        )).unwrap();
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path).status().unwrap();
+        assert!(!status.success(), "fixture /S must fail");
+        let marker = std::fs::read_to_string(dir.join("install-failed.marker")).unwrap();
+        assert!(marker.contains("Installer failed:"), "expected a checked process exit, got {marker}");
+        assert_eq!(std::fs::read(&target).unwrap(), previous);
+        verify_backup_digest(&backup).unwrap();
     }
 
     #[test]
