@@ -1411,10 +1411,21 @@ try {
         if ((Get-UpdateSha256 $staged) -ine $expected) {
             throw 'Staged executable hash mismatch'
         }
-        [System.IO.File]::Replace($staged, $target, $null)
+        # PowerShell 5 coerces $null passed to a .NET string parameter to
+        # an empty path. Supply a real, unique, same-directory atomic backup
+        # path instead. The separately verified .bak and digest remain intact.
+        $replaceBackup = $target + '.replace-backup-' + [System.Guid]::NewGuid().ToString('N')
+        if (Test-Path -LiteralPath $replaceBackup) { throw 'Atomic backup path already exists' }
+        [System.IO.File]::Replace($staged, $target, $replaceBackup)
+        if ((Get-UpdateSha256 $replaceBackup) -ine $oldHash) {
+            throw 'Atomic previous executable hash mismatch; verified backup retained'
+        }
         if ((Get-UpdateSha256 $target) -ine $expected) {
             throw 'Replaced executable hash mismatch; verified backup retained'
         }
+        # This is the unique duplicate created by File.Replace above, not
+        # the persistent rollback backup. Cleanup failure cannot undo success.
+        try { [System.IO.File]::Delete($replaceBackup) } catch { }
     }
     Start-Process -FilePath $target
     exit 0
@@ -2894,7 +2905,9 @@ mod tests {
         let plan = build_install_plan_for(&d, exe);
         let (_, script) = plan.windows_script.expect("windows plan");
         assert!(script.contains("Copy-Item -LiteralPath $payload -Destination $staged"));
-        assert!(script.contains("[System.IO.File]::Replace($staged, $target, $null)"));
+        assert!(script.contains("[System.IO.File]::Replace($staged, $target, $replaceBackup)"));
+        assert!(script.contains("Atomic previous executable hash mismatch"));
+        assert!(!script.contains("[System.IO.File]::Replace($staged, $target, $null)"));
         assert!(script.contains("Staged executable hash mismatch"));
         assert!(script.contains("Previous executable backup failed verification"));
         assert!(script.contains("WaitForExit(60000)"));
