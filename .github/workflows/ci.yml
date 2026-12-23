@@ -259,7 +259,12 @@ jobs:
           } else {
             $mk = "$env:ChocolateyInstall\bin\makensis.exe"
           }
-          & "$mk" "-DVERSION=${{ steps.ver.outputs.version }}" deploy\windows\tri7-wallet.nsi
+          python scripts/nsis-stage-manifest.py deploy/windows "${{ steps.ver.outputs.version }}" deploy/windows/tri7-update-payload.json
+          if ($LASTEXITCODE -ne 0) { throw 'installer payload manifest generation failed' }
+          $guiHash = (Get-FileHash deploy\windows\tri7_wallet_gui.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestHash = (Get-FileHash deploy\windows\tri7-update-payload.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          & "$mk" "-DVERSION=${{ steps.ver.outputs.version }}" "-DGUI_SHA256=$guiHash" "-DMANIFEST_SHA256=$manifestHash" deploy\windows\tri7-wallet.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
           # portable WITH tor (Sami 2026-11-11): exe + tor\tor.exe + the
           # attribution note, zipped so an unzip-and-run folder works with
           # zero install steps (the supervisor finds tor\tor.exe beside the

@@ -30,7 +30,11 @@ jobs:
           Set-Content i2pd-bundle\I2PD-LICENSE.txt 'fixture'
           Set-Content i2pd-bundle\certificates\reseed\fixture.crt 'fixture'
           Set-Content i2pd-bundle\certificates\family\fixture.crt 'fixture'
-          & $nsis /DVERSION=99.0.0 tri7-wallet.nsi
+          python ..\..\scripts\nsis-stage-manifest.py . 99.0.0 tri7-update-payload.json
+          if ($LASTEXITCODE -ne 0) { throw 'payload manifest failed' }
+          $guiHash = (Get-FileHash tri7_wallet_gui.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestHash = (Get-FileHash tri7-update-payload.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          & $nsis /DVERSION=99.0.0 "-DGUI_SHA256=$guiHash" "-DMANIFEST_SHA256=$manifestHash" tri7-wallet.nsi
           if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
           $setup = (Get-ChildItem -Filter '*99.0.0*setup.exe' | Select-Object -First 1).FullName
           if (!$setup) { throw 'installer missing' }
@@ -85,6 +89,129 @@ jobs:
           Assert-Present $otherNew
           $data = Join-Path $root 'wallet.dat'
           Set-Content $data 'disposable-wallet-marker'
+          # Real installer payload-only mode: explicitly selected new directory
+          # with spaces, despite an existing remembered registry install root.
+          $beforeRoot = (Get-ItemProperty 'HKCU:\Software\Tri7Wallet').InstallDir
+          $beforeExe = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+          $stage = Join-Path $env:RUNNER_TEMP 'TRI7 stage with spaces'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $token = [Guid]::NewGuid().ToString('N')
+          [IO.File]::WriteAllText((Join-Path $stage '.tri7-stage-token'), $token)
+          function Stage-Fixture($dir, $nonce) {
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $setup
+            # NSIS requires /D last and unquoted, even for spaces.
+            $info.Arguments = "/S /TRI7STAGE=$nonce /D=$dir"
+            $info.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($info)
+            if (!$process.WaitForExit(60000)) { throw 'stage installer timeout' }
+            return $process.ExitCode
+          }
+          if ((Stage-Fixture $stage $token) -ne 0) { throw 'stage extraction failed' }
+          $meta = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+          if ($meta.Comments -cne 'TRI7 update-stage-v1' -or $meta.ProductVersion -cne '99.0.0' -or
+              $meta.FileVersion -cne '99.0.0.0' -or $meta.PrivateBuild -ine $guiHash -or
+              $meta.SpecialBuild -ine $manifestHash) {
+            throw "stage resource mismatch: language=$($meta.Language) file=$($meta.FileVersion) product=$($meta.ProductVersion) comments=$($meta.Comments) private=$($meta.PrivateBuild) special=$($meta.SpecialBuild)"
+          }
+          # The updater wrapper also runs in Windows PowerShell 5.1.
+          $env:TRI7_FIXTURE_SETUP = $setup
+          $env:TRI7_FIXTURE_GUI_HASH = $guiHash
+          $env:TRI7_FIXTURE_MANIFEST_HASH = $manifestHash
+          & powershell.exe -NoProfile -NonInteractive -Command {
+            $m = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:TRI7_FIXTURE_SETUP)
+            if ($m.Comments -cne 'TRI7 update-stage-v1' -or $m.ProductVersion -cne '99.0.0' -or
+                $m.FileVersion -cne '99.0.0.0' -or $m.PrivateBuild -ine $env:TRI7_FIXTURE_GUI_HASH -or
+                $m.SpecialBuild -ine $env:TRI7_FIXTURE_MANIFEST_HASH) { exit 1 }
+            exit 0
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 could not verify the same embedded resource' }
+          $manifest = Join-Path $stage 'tri7-update-payload.json'
+          if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ine $meta.SpecialBuild) {
+            throw 'manifest resource digest mismatch'
+          }
+          $payload = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          if ($payload.version -ne '99.0.0' -or $payload.schema -ne 1) { throw 'manifest identity mismatch' }
+          foreach ($entry in $payload.files) {
+            $file = Join-Path $stage $entry.path
+            Assert-Present $file
+            if ((Get-Item -LiteralPath $file).Length -ne $entry.length) { throw "length mismatch $file" }
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) { throw "digest mismatch $file" }
+          }
+          if ((Get-FileHash -LiteralPath (Join-Path $stage 'bin\tri7_wallet_gui.exe') -Algorithm SHA256).Hash -ine $meta.PrivateBuild) {
+            throw 'staged GUI identity mismatch'
+          }
+          Assert-Absent (Join-Path $stage 'wallet.dat')
+          Assert-Absent (Join-Path $stage 'node')
+          Assert-Absent (Join-Path $stage 'uninstall.exe')
+          $wrong = Join-Path $env:RUNNER_TEMP 'TRI7 invalid stage'
+          New-Item -ItemType Directory -Path $wrong | Out-Null
+          [IO.File]::WriteAllText((Join-Path $wrong '.tri7-stage-token'), 'not-the-token')
+          if ((Stage-Fixture $wrong $token) -eq 0) { throw 'invalid stage marker accepted' }
+          Assert-Absent (Join-Path $wrong 'bin')
+          if ((Get-ItemProperty 'HKCU:\Software\Tri7Wallet').InstallDir -ne $beforeRoot) { throw 'stage changed remembered install root' }
+          if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $beforeExe) { throw 'stage changed existing installed executable' }
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'stage changed wallet fixture' }
+          $noDir = [Diagnostics.ProcessStartInfo]::new()
+          $noDir.FileName = $setup
+          $noDir.Arguments = "/S /TRI7STAGE=$token"
+          $noDir.UseShellExecute = $false
+          $missingDir = [Diagnostics.Process]::Start($noDir)
+          if (!$missingDir.WaitForExit(60000) -or $missingDir.ExitCode -eq 0) { throw 'stage without explicit directory accepted' }
+          Write-Host 'PASS: authenticated installer payload-only extraction into exact explicit root; wrong or absent directory rejected'
+
+          # Build a genuinely different signed-by-fixture-identity candidate
+          # and exercise an actual file-set transaction against the old install.
+          Push-Location deploy/windows
+          Copy-Item "$env:SystemRoot\System32\where.exe" tri7_wallet_gui.exe -Force
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" tor-bundle\tor.exe -Force
+          Copy-Item "$env:SystemRoot\System32\findstr.exe" i2pd-bundle\i2pd.exe -Force
+          Set-Content tri7-update-root.json '{"fixture":2}'
+          Set-Content i2pd-bundle\certificates\reseed\fixture.crt 'candidate'
+          python ..\..\scripts\nsis-stage-manifest.py . 99.0.1 tri7-update-payload.json
+          if ($LASTEXITCODE -ne 0) { throw 'candidate manifest failed' }
+          $newGuiHash = (Get-FileHash tri7_wallet_gui.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $newManifestHash = (Get-FileHash tri7-update-payload.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          & $nsis /DVERSION=99.0.1 "-DGUI_SHA256=$newGuiHash" "-DMANIFEST_SHA256=$newManifestHash" tri7-wallet.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'candidate compile failed' }
+          $candidate = (Get-ChildItem -Filter '*99.0.1*setup.exe' | Select-Object -First 1).FullName
+          $candidateManifest = Get-Content tri7-update-payload.json -Raw | ConvertFrom-Json
+          Pop-Location
+          $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          . "$env:GITHUB_WORKSPACE\scripts\windows-staged-package.ps1"
+          $transactionStage = Join-Path $env:RUNNER_TEMP 'TRI7 transaction workspace'
+          $old = @{}
+          foreach ($entry in $candidateManifest.files) {
+            $file = Join-Path $root $entry.path
+            $old[$entry.path] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+          }
+          # Lock a later replacement against delete/rename while allowing
+          # reads. Earlier different payload files must be rolled back.
+          $lock = [IO.File]::Open((Join-Path $root 'tor\tor.exe'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+          try {
+            $didFail = $false
+            try {
+              $null = Invoke-Tri7StagedPackage -Installer $candidate -ExpectedSha256 $candidateHash -ExpectedVersion '99.0.1' -RunningExe $target -PrivateStageRoot $transactionStage
+            } catch {
+              if ($_.Exception.Message -notlike '*verified rollback completed*') { throw }
+              $didFail = $true
+            }
+            if (!$didFail) { throw 'locked package file did not force rollback' }
+          } finally { $lock.Dispose() }
+          foreach ($entry in $candidateManifest.files) {
+            $file = Join-Path $root $entry.path
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $old[$entry.path]) { throw "Rollback changed $file" }
+          }
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'rollback changed wallet fixture' }
+          $journal = Invoke-Tri7StagedPackage -Installer $candidate -ExpectedSha256 $candidateHash -ExpectedVersion '99.0.1' -RunningExe $target -PrivateStageRoot $transactionStage
+          Assert-Present $journal
+          foreach ($entry in $candidateManifest.files) {
+            $file = Join-Path $root $entry.path
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) { throw "Candidate hash mismatch $file" }
+          }
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'package transaction changed wallet fixture' }
+          if ((Get-ItemProperty 'HKCU:\Software\Tri7Wallet').InstallDir -ne $beforeRoot) { throw 'package transaction changed remembered install root' }
+          Write-Host 'PASS: actual prior-to-candidate signed-identity staging, locked-file rollback, committed image verification, and wallet preservation'
           Install-Fixture
           if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
           Uninstall-Fixture
