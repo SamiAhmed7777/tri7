@@ -89,7 +89,14 @@ jobs:
           sudo unshare --net -- bash -c '
             set -euo pipefail
             ip link set lo up
-            test "$(ls /sys/class/net | paste -sd, -)" = lo
+            # sysfs is mounted in the runner namespace; use netlink to inspect
+            # the namespace actually entered by this process.
+            links="$(ip -o link show | cut -d: -f2 | tr -d " " | paste -sd, -)"
+            if [ "$links" != lo ]; then
+              echo "Expected only loopback in the isolated namespace; found: $links" >&2
+              exit 1
+            fi
+            echo "Verified isolated network: $links"
             exec runuser -u "$1" -- env -i HOME="$2" XDG_RUNTIME_DIR="$2/runtime" \
               PATH=/usr/bin:/bin LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
               xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
