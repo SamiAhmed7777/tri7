@@ -2236,6 +2236,52 @@ fn updater_banner_line_pins_the_offered_jump() {
 }
 
 #[test]
+fn foreground_update_consent_is_one_shot_exact_and_not_background() {
+    use crate::updater::UpdatePhase;
+    let dir = gui_test_dir("upd_one_shot");
+    let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
+    let mut rel = upd_release("99.0.0", 100);
+    // Installer one-click remains gated until the signed package transaction is verified.
+    st.updater.release = Some(rel.clone());
+    st.updater.phase = UpdatePhase::ReadyToInstall;
+    st.authorize_foreground_update_for_test(rel.clone());
+    assert!(!st.take_ready_foreground_update());
+    assert!(st.updater_install_action(|| panic!("blocked installer cannot stop worker")).is_err());
+    rel.package = "portable".into();
+    rel.target_name = "tri7-99.0.0-windows-x64-portable.bin".into();
+    st.updater.release = Some(rel.clone());
+    st.updater.phase = UpdatePhase::ReadyToInstall;
+    assert!(!st.take_ready_foreground_update(), "background has no consent");
+    st.authorize_foreground_update_for_test(rel.clone());
+    assert!(st.take_ready_foreground_update());
+    assert!(!st.take_ready_foreground_update(), "consent is consumed once");
+    st.authorize_foreground_update_for_test(rel.clone());
+    let mut changed = rel.clone();
+    changed.sha256 = "1".repeat(64);
+    st.updater.release = Some(changed);
+    assert!(!st.take_ready_foreground_update(), "different bytes need new click");
+    st.updater.release = Some(rel.clone());
+    st.authorize_foreground_update_for_test(rel.clone());
+    st.broadcast.busy = true;
+    assert!(!st.take_ready_foreground_update());
+    st.broadcast.busy = false;
+    assert!(!st.take_ready_foreground_update(), "busy deferral requires new click");
+    st.authorize_foreground_update_for_test(rel.clone());
+    st.staking_toggle_inflight = true;
+    assert!(!st.take_ready_foreground_update());
+    st.staking_toggle_inflight = false;
+    st.authorize_foreground_update_for_test(rel.clone());
+    st.updater.phase = UpdatePhase::Failed("download failed".into());
+    st.updater_poll();
+    st.updater.phase = UpdatePhase::ReadyToInstall;
+    assert!(!st.take_ready_foreground_update(), "failed downloads discard consent");
+    st.authorize_foreground_update_for_test(rel);
+    st.updater_dismiss_action();
+    st.updater.phase = UpdatePhase::ReadyToInstall;
+    assert!(!st.take_ready_foreground_update());
+}
+
+#[test]
 fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     use crate::updater::{DownloadedUpdate, UpdateFlavor, Version};
     let dir = gui_test_dir("upd_install");
@@ -2251,19 +2297,19 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     let fixture_payload = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/update_tuf/fixtures/tri7/valid/targets")
-            .join("tri7-99.0.0-windows-x64-installer.bin"),
+            .join("tri7-99.0.0-windows-x64-portable.bin"),
     )
     .unwrap();
     let sha = crate::updater::sha256_hex(&fixture_payload);
     let rel = crate::updater::Release {
         version: Version::parse("99.0.0").unwrap(),
-        target_name: "tri7-99.0.0-windows-x64-installer.bin".into(),
+        target_name: "tri7-99.0.0-windows-x64-portable.bin".into(),
         length: fixture_payload.len() as u64,
         sha256: sha.clone(),
         product: "tri7".into(),
         channel: "stable".into(),
         platform: "windows-x64".into(),
-        package: "installer".into(),
+        package: "portable".into(),
     };
     let staging = st.updater.staging_dir();
     std::fs::create_dir_all(&staging).unwrap();
@@ -2271,7 +2317,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     std::fs::write(&payload, &fixture_payload).unwrap();
     st.updater.release = Some(rel.clone());
     st.updater.downloaded = Some(DownloadedUpdate {
-        flavor: UpdateFlavor::WindowsInstaller,
+        flavor: UpdateFlavor::WindowsPortable,
         version: rel.version.clone(),
         path: payload.clone(),
         size: rel.length,
@@ -2282,7 +2328,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     // THE GUARD: broadcast in flight → refused, and the refusal must NOT touch
     // the wallet session (it is only flushed once an install is accepted)
     st.broadcast.busy = true;
-    assert!(st.updater_install_action().is_err());
+    assert!(st.updater_install_action(|| true).is_err());
     assert_eq!(st.updater.phase, crate::updater::UpdatePhase::ReadyToInstall);
     assert!(
         st.wallet_writable(),
@@ -2292,8 +2338,17 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     // the plan pins the Windows flow on ANY host (describe is host-independent)
     st.broadcast.busy = false;
     let plan = st.updater.request_install(false).unwrap();
-    assert!(plan.describe.contains("/S"), "{}", plan.describe);
+    assert!(plan.describe.contains("replace"), "{}", plan.describe);
     st.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
+
+    // Even a verified staged payload cannot launch when the node has not
+    // positively stopped. This must leave the RW wallet open and permit a
+    // fresh deliberate install click later.
+    let err = st.updater_install_action(|| false).unwrap_err();
+    assert!(err.contains("node shutdown not confirmed"));
+    assert_eq!(st.updater.phase, crate::updater::UpdatePhase::ReadyToInstall);
+    assert!(st.wallet_writable());
+    assert!(!st.pending_exit);
 
     // THE ACTION, per target:
     //   gui build on non-Windows -> a Windows payload is refused with a clear
@@ -2303,7 +2358,7 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     #[cfg(all(feature = "gui", not(target_os = "windows")))]
     {
         let err = st
-            .updater_install_action()
+            .updater_install_action(|| true)
             .expect_err("windows payload on a non-windows host must refuse");
         assert!(err.contains("non-windows"), "got: {err}");
         assert!(matches!(
@@ -2320,8 +2375,8 @@ fn updater_install_gate_refuses_busy_and_flushes_wallet_rw() {
     //   plan is returned and the phase stays InstallPending.
     #[cfg(not(feature = "gui"))]
     {
-        let desc = st.updater_install_action().expect("install accepted");
-        assert!(desc.contains("/S"));
+        let desc = st.updater_install_action(|| true).expect("install accepted");
+        assert!(desc.contains("replace"));
         assert_eq!(st.updater.phase, crate::updater::UpdatePhase::InstallPending);
         // 2026-11-10 (operator report, laptop): a successful install action
         // MUST arm the exit flag — the wrapper's first wait-loop polls for
@@ -2341,7 +2396,7 @@ fn updater_restore_refuses_busy_without_closing_wallet() {
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
     st.wallet_rw = Some(crate::wallet::WalletHandle::open_readwrite(&wallet).unwrap());
     st.broadcast.busy = true;
-    let err = st.updater_restore_previous_action().expect_err("restore while busy");
+    let err = st.updater_restore_previous_action(|| true).expect_err("restore while busy");
     assert!(err.contains("in flight"), "got: {err}");
     assert!(st.wallet_writable(), "refused restore must preserve the wallet session");
     assert!(!st.pending_exit, "refused restore must not exit");

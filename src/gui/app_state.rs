@@ -701,6 +701,8 @@ pub struct AppState {
     /// ignore this flag.
     pub pending_exit: bool,
     pub updater: crate::updater::UpdateState,
+    /// In-process consent for exactly the foreground clicked target. Never persisted.
+    foreground_update: Option<crate::updater::Release>,
     /// Events from the check/download worker threads (gui feature only).
     pub updater_rx: Option<std::sync::mpsc::Receiver<crate::updater::UpdateEvent>>,
     /// Seed-phrase create/restore flow (load screen). None = hidden.
@@ -830,6 +832,7 @@ impl AppState {
             messages: MessagesState::default(),
             broadcast: BroadcastState::default(),
             updater,
+            foreground_update: None,
             updater_rx: None,
             seed_flow: None,
             sweep_flow: None,
@@ -1465,36 +1468,44 @@ impl AppState {
 
     /// Drain worker events into the state machine.
     pub fn updater_poll(&mut self) {
-        let Some(rx) = &self.updater_rx else {
-            return;
-        };
-        let mut done = false;
-        while let Ok(ev) = rx.try_recv() {
-            self.updater.handle_event(ev);
-            if matches!(
-                self.updater.phase,
-                crate::updater::UpdatePhase::ReadyToInstall
-                    | crate::updater::UpdatePhase::Failed(_)
-            ) {
-                done = true;
+        if let Some(rx) = &self.updater_rx {
+            let mut done = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => {
+                        let terminal = matches!(&ev, crate::updater::UpdateEvent::Checked(_) |
+                                                     crate::updater::UpdateEvent::DownloadDone(_));
+                        self.updater.handle_event(ev);
+                        if terminal { done = true; break; }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if self.updater.is_inflight() {
+                            self.updater.abort_inflight();
+                            self.updater.phase = crate::updater::UpdatePhase::Failed(
+                                "Update worker exited without a verified result".into());
+                        }
+                        done = true;
+                        break;
+                    }
+                }
             }
+            if done { self.updater_rx = None; }
         }
-        if done {
-            self.updater_rx = None;
+        if !matches!(self.updater.phase, crate::updater::UpdatePhase::Downloading { .. } |
+                                           crate::updater::UpdatePhase::ReadyToInstall) {
+            self.foreground_update = None;
         }
-        // Optional background download preference: authenticated update
-        // already offered, nothing in flight, never during a broadcast.
+        // Background download never grants permission to install.
         if self.updater_rx.is_none()
+            && self.foreground_update.is_none()
+            && self.updater_managed_install_blocker().is_none()
             && self.updater.background_download
             && matches!(self.updater.phase, crate::updater::UpdatePhase::Available)
             && !self.updater.is_inflight()
             && !self.broadcast.busy
         {
-            if self
-                .updater
-                .maybe_start_background_download(self.broadcast.busy)
-                .unwrap_or(false)
-            {
+            if self.updater.maybe_start_background_download(self.broadcast.busy).unwrap_or(false) {
                 if let Err(e) = self.updater_spawn_download() {
                     self.updater.abort_inflight();
                     self.status_log.push(format!("update: {e}"));
@@ -1505,6 +1516,7 @@ impl AppState {
 
     /// Manual "Check for updates" (Options) — result surfaces immediately.
     pub fn updater_manual_check_action(&mut self) {
+        self.foreground_update = None;
         if self.updater.request_check_manual().is_err() {
             return;
         }
@@ -1541,9 +1553,65 @@ impl AppState {
     /// Banner "Download & Install": guard the in-flight broadcast, then spawn
     /// the download worker. The user has SEEN version + notes at this point.
     pub fn updater_download_action(&mut self) -> Result<(), String> {
-        let busy = self.broadcast.busy;
-        self.updater.request_download(busy)?;
-        self.updater_spawn_download()
+        self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() { return Err(blocker.into()); }
+        self.updater_install_safety()?;
+        let consent = self.updater.release.clone();
+        self.updater.request_download(self.broadcast.busy)?;
+        self.updater_spawn_download()?;
+        // Windows foreground click is explicit approval to install this exact
+        // target and restart. Other platforms retain the separate install click.
+        if cfg!(target_os = "windows") && consent.as_ref().is_some_and(|r| r.package == "portable") &&
+            matches!(self.updater.phase, crate::updater::UpdatePhase::Downloading { .. }) {
+            self.foreground_update = consent;
+        }
+        Ok(())
+    }
+
+    /// Installer packages have a separate multi-file transaction gate.
+    /// Do not offer managed install until the signed package's staged
+    /// lifecycle and rollback are verified. Portable updates remain available.
+    pub fn updater_managed_install_blocker(&self) -> Option<&'static str> {
+        if self.updater.release.as_ref().is_some_and(|release| {
+            release.platform == "windows-x64" && release.package == "installer"
+        }) {
+            Some("Installer update paused until verified package installation and rollback are available.")
+        } else { None }
+    }
+
+    fn updater_install_safety(&self) -> Result<(), String> {
+        crate::updater::update_allowed(self.broadcast.busy)?;
+        if self.staking_toggle_inflight || self.seed_flow.is_some() || self.sweep_flow.is_some() {
+            return Err("wallet operation in flight — update deferred".into());
+        }
+        if self.cfg.attach_external {
+            return Err("cannot confirm safe shutdown of an externally managed node — update deferred".into());
+        }
+        Ok(())
+    }
+
+    /// Consume foreground consent once and only for the exact authenticated
+    /// release. A failure, busy wallet, or changed offer requires a new click.
+    pub fn take_ready_foreground_update(&mut self) -> bool {
+        if !matches!(self.updater.phase, crate::updater::UpdatePhase::ReadyToInstall) {
+            return false;
+        }
+        let Some(consent) = self.foreground_update.take() else { return false; };
+        if self.updater_managed_install_blocker().is_some() { return false; }
+        if self.updater.release.as_ref() != Some(&consent) {
+            self.status_log.push("update: offered target changed — confirm the new update".into());
+            return false;
+        }
+        if let Err(error) = self.updater_install_safety() {
+            self.status_log.push(format!("update: {error}; confirm installation when idle"));
+            return false;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn authorize_foreground_update_for_test(&mut self, release: crate::updater::Release) {
+        self.foreground_update = Some(release);
     }
 
     /// Spawn the download worker for a request the state machine already
@@ -1579,42 +1647,67 @@ impl AppState {
         Ok(())
     }
 
+    fn updater_relaunch_args(&self) -> Result<Vec<String>, String> {
+        let absolute = |value: &str| -> Result<String, String> {
+            let path = std::path::Path::new(value);
+            if path.is_absolute() { return Ok(value.to_string()); }
+            Ok(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?
+                .join(path).to_string_lossy().into_owned())
+        };
+        let mut args = vec!["--wallet".to_string(), absolute(&self.cfg.wallet_path)?,
+                            "--profile-dir".to_string(), absolute(&self.cfg.profile_dir)?];
+        if self.cfg.state_dir_explicit {
+            args.extend(["--state-dir".to_string(), absolute(&self.cfg.state_dir)?]);
+        }
+        if let Some(addr) = &self.cfg.rpc_addr {
+            args.extend(["--rpc".to_string(), addr.clone()]);
+        }
+        Ok(args)
+    }
+
     /// Options/banner "Install now": THE SAFETY GATE.
     /// 1. refuse while a send/broadcast is in flight,
     /// 2. flush wallet state first (drop the RW session → SQLite close),
     /// 3. hand the payload to the platform installer (exit + relaunch).
-    pub fn updater_install_action(&mut self) -> Result<String, String> {
-        let busy = self.broadcast.busy;
-        // guard FIRST (refusal must not disturb the wallet session), flush
-        // the RW wallet only once the install is actually accepted
-        let plan = self.updater.request_install(busy)?;
-        self.wallet_rw = None; // close wallet.dat before any payload runs
+    pub fn updater_install_action(&mut self, stop_owned_node: impl FnOnce() -> bool) -> Result<String, String> {
+        self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() { return Err(blocker.into()); }
+        self.updater_install_safety()?;
+        let mut plan = self.updater.request_install(self.broadcast.busy)?;
+        if let Err(e) = self.updater_relaunch_args().and_then(|args| plan.set_relaunch_args(args)) {
+            self.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
+            return Err(e);
+        }
+        // The wrapper is not even spawned until cooperative shutdown is
+        // positively confirmed. On timeout the old GUI and its RW wallet
+        // stay alive; a later fresh click may retry the retained worker.
+        if !stop_owned_node() {
+            self.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
+            return Err("node shutdown not confirmed; no installer was started".into());
+        }
+        self.wallet_rw = None;
         #[cfg(feature = "gui")]
         if let Err(e) = crate::updater::runtime::execute_install(&plan) {
             self.updater.phase = crate::updater::UpdatePhase::Failed(e.clone());
-            // The install did NOT run: nothing replaced the binary, so reopen
-            // the wallet session. Leaving it closed would silently make every
-            // later spend fall back to the keystore for the rest of the session.
             self.ensure_wallet_rw();
             return Err(e);
         }
         #[cfg(not(feature = "gui"))]
         let _ = &plan;
-        // The wrapper is spawned and its FIRST loop polls for this process to
-        // disappear — exit now (the caller's update loop acts on this flag;
-        // wallet state is already flushed above).
         self.pending_exit = true;
         Ok(plan.describe)
     }
 
     /// "Skip this version" — persisted; banner stays quiet for that version.
     pub fn updater_skip_action(&mut self) {
+        self.foreground_update = None;
         self.updater.skip_version();
         self.status_log.push("update: version skipped".into());
     }
 
     /// Dismiss the banner without skipping (returns on the next check).
     pub fn updater_dismiss_action(&mut self) {
+        self.foreground_update = None;
         self.updater.dismiss();
     }
 
@@ -1622,6 +1715,11 @@ impl AppState {
     /// download worker; a failed CHECK has nothing to retry — reset the
     /// in-flight slot and start a fresh manual check (no hang).
     pub fn updater_retry_action(&mut self) {
+        self.foreground_update = None;
+        if let Some(blocker) = self.updater_managed_install_blocker() {
+            self.status_log.push(blocker.into());
+            return;
+        }
         let busy = self.broadcast.busy;
         if self.updater.release.is_some() {
             // retry() re-runs the pure download transition; we only spawn the
@@ -1650,11 +1748,21 @@ impl AppState {
     }
 
     /// Options "Restore previous version" — one-click rollback from <exe>.bak.
-    pub fn updater_restore_previous_action(&mut self) -> Result<String, String> {
-        // Rollback must obey the same wallet-session safety gate as install.
-        crate::updater::update_allowed(self.broadcast.busy)?;
+    pub fn updater_restore_previous_action(&mut self, stop_owned_node: impl FnOnce() -> bool) -> Result<String, String> {
+        self.foreground_update = None;
+        self.updater_install_safety()?;
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
-        let plan = crate::updater::restore_previous_plan(&exe)?;
+        let mut plan = crate::updater::restore_previous_plan(&exe)?;
+        plan.set_relaunch_args(self.updater_relaunch_args()?)?;
+        if let Some((path, _)) = &mut plan.windows_script {
+            let staging = self.updater.staging_dir();
+            std::fs::create_dir_all(&staging)
+                .map_err(|e| format!("restore staging directory: {e}"))?;
+            *path = staging.join("tri7-restore.ps1");
+        }
+        if !stop_owned_node() {
+            return Err("node shutdown not confirmed; no restore was started".into());
+        }
         self.wallet_rw = None;
         #[cfg(feature = "gui")]
         if let Err(e) = crate::updater::runtime::execute_install(&plan) {

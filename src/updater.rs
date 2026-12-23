@@ -1241,10 +1241,59 @@ pub struct InstallPlan {
     pub windows_script: Option<(PathBuf, String)>,
     pub posix: Option<(PathBuf, PathBuf)>,
     pub relaunch: PathBuf,
+    pub relaunch_args: Vec<String>,
     pub backup: PathBuf,
     /// Authenticated expected payload length + SHA256 for install-time
     /// re-verification (None for tests/rollback plans that are not new payloads).
     pub expected: Option<(u64, String)>,
+}
+
+// Quote one Windows argv token according to the CreateProcess/MS CRT
+// convention. Paths can contain spaces, quotes or trailing backslashes.
+fn windows_quote_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if ch == '"' {
+            out.extend(std::iter::repeat('\\').take(slashes * 2 + 1));
+        } else {
+            out.extend(std::iter::repeat('\\').take(slashes));
+        }
+        slashes = 0;
+        out.push(ch);
+    }
+    out.extend(std::iter::repeat('\\').take(slashes * 2));
+    out.push('"');
+    out
+}
+
+impl InstallPlan {
+    /// Preserve the explicitly selected wallet/profile on relaunch. Only
+    /// the new literal PowerShell wrapper accepts these arguments; never
+    /// interpolate them into a cmd.exe script.
+    pub fn set_relaunch_args(&mut self, args: Vec<String>) -> Result<(), String> {
+        if let Some((path, script)) = &mut self.windows_script {
+            if path.extension().and_then(|v| v.to_str()) != Some("ps1") {
+                return Err("relaunch arguments unavailable for legacy wrapper".into());
+            }
+            let anchor = "    Start-Process -FilePath $target";
+            if !script.contains(anchor) {
+                return Err("relaunch point missing from update wrapper".into());
+            }
+            let quoted = args.iter().map(|a| windows_quote_arg(a)).collect::<Vec<_>>().join(" ");
+            let replacement = format!(
+                "    $launch = New-Object System.Diagnostics.ProcessStartInfo\n    $launch.FileName = $target\n    $launch.Arguments = '{}'\n    $launch.UseShellExecute = $false\n    $null = [System.Diagnostics.Process]::Start($launch)",
+                quoted.replace('\'', "''")
+            );
+            *script = script.replace(anchor, &replacement);
+        }
+        self.relaunch_args = args;
+        Ok(())
+    }
 }
 
 pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
@@ -1269,6 +1318,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch,
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1290,6 +1340,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: None,
                 relaunch: exe.clone(),
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1306,6 +1357,7 @@ pub fn build_install_plan_for(d: &DownloadedUpdate, exe: &Path) -> InstallPlan {
                 posix: Some((new_bin, exe.clone())),
                 relaunch: exe.clone(),
                 backup,
+                relaunch_args: Vec::new(),
                 expected: Some((d.size, d.pinned_digest.clone().unwrap_or_default())),
             }
         }
@@ -1381,13 +1433,19 @@ try {
     if ((Get-UpdateSha256 $payload) -ine $expected) {
         throw 'Update payload hash mismatch'
     }
-    # Verify the backup before replacing anything.
+    # Restoring uses the existing verified previous executable as input.
+    # Never overwrite that input or its digest with the current executable.
     $oldHash = (Get-UpdateSha256 $target)
-    Copy-Item -LiteralPath $target -Destination $backup -Force
-    if ((Get-UpdateSha256 $backup) -ine $oldHash) {
-        throw 'Previous executable backup failed verification'
+    if ($restoring) {
+        $recorded = [System.IO.File]::ReadAllText($backup + '.sha256').Trim()
+        if ($recorded -ine $expected) { throw 'Previous executable digest changed before restore' }
+    } else {
+        Copy-Item -LiteralPath $target -Destination $backup -Force
+        if ((Get-UpdateSha256 $backup) -ine $oldHash) {
+            throw 'Previous executable backup failed verification'
+        }
+        Set-Content -LiteralPath ($backup + '.sha256') -Value ($oldHash.ToLowerInvariant()) -Encoding ASCII
     }
-    Set-Content -LiteralPath ($backup + '.sha256') -Value ($oldHash.ToLowerInvariant()) -Encoding ASCII
     if ($installer) {
         # Execute the exact authenticated image, independent of filename
         # extension or shell file association (TUF target names may be .bin).
@@ -1437,13 +1495,14 @@ try {
     // Only numeric process IDs and a boolean are emitted as executable
     // syntax. The authenticated hash is a quoted value and validated again.
     format!(
-        "$parentPid = {}\n$payload = {}\n$target = {}\n$backup = {}\n$expected = '{}'\n$installer = {}\n{}",
+        "$parentPid = {}\n$payload = {}\n$target = {}\n$backup = {}\n$expected = '{}'\n$installer = {}\n$restoring = {}\n{}",
         parent_pid,
         ps_literal(payload),
         ps_literal(target),
         ps_literal(backup),
         expected_sha256.replace('\'', "''"),
         if installer { "$true" } else { "$false" },
+        if payload == backup { "$true" } else { "$false" },
         marker
     )
 }
@@ -1476,24 +1535,15 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
     // Verify the kept previous executable against its recorded digest. The
     // sidecar is REQUIRED on every platform: an unverified backup is not a
     // verified rollback.
-    verify_backup_digest(&backup)?;
+    let expected_hash = verified_backup_hash(&backup)?;
+    let expected_size = std::fs::metadata(&backup)
+        .map_err(|e| format!("backup metadata: {e}"))?.len();
     if cfg!(target_os = "windows") {
         let script_path = exe
             .parent()
             .unwrap_or(Path::new("."))
-            .join("tri7-restore.bat");
-        let script = format!(
-            "@echo off\r\n\
-             :wait\r\n\
-             tasklist /FI \"IMAGENAME eq tri7_wallet_gui.exe\" 2>nul | find /I \"tri7_wallet_gui.exe\" >nul\r\n\
-             if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n\
-             copy /Y \"{}\" \"{}\" >nul\r\n\
-             start \"\" \"{}\"\r\n\
-             del \"%~f0\"\r\n",
-            backup.display(),
-            exe.display(),
-            exe.display()
-        );
+            .join("tri7-restore.ps1");
+        let script = windows_wait_replace_script(&backup, exe, &backup, &expected_hash);
         Ok(InstallPlan {
             describe: format!(
                 "restore {} from {} and relaunch",
@@ -1504,7 +1554,8 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: None,
             relaunch: exe.to_path_buf(),
             backup,
-            expected: None,
+            relaunch_args: Vec::new(),
+            expected: Some((expected_size, expected_hash.clone())),
         })
     } else {
         Ok(InstallPlan {
@@ -1517,12 +1568,13 @@ pub fn restore_previous_plan(exe: &Path) -> Result<InstallPlan, String> {
             posix: Some((backup.clone(), exe.to_path_buf())),
             relaunch: exe.to_path_buf(),
             backup,
-            expected: None,
+            relaunch_args: Vec::new(),
+            expected: Some((expected_size, expected_hash.clone())),
         })
     }
 }
 
-fn verify_backup_digest(backup: &Path) -> Result<(), String> {
+fn verified_backup_hash(backup: &Path) -> Result<String, String> {
     let expected = std::fs::read_to_string(backup_digest_path(backup))
         .map_err(|e| format!("read backup digest: {e}"))?;
     let bytes = std::fs::read(backup).map_err(|e| format!("read backup: {e}"))?;
@@ -1530,7 +1582,11 @@ fn verify_backup_digest(backup: &Path) -> Result<(), String> {
     if actual != expected.trim().to_ascii_lowercase() {
         return Err("previous executable backup failed its SHA256 check".into());
     }
-    Ok(())
+    Ok(actual)
+}
+
+fn verify_backup_digest(backup: &Path) -> Result<(), String> {
+    verified_backup_hash(backup).map(|_| ())
 }
 
 /// Replace a POSIX executable atomically after keeping a verified backup.
@@ -1721,17 +1777,12 @@ pub mod runtime {
                 }
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let mut command = if script_path.extension().and_then(|v| v.to_str()) == Some("ps1") {
-                    let mut command = std::process::Command::new("powershell");
-                    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
-                    command.arg(script_path);
-                    command
-                } else {
-                    // Existing explicit restore action has its own wrapper.
-                    let mut command = std::process::Command::new("cmd");
-                    command.args(["/C", &script_path.to_string_lossy()]);
-                    command
-                };
+                if script_path.extension().and_then(|v| v.to_str()) != Some("ps1") {
+                    return Err("refusing legacy command-shell update wrapper".into());
+                }
+                let mut command = std::process::Command::new("powershell");
+                command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]);
+                command.arg(script_path);
                 command.creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| format!("spawn installer wrapper: {e}"))?;
@@ -1749,6 +1800,7 @@ pub mod runtime {
                 .map(|(len, sha)| (*len, sha.as_str()));
             apply_posix_install_verified(new_bin, target, &plan.backup, exp)?;
             std::process::Command::new(target)
+                .args(&plan.relaunch_args)
                 .arg("--relaunched-after-update")
                 .spawn()
                 .map_err(|e| format!("relaunch: {e}"))?;
@@ -2918,6 +2970,27 @@ mod tests {
     }
 
     #[test]
+    fn windows_relaunch_arguments_are_quoted_and_literal() {
+        assert_eq!(windows_quote_arg("C:\\Our Wallet\\"),
+                   "\"C:\\Our Wallet\\\\\"");
+        assert_eq!(windows_quote_arg("quote\"test"), "\"quote\\\"test\"");
+        let update = DownloadedUpdate {
+            flavor: UpdateFlavor::WindowsPortable,
+            version: v("99.0.0"),
+            path: PathBuf::from("C:\\stage\\update.exe"),
+            size: 1,
+            pinned_digest: Some("0".repeat(64)),
+        };
+        let mut plan = build_install_plan_for(&update, Path::new("C:\\Wallet\\tri7_wallet_gui.exe"));
+        let args = vec!["--wallet".to_string(), "C:\\O'Brien\\100%\\wallet & data.dat".to_string()];
+        plan.set_relaunch_args(args.clone()).unwrap();
+        let script = &plan.windows_script.as_ref().unwrap().1;
+        assert!(script.contains("\"C:\\O''Brien\\100%\\wallet & data.dat\""));
+        assert!(script.contains("$launch.UseShellExecute = $false"));
+        assert_eq!(plan.relaunch_args, args);
+    }
+
+    #[test]
     fn windows_powershell_paths_are_literal() {
         assert_eq!(ps_literal(Path::new("C:\\O'Brien\\100%\\wallet & data.exe")),
                    "'C:\\O''Brien\\100%\\wallet & data.exe'");
@@ -3007,6 +3080,64 @@ mod tests {
         assert!(marker.contains("Installer failed:"), "expected a checked process exit, got {marker}");
         assert_eq!(std::fs::read(&target).unwrap(), previous);
         verify_backup_digest(&backup).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_restore_atomically_preserves_previous_input_and_rechecks_pin() {
+        let dir = crate::testsupport::test_dir("tri7-win-restore-wrapper");
+        let target = dir.join("current.exe");
+        let backup = backup_path_for(&target);
+        let script_path = dir.join("restore.ps1");
+        let sidecar = backup_digest_path(&backup);
+        let wallet = dir.join("wallet.dat");
+        let high_water = dir.join("high-water.json");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+            .join("System32");
+        std::fs::copy(system.join("where.exe"), &target).unwrap();
+        std::fs::copy(system.join("whoami.exe"), &backup).unwrap();
+        let previous = std::fs::read(&backup).unwrap();
+        let digest = format!("{}\n", sha256_hex(&previous));
+        std::fs::write(&sidecar, &digest).unwrap();
+        std::fs::write(&wallet, b"disposable wallet").unwrap();
+        std::fs::write(&high_water, b"highest=99.0.0").unwrap();
+        let plan = restore_previous_plan(&target).unwrap();
+        assert!(plan.windows_script.as_ref().unwrap().0.ends_with("tri7-restore.ps1"));
+        let mut parent = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 2"])
+            .spawn().unwrap();
+        let wrapper = windows_update_script(
+            &backup, &target, &backup, &sha256_hex(&previous), parent.id(), false,
+        );
+        std::fs::write(&script_path, wrapper).unwrap();
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path).status().unwrap();
+        assert!(parent.try_wait().unwrap().is_some());
+        assert!(status.success(), "restore failed: {}", std::fs::read_to_string(dir.join("install-failed.marker")).unwrap_or_default());
+        assert_eq!(std::fs::read(&target).unwrap(), previous);
+        assert_eq!(std::fs::read(&backup).unwrap(), previous);
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), digest);
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"disposable wallet");
+        assert_eq!(std::fs::read(&high_water).unwrap(), b"highest=99.0.0");
+        // Tamper after the restore was approved. The wrapper must reject at
+        // execution time, not trust the earlier Rust-side check.
+        std::fs::write(&backup, b"tampered backup").unwrap();
+        let mut exited = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"]).spawn().unwrap();
+        let pid = exited.id(); exited.wait().unwrap();
+        std::fs::write(&script_path, windows_update_script(
+            &backup, &target, &backup, &sha256_hex(&previous), pid, false,
+        )).unwrap();
+        let failed = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script_path).status().unwrap();
+        assert!(!failed.success());
+        assert_eq!(std::fs::read(&target).unwrap(), previous);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"tampered backup");
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), digest);
+        assert_eq!(std::fs::read(&wallet).unwrap(), b"disposable wallet");
+        assert_eq!(std::fs::read(&high_water).unwrap(), b"highest=99.0.0");
     }
 
     #[test]
