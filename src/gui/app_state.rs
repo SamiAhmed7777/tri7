@@ -1633,6 +1633,24 @@ impl AppState {
         Ok(())
     }
 
+    fn updater_relaunch_args(&self) -> Result<Vec<String>, String> {
+        let absolute = |value: &str| -> Result<String, String> {
+            let path = std::path::Path::new(value);
+            if path.is_absolute() { return Ok(value.to_string()); }
+            Ok(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?
+                .join(path).to_string_lossy().into_owned())
+        };
+        let mut args = vec!["--wallet".to_string(), absolute(&self.cfg.wallet_path)?,
+                            "--profile-dir".to_string(), absolute(&self.cfg.profile_dir)?];
+        if self.cfg.state_dir_explicit {
+            args.extend(["--state-dir".to_string(), absolute(&self.cfg.state_dir)?]);
+        }
+        if let Some(addr) = &self.cfg.rpc_addr {
+            args.extend(["--rpc".to_string(), addr.clone()]);
+        }
+        Ok(args)
+    }
+
     /// Options/banner "Install now": THE SAFETY GATE.
     /// 1. refuse while a send/broadcast is in flight,
     /// 2. flush wallet state first (drop the RW session → SQLite close),
@@ -1641,26 +1659,7 @@ impl AppState {
         self.foreground_update = None;
         self.updater_install_safety()?;
         let mut plan = self.updater.request_install(self.broadcast.busy)?;
-        // Carry the actual selected wallet/profile across the relaunch rather
-        // than starting a default installation or a different wallet.
-        let absolute = |value: &str| -> Result<String, String> {
-            let path = std::path::Path::new(value);
-            if path.is_absolute() { return Ok(value.to_string()); }
-            Ok(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?
-                .join(path).to_string_lossy().into_owned())
-        };
-        let relaunch_args = (|| -> Result<Vec<String>, String> {
-            let mut args = vec!["--wallet".to_string(), absolute(&self.cfg.wallet_path)?,
-                                "--profile-dir".to_string(), absolute(&self.cfg.profile_dir)?];
-            if self.cfg.state_dir_explicit {
-                args.extend(["--state-dir".to_string(), absolute(&self.cfg.state_dir)?]);
-            }
-            if let Some(addr) = &self.cfg.rpc_addr {
-                args.extend(["--rpc".to_string(), addr.clone()]);
-            }
-            Ok(args)
-        })();
-        if let Err(e) = relaunch_args.and_then(|args| plan.set_relaunch_args(args)) {
+        if let Err(e) = self.updater_relaunch_args().and_then(|args| plan.set_relaunch_args(args)) {
             self.updater.phase = crate::updater::UpdatePhase::ReadyToInstall;
             return Err(e);
         }
@@ -1734,7 +1733,14 @@ impl AppState {
         self.foreground_update = None;
         self.updater_install_safety()?;
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
-        let plan = crate::updater::restore_previous_plan(&exe)?;
+        let mut plan = crate::updater::restore_previous_plan(&exe)?;
+        plan.set_relaunch_args(self.updater_relaunch_args()?)?;
+        if let Some((path, _)) = &mut plan.windows_script {
+            let staging = self.updater.staging_dir();
+            std::fs::create_dir_all(&staging)
+                .map_err(|e| format!("restore staging directory: {e}"))?;
+            *path = staging.join("tri7-restore.ps1");
+        }
         if !stop_owned_node() {
             return Err("node shutdown not confirmed; no restore was started".into());
         }
