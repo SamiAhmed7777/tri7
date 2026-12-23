@@ -87,13 +87,11 @@ function Restore-Tri7ActiveJournal([string]$Root) {
         $dest = Resolve-Tri7ManagedPath $Root $relative
         $backup = $dest + '.tri7-backup-' + $nonce
         Assert-Tri7PlainPath $backup
-        if ($record.hadOld -isnot [bool] -or $record.newHash -notmatch '^[a-f0-9]{64}$'
- -or [long]$record.newLength -le 0) {
+        if ($record.hadOld -isnot [bool] -or $record.newHash -notmatch '^[a-f0-9]{64}$' -or [long]$record.newLength -le 0) {
             throw 'Invalid recovery identity'
         }
         if ($record.hadOld) {
-            if ($record.oldHash -notmatch '^[a-f0-9]{64}$'
- -or [long]$record.oldLength -le 0) { throw 'Invalid previous identity' }
+            if ($record.oldHash -notmatch '^[a-f0-9]{64}$' -or [long]$record.oldLength -le 0) { throw 'Invalid previous identity' }
             if ([IO.File]::Exists($dest) -and (Get-Tri7Sha256 $dest) -ieq $record.oldHash) {
                 Assert-Tri7Bytes $dest $record.oldLength $record.oldHash
                 continue
