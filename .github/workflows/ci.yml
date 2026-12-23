@@ -338,16 +338,19 @@ jobs:
             SHA256SUMS
 
   macos-build:
-    runs-on: macos-15
+    # Intel runner + cross-compile: the arm64 macOS pools were queueing jobs
+    # 15+ minutes and cancelling them (runner_id 0). The x64 pool is healthy.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build GUI wallet
-        run: cargo build --release --features gui --bin tri7_wallet_gui
+      - name: Build GUI wallet (arm64)
+        run: cargo build --release --target aarch64-apple-darwin --features gui --bin tri7_wallet_gui
       - name: Run lib tests
         run: cargo test --release --lib
       - name: Package tarball (updater asset shape)
@@ -355,7 +358,9 @@ jobs:
           VER=$(cargo metadata --no-deps --format-version 1 | /usr/bin/python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
           ASSET="CryptographicTriangles-${VER}-macos-arm64.tar.gz"
           mkdir -p pkg/trust
-          cp target/release/tri7_wallet_gui pkg/
+          cp target/aarch64-apple-darwin/release/tri7_wallet_gui pkg/
+          file pkg/tri7_wallet_gui
+          file pkg/tri7_wallet_gui | grep -q 'arm64' || { echo "not an arm64 binary"; exit 1; }
           # The TUF trust root ships inside the release, next to the
           # binary, at the path the updater looks for.
           cp trust/tri7-update-root.json pkg/trust/
