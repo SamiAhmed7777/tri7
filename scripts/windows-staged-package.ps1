@@ -1,5 +1,5 @@
 # Staged Windows package application for disposable lifecycle acceptance.
-# Not wired into the desktop updater until interruption recovery is verified.
+# The startup recovery guard consumes an active journal; installer offers remain gated.
 # The signed installer itself is never run against the live install root.
 function Get-Tri7Sha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
@@ -47,6 +47,93 @@ function Assert-Tri7Bytes([string]$Path, [long]$Length, [string]$Digest) {
     }
 }
 
+function Get-Tri7ActiveJournal([string]$Root) {
+    return [IO.Path]::Combine($Root, 'bin', '.tri7-package-active.json')
+}
+function Open-Tri7PackageLock([string]$Root) {
+    $path = [IO.Path]::Combine($Root, 'bin', '.tri7-package.lock')
+    Assert-Tri7PlainPath $path
+    return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+}
+function Write-Tri7ActiveJournal([string]$Path, $Document, [string]$Nonce) {
+    $temporary = $Path + '.' + $Nonce
+    Assert-Tri7PlainPath $Path
+    Assert-Tri7PlainPath $temporary
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Document | ConvertTo-Json -Depth 6))
+    $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    [IO.File]::Move($temporary, $Path)
+}
+# Caller holds the exact install-root exclusive lock and no owned GUI/node is
+# running. Recompute every managed path instead of trusting absolute paths
+# from the journal. Never copy/delete an unrecognized destination.
+function Restore-Tri7ActiveJournal([string]$Root) {
+    $active = Get-Tri7ActiveJournal $Root
+    Assert-Tri7PlainPath $active
+    if (![IO.File]::Exists($active)) { return $false }
+    $document = [IO.File]::ReadAllText($active) | ConvertFrom-Json
+    if ($document.schema -ne 2 -or $document.root -ine $Root -or $document.nonce -cnotmatch '^[a-f0-9]{32}$') {
+        throw 'Invalid active package journal'
+    }
+    $nonce = [string]$document.nonce
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $records = @($document.files)
+    if ($records.Count -eq 0 -or $records.Count -gt 4096) { throw 'Invalid recovery record count' }
+    # Preflight all records before touching a single file.
+    foreach ($record in $records) {
+        $relative = [string]$record.relative
+        if (!$seen.Add($relative)) { throw 'Duplicate recovery path' }
+        $dest = Resolve-Tri7ManagedPath $Root $relative
+        $backup = $dest + '.tri7-backup-' + $nonce
+        Assert-Tri7PlainPath $backup
+        if ($record.hadOld -isnot [bool] -or $record.newHash -notmatch '^[a-f0-9]{64}$' -or [long]$record.newLength -le 0) {
+            throw 'Invalid recovery identity'
+        }
+        if ($record.hadOld) {
+            if ($record.oldHash -notmatch '^[a-f0-9]{64}$' -or [long]$record.oldLength -le 0) { throw 'Invalid previous identity' }
+            if ([IO.File]::Exists($dest) -and (Get-Tri7Sha256 $dest) -ieq $record.oldHash) {
+                Assert-Tri7Bytes $dest $record.oldLength $record.oldHash
+                continue
+            }
+            Assert-Tri7Bytes $backup $record.oldLength $record.oldHash
+        }
+        if ([IO.File]::Exists($dest)) { Assert-Tri7Bytes $dest $record.newLength $record.newHash }
+    }
+    foreach ($required in @('bin/tri7_wallet_gui.exe','bin/trust/tri7-update-root.json','tor/tor.exe','tor/TOR-LICENSE.txt','i2pd/i2pd.exe','i2pd/I2PD-LICENSE.txt')) {
+        if (!$seen.Contains($required)) { throw 'Incomplete recovery file set' }
+    }
+    for ($i=$records.Count-1; $i -ge 0; $i--) {
+        $record = $records[$i]
+        $dest = Resolve-Tri7ManagedPath $Root ([string]$record.relative)
+        $backup = $dest + '.tri7-backup-' + $nonce
+        if ($record.hadOld) {
+            if ([IO.File]::Exists($dest) -and (Get-Tri7Sha256 $dest) -ieq $record.oldHash) { continue }
+            Assert-Tri7Bytes $backup $record.oldLength $record.oldHash
+            $suffix = [Guid]::NewGuid().ToString('N')
+            $restore = $dest + '.tri7-recovery-' + $suffix
+            [IO.File]::Copy($backup, $restore, $false)
+            Assert-Tri7Bytes $restore $record.oldLength $record.oldHash
+            if ([IO.File]::Exists($dest)) {
+                Assert-Tri7Bytes $dest $record.newLength $record.newHash
+                [IO.File]::Replace($restore, $dest, ($dest + '.tri7-displaced-' + $suffix))
+            } else { [IO.File]::Move($restore, $dest) }
+            Assert-Tri7Bytes $dest $record.oldLength $record.oldHash
+        } elseif ([IO.File]::Exists($dest)) {
+            Assert-Tri7Bytes $dest $record.newLength $record.newHash
+            [IO.File]::Delete($dest)
+        }
+    }
+    # Verify the complete previous set, including absence of newly added files.
+    foreach ($record in $records) {
+        $dest = Resolve-Tri7ManagedPath $Root ([string]$record.relative)
+        if ($record.hadOld) { Assert-Tri7Bytes $dest $record.oldLength $record.oldHash }
+        elseif ([IO.File]::Exists($dest)) { throw 'New file remained after recovery' }
+    }
+    [IO.File]::Delete($active)
+    return $true
+}
+
 function Invoke-Tri7StagedPackage {
     param(
         [Parameter(Mandatory=$true)][string]$Installer,
@@ -76,6 +163,10 @@ function Invoke-Tri7StagedPackage {
         # installations, but never let this fixture API touch wallet/node paths.
         throw 'Package staging must be separate from the installation root'
     }
+    $packageLock = Open-Tri7PackageLock $root
+    try {
+    $active = Get-Tri7ActiveJournal $root
+    if ([IO.File]::Exists($active)) { throw 'An interrupted package requires startup recovery' }
     $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($Installer)
     if ($versionInfo.Comments -cne 'TRI7 update-stage-v1' -or $versionInfo.ProductVersion -cne $ExpectedVersion -or
         $versionInfo.PrivateBuild -notmatch '^[0-9a-f]{64}$' -or $versionInfo.SpecialBuild -notmatch '^[0-9a-f]{64}$') {
@@ -145,10 +236,11 @@ function Invoke-Tri7StagedPackage {
         [IO.File]::Copy($record.source, $record.staged, $false)
         Assert-Tri7Bytes $record.staged $record.newLength $record.newHash
     }
-    # Keep recovery records and all verified prior file copies until a later
-    # independently validated interruption-recovery flow can consume them.
+    # Keep recovery records and all verified prior file copies. Publish the
+    # fixed, flushed active journal before the first live replacement.
     $journal = [IO.Path]::Combine($scratch, 'transaction.json')
-    [IO.File]::WriteAllText($journal, (@{schema=1;root=$root;version=$ExpectedVersion;files=$records} | ConvertTo-Json -Depth 6))
+    [IO.File]::WriteAllText($journal, (@{schema=2;root=$root;nonce=$nonce;version=$ExpectedVersion;files=$records} | ConvertTo-Json -Depth 6))
+    Write-Tri7ActiveJournal $active @{schema=2;root=$root;nonce=$nonce;version=$ExpectedVersion;files=$records} $nonce
     $attempted = @()
     try {
         foreach ($record in $records) {
@@ -169,6 +261,7 @@ function Invoke-Tri7StagedPackage {
         foreach ($record in $records) { Assert-Tri7Bytes $record.dest $record.newLength $record.newHash }
         if ((Get-Tri7Sha256 $RunningExe) -ine $versionInfo.PrivateBuild) { throw 'Installed GUI identity mismatch' }
         [IO.File]::WriteAllText([IO.Path]::Combine($scratch,'committed.marker'), 'verified')
+        [IO.File]::Delete($active)
     } catch {
         $failure = $_.Exception.Message
         $rollbackErrors = @()
@@ -200,9 +293,11 @@ function Invoke-Tri7StagedPackage {
             throw "Package failed; rollback incomplete, retain journal $journal; $failure; $($rollbackErrors -join '; ')"
         }
         [IO.File]::WriteAllText([IO.Path]::Combine($scratch,'rolled-back.marker'), 'verified')
+        [IO.File]::Delete($active)
         throw "Package failed; verified rollback completed: $failure"
     }
     # The caller can verify/relaunch only after this success. No startup,
     # wallet/chain writes, registry changes, or automatic relaunch here.
     return $journal
+    } finally { $packageLock.Dispose() }
 }

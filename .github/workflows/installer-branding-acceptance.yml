@@ -212,6 +212,32 @@ jobs:
           if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'package transaction changed wallet fixture' }
           if ((Get-ItemProperty 'HKCU:\Software\Tri7Wallet').InstallDir -ne $beforeRoot) { throw 'package transaction changed remembered install root' }
           Write-Host 'PASS: actual prior-to-candidate signed-identity staging, locked-file rollback, committed image verification, and wallet preservation'
+          # Recreate the exact on-disk interrupted state between the final
+          # replacement and deletion of the active journal, from the actual
+          # prior-to-candidate transaction's retained verified backups.
+          $active = Get-Tri7ActiveJournal $root
+          Assert-Absent $active
+          $record = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
+          Write-Tri7ActiveJournal $active $record $record.nonce
+          Assert-Present $active
+          $env:TRI7_RECOVERY_ROOT = $root
+          $env:TRI7_RECOVERY_SCRIPT = "$env:GITHUB_WORKSPACE\scripts\windows-staged-package.ps1"
+          & powershell.exe -NoProfile -NonInteractive -Command {
+            $ErrorActionPreference = 'Stop'
+            . $env:TRI7_RECOVERY_SCRIPT
+            $lock = Open-Tri7PackageLock $env:TRI7_RECOVERY_ROOT
+            try {
+              if (!(Restore-Tri7ActiveJournal $env:TRI7_RECOVERY_ROOT)) { throw 'No active transaction recovered' }
+            } finally { $lock.Dispose() }
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell recovery failed' }
+          Assert-Absent $active
+          foreach ($entry in $candidateManifest.files) {
+            $file = Join-Path $root $entry.path
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $old[$entry.path]) { throw "Interrupted recovery changed $file" }
+          }
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'interrupted recovery changed wallet fixture' }
+          Write-Host 'PASS: exact active journal recovers the complete previous package under Windows PowerShell 5.1'
           Install-Fixture
           if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
           Uninstall-Fixture
