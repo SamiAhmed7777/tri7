@@ -2241,12 +2241,19 @@ fn foreground_update_consent_is_one_shot_exact_and_not_background() {
     let dir = gui_test_dir("upd_one_shot");
     let mut st = crate::gui::app_state::AppState::new(upd_test_cfg(&dir));
     let mut rel = upd_release("99.0.0", 100);
-    // Installer one-click remains gated until the signed package transaction is verified.
+    // Installed one-click requires the real startup guard, never just metadata.
     st.updater.release = Some(rel.clone());
     st.updater.phase = UpdatePhase::ReadyToInstall;
     st.authorize_foreground_update_for_test(rel.clone());
     assert!(!st.take_ready_foreground_update());
     assert!(st.updater_install_action(|| panic!("blocked installer cannot stop worker")).is_err());
+    st.set_managed_installer_ready_for_test();
+    assert!(st.updater_managed_install_blocker().is_none());
+    assert!(!st.take_ready_foreground_update(), "no implicit installer consent");
+    st.authorize_foreground_update_for_test(rel.clone());
+    assert!(st.take_ready_foreground_update(), "explicit installer consent");
+    assert!(!st.take_ready_foreground_update(), "installer consent consumed once");
+    assert!(st.updater_restore_previous_action(|| panic!("single exe rollback must not stop worker")).is_err());
     rel.package = "portable".into();
     rel.target_name = "tri7-99.0.0-windows-x64-portable.bin".into();
     st.updater.release = Some(rel.clone());

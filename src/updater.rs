@@ -681,6 +681,9 @@ impl UpdateState {
         if let Some(f) = self.flavor_override {
             return f;
         }
+        if managed_installer_available() {
+            return UpdateFlavor::WindowsInstaller;
+        }
         flavor_for(
             &std::env::current_exe().unwrap_or_default(),
             self.windows_install_root.as_deref(),
@@ -1515,6 +1518,19 @@ try {
 /// On startup, an interrupted managed package must recover before any wallet
 /// or embedded node opens. Recovery is a separate process because Windows
 /// cannot atomically replace the executable currently running.
+// Set only by the installed executable's early startup guard after taking
+// the installation-root lifetime lock, never by update metadata or config.
+#[cfg(target_os = "windows")]
+static MANAGED_INSTALLER_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn managed_installer_available() -> bool {
+    #[cfg(target_os = "windows")]
+    { MANAGED_INSTALLER_READY.load(std::sync::atomic::Ordering::Acquire) }
+    #[cfg(not(target_os = "windows"))]
+    { false }
+}
+
 #[cfg(target_os = "windows")]
 pub enum WindowsPackageStartup {
     Proceed(Option<std::fs::File>),
@@ -1540,7 +1556,14 @@ pub fn recover_interrupted_windows_package(args: &[String]) -> Result<WindowsPac
     let active = bin.join(".tri7-package-active.json");
     match std::fs::symlink_metadata(&active) {
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WindowsPackageStartup::Proceed(Some(lock))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if bin.join("trust/tri7-update-root.json").is_file() &&
+                root.join("tor/tor.exe").is_file() &&
+                root.join("i2pd/i2pd.exe").is_file() {
+                MANAGED_INSTALLER_READY.store(true, std::sync::atomic::Ordering::Release);
+            }
+            return Ok(WindowsPackageStartup::Proceed(Some(lock)));
+        },
         Err(e) => return Err(format!("inspect package recovery journal: {e}")),
     }
     let script_path = bin.join(format!(".tri7-package-recover-{}.ps1", std::process::id()));

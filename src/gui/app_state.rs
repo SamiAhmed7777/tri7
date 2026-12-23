@@ -703,6 +703,7 @@ pub struct AppState {
     pub updater: crate::updater::UpdateState,
     /// In-process consent for exactly the foreground clicked target. Never persisted.
     foreground_update: Option<crate::updater::Release>,
+    managed_installer_ready: bool,
     /// Events from the check/download worker threads (gui feature only).
     pub updater_rx: Option<std::sync::mpsc::Receiver<crate::updater::UpdateEvent>>,
     /// Seed-phrase create/restore flow (load screen). None = hidden.
@@ -833,6 +834,7 @@ impl AppState {
             broadcast: BroadcastState::default(),
             updater,
             foreground_update: None,
+            managed_installer_ready: crate::updater::managed_installer_available(),
             updater_rx: None,
             seed_flow: None,
             sweep_flow: None,
@@ -1561,21 +1563,20 @@ impl AppState {
         self.updater_spawn_download()?;
         // Windows foreground click is explicit approval to install this exact
         // target and restart. Other platforms retain the separate install click.
-        if cfg!(target_os = "windows") && consent.as_ref().is_some_and(|r| r.package == "portable") &&
+        if cfg!(target_os = "windows") && consent.as_ref().is_some_and(|r| r.package == "portable" || (r.package == "installer" && self.managed_installer_ready)) &&
             matches!(self.updater.phase, crate::updater::UpdatePhase::Downloading { .. }) {
             self.foreground_update = consent;
         }
         Ok(())
     }
 
-    /// Installer packages have a separate multi-file transaction gate.
-    /// Do not offer managed install until the signed package's staged
-    /// lifecycle and rollback are verified. Portable updates remain available.
+    /// Offer installed updates only when the actual GUI startup obtained the
+    /// verified installation-root lock. Metadata alone cannot grant this.
     pub fn updater_managed_install_blocker(&self) -> Option<&'static str> {
-        if self.updater.release.as_ref().is_some_and(|release| {
+        if !self.managed_installer_ready && self.updater.release.as_ref().is_some_and(|release| {
             release.platform == "windows-x64" && release.package == "installer"
         }) {
-            Some("Installer update paused until verified package installation and rollback are available.")
+            Some("Installer update requires a recovery-capable installed wallet.")
         } else { None }
     }
 
@@ -1608,6 +1609,9 @@ impl AppState {
         }
         true
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_managed_installer_ready_for_test(&mut self) { self.managed_installer_ready = true; }
 
     #[cfg(test)]
     pub(crate) fn authorize_foreground_update_for_test(&mut self, release: crate::updater::Release) {
@@ -1659,9 +1663,7 @@ impl AppState {
         if self.cfg.state_dir_explicit {
             args.extend(["--state-dir".to_string(), absolute(&self.cfg.state_dir)?]);
         }
-        if let Some(addr) = &self.cfg.rpc_addr {
-            args.extend(["--rpc".to_string(), addr.clone()]);
-        }
+        args.extend(["--rpc".to_string(), self.cfg.rpc_addr.clone().unwrap_or_else(|| "none".into())]);
         Ok(args)
     }
 
@@ -1750,6 +1752,9 @@ impl AppState {
     /// Options "Restore previous version" — one-click rollback from <exe>.bak.
     pub fn updater_restore_previous_action(&mut self, stop_owned_node: impl FnOnce() -> bool) -> Result<String, String> {
         self.foreground_update = None;
+        if self.managed_installer_ready {
+            return Err("Executable-only restore is unavailable for a multi-file installed package.".into());
+        }
         self.updater_install_safety()?;
         let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
         let mut plan = crate::updater::restore_previous_plan(&exe)?;
@@ -4430,6 +4435,8 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
     };
 
     report.insert("result".into(), json!("PENDING"));
+    report.insert("managed_installer_ready".into(), json!(st.managed_installer_ready));
+    report.insert("update_package".into(), json!(st.updater.local_policy().ok().map(|p| p.package)));
     report.insert(
         "wallet".into(),
         json!({
