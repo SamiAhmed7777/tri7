@@ -1074,6 +1074,11 @@ impl UpdateState {
                 verified.path = asset;
             }
         }
+        #[cfg(target_os = "windows")]
+        if verified.flavor == UpdateFlavor::WindowsInstaller {
+            let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+            preflight_windows_staged_installer(&verified, &exe)?;
+        }
         let plan = build_install_plan(&verified);
         self.phase = UpdatePhase::InstallPending;
         Ok(plan)
@@ -1591,6 +1596,53 @@ try {
         .creation_flags(0x0800_0000)
         .spawn().map_err(|e| format!("start package recovery: {e}"))?;
     Ok(WindowsPackageStartup::Exit)
+}
+
+/// Refuse an old-style or corrupt NSIS payload before stopping the owned node
+/// or closing the wallet. Metadata is part of the authenticated PE; the
+/// actual package transaction repeats the hash/resource checks after exit.
+#[cfg(target_os = "windows")]
+pub fn preflight_windows_staged_installer(d: &DownloadedUpdate, target: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    if d.flavor != UpdateFlavor::WindowsInstaller {
+        return Err("not a managed Windows installer".into());
+    }
+    let hash = d.pinned_digest.as_deref().ok_or("authenticated installer hash missing")?;
+    verify_file(&d.path, d.size, hash)?;
+    let bin = target.parent().ok_or("installed executable parent missing")?;
+    if !target.is_file() ||
+        !bin.file_name().is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("bin")) ||
+        !target.file_name().is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("tri7_wallet_gui.exe")) ||
+        bin.join(".tri7-package-active.json").exists() {
+        return Err("managed installation layout or recovery state invalid".into());
+    }
+    let system_root = std::env::var_os("SystemRoot").ok_or("Windows system root missing")?;
+    let powershell = PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$m = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:TRI7_PREFLIGHT_PACKAGE)
+if ($m.Comments -cne 'TRI7 update-stage-v1' -or $m.ProductVersion -cne $env:TRI7_PREFLIGHT_VERSION -or
+    $m.PrivateBuild -notmatch '^[a-f0-9]{64}$' -or $m.SpecialBuild -notmatch '^[a-f0-9]{64}$') { exit 1 }
+exit 0
+"#;
+    let mut p = std::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("TRI7_PREFLIGHT_PACKAGE", &d.path)
+        .env("TRI7_PREFLIGHT_VERSION", d.version.to_string_short())
+        .creation_flags(0x0800_0000).spawn()
+        .map_err(|e| format!("start package preflight: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match p.try_wait().map_err(|e| format!("package preflight: {e}"))? {
+            Some(status) => return if status.success() { Ok(()) } else { Err("installer has no authenticated staged package contract".into()) },
+            None if start.elapsed() >= std::time::Duration::from_secs(15) => {
+                let _ = p.kill();
+                let _ = p.wait();
+                return Err("installer package preflight timed out".into());
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+    }
 }
 
 /// Managed NSIS updates use only the authenticated payload-only contract.
