@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth openbox imagemagick xdotool python3-opencv libgl1-mesa-dri
+          sudo apt-get install -y xvfb xauth openbox imagemagick xdotool python3-opencv libgl1-mesa-dri libxkbcommon-x11-0 x11-utils
           fixture="$(mktemp -d "$RUNNER_TEMP/splash-home.XXXXXX")"
           mkdir -m 700 "$fixture/runtime"
           output="$RUNNER_TEMP/splash-evidence"
