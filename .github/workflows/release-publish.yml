@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   publish:
@@ -53,7 +54,11 @@ jobs:
           else
             VERSION="${TAG_NAME#v}"
           fi
-          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$TAG_NAME" != "v$VERSION" ]; then
+            echo "::error::Release publication requires the matching immutable version tag."
+            exit 1
+          fi
+          if ! printf '%s' "$VERSION" | grep -qE '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'; then
             echo "::error::'$VERSION' is not a release version (expected X.Y.Z)."
             exit 1
           fi
@@ -65,6 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           # The artifacts belong to the CI run for THIS tag. Without
@@ -75,7 +81,7 @@ jobs:
           RUN=""
           for i in $(seq 1 60); do
             RUN=$(gh api "repos/${{ github.repository }}/actions/runs?branch=${TAG}&event=push&per_page=20" \
-              --jq '[.workflow_runs[] | select(.name == "CI" and .head_branch == env.TAG)]
+              --jq '[.workflow_runs[] | select(.name == "CI" and .head_branch == env.TAG and .head_sha == env.EXPECTED_SHA)]
                     | sort_by(.created_at) | last | .id // empty' 2>/dev/null || true)
             if [ -n "$RUN" ]; then break; fi
             echo "  waiting for the CI run for $TAG (attempt $i)"
@@ -120,6 +126,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.sha }}
 
       - name: Download the artifacts built for this tag
         uses: actions/download-artifact@v4
@@ -129,6 +136,23 @@ jobs:
           merge-multiple: true
           run-id: ${{ steps.ci.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download the bare Windows portable GUI from the same CI run
+        uses: actions/download-artifact@v4
+        with:
+          name: tri7-windows
+          path: ${{ runner.temp }}/tri7-portable
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stage the Windows portable update
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/tri7-portable/tri7_wallet_gui.exe"
+          test ! -e "dist/CryptographicTriangles-$VERSION-win64-gui-portable.exe"
+          cp "$RUNNER_TEMP/tri7-portable/tri7_wallet_gui.exe" "dist/CryptographicTriangles-$VERSION-win64-gui-portable.exe"
 
       - name: List what was downloaded
         run: |
@@ -164,6 +188,15 @@ jobs:
           fi
           sha256sum -c SHA256SUMS >/dev/null
           echo "every digest verifies"
+
+      - name: Verify release inputs and create unsigned signing intake
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          RUN: ${{ steps.ci.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test-release-intake.py
+          python3 scripts/release-intake.py dist "$VERSION" "$GITHUB_SHA" "$RUN" "$RUNNER_TEMP/tri7-release-intake.json"
 
       - name: Publish the release
         env:
@@ -212,11 +245,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          echo "--- the published assets ---"
-          gh release view "v${VERSION}" --json assets --jq '.assets[]|"  \(.name)  \(.size) bytes"'
-          N=$(gh release view "v${VERSION}" --json assets --jq '.assets | length')
-          echo "--- $N asset(s) published ---"
-          if [ "$N" -lt 1 ]; then
-            echo "::error::the release has no assets"
-            exit 1
-          fi
+          gh api "repos/${{ github.repository }}/releases/tags/v${VERSION}" > "$RUNNER_TEMP/published-release.json"
+          python3 - "$RUNNER_TEMP/tri7-release-intake.json" "$RUNNER_TEMP/published-release.json" <<'PYTHON'
+          import json, sys
+          intake, release = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:])
+          if release.get("tag_name") != intake["release_tag"] or release.get("draft") or release.get("prerelease"):
+              raise SystemExit("Unexpected release identity")
+          assets = {asset["name"]: asset for asset in release["assets"] if asset.get("state") == "uploaded"}
+          for expected in intake["assets"]:
+              actual = assets.get(expected["filename"], {})
+              if actual.get("size") != expected["length"] or actual.get("digest") != "sha256:" + expected["sha256"]:
+                  raise SystemExit("Published asset digest/length mismatch: " + expected["filename"])
+          print("All five release assets match the unsigned signer intake.")
+          PYTHON
+
+
+      - name: Upload unsigned intake for the authorized update publisher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tri7-release-intake
+          path: ${{ runner.temp }}/tri7-release-intake.json
+          if-no-files-found: error
+          retention-days: 30
