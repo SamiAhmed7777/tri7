@@ -20,6 +20,12 @@ def pe():
     b[64:70] = b"PE\0\0\x64\x86"
     return b
 
+def nsis():
+    b = pe()
+    b[68:70] = b"\x4c\x01"
+    return b + b"\xef\xbe\xad\xdeNullsoftInst"
+
+
 def elf():
     b = bytearray(64)
     b[:6] = b"\x7fELF\x02\x01"
@@ -40,7 +46,7 @@ class IntakeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dist = pathlib.Path(self.tmp.name)
-        self.put("win64-setup.exe", pe())
+        self.put("win64-setup.exe", nsis())
         self.put("win64-gui-portable.exe", pe())
         tar(self.path("linux-x64.tar.gz"), elf())
         tar(self.path("macos-arm64.tar.gz"), mach())
@@ -75,6 +81,16 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build()
 
+    def test_nsis_bootstrap_does_not_make_x86_portable_valid(self):
+        self.put("win64-gui-portable.exe", nsis())
+        with self.assertRaises(ValueError):
+            self.build()
+
+    def test_non_nsis_setup_rejected(self):
+        self.put("win64-setup.exe", pe())
+        with self.assertRaises(ValueError):
+            self.build()
+
     def test_wrong_pe_rejected(self):
         self.put("win64-gui-portable.exe", b"PK\x03\x04")
         with self.assertRaises(ValueError):
@@ -102,3 +118,4 @@ class IntakeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -14,7 +14,7 @@ from pathlib import Path
 VERSION = r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})"
 MAX_BYTES = 512 * 1024 * 1024
 MAPPING = {
-    "win64-setup.exe": ("windows-x64", "installer", "pe"),
+    "win64-setup.exe": ("windows-x64", "installer", "nsis"),
     "win64-gui-portable.exe": ("windows-x64", "portable", "pe"),
     "linux-x64.tar.gz": ("linux-x64", "portable", "elf"),
     "macos-arm64.tar.gz": ("macos-arm64", "portable", "mach"),
@@ -23,15 +23,26 @@ MAPPING = {
 def validate(path, kind):
     with path.open("rb") as stream:
         header = stream.read(64)
-        if kind == "pe":
+        if kind in ("pe", "nsis"):
             if len(header) != 64 or header[:2] != b"MZ":
                 raise ValueError("missing PE header")
             offset = int.from_bytes(header[60:64], "little")
             if not 64 <= offset <= path.stat().st_size - 6:
                 raise ValueError("invalid PE offset")
             stream.seek(offset)
-            if stream.read(6) != b"PE\0\0\x64\x86":
-                raise ValueError("invalid PE or not x64")
+            pe = stream.read(6)
+            if kind == "pe":
+                if pe != b"PE\0\0\x64\x86":
+                    raise ValueError("invalid portable PE or not x64")
+            else:
+                # NSIS uses a 32-bit installer bootstrap even for the x64
+                # payload. The exact successful Windows CI run supplies the
+                # payload; the launcher header alone does not prove its arch.
+                if pe not in (b"PE\0\0\x4c\x01", b"PE\0\0\x64\x86"):
+                    raise ValueError("invalid NSIS PE launcher")
+                stream.seek(0)
+                if b"\xef\xbe\xad\xdeNullsoftInst" not in stream.read(4 * 1024 * 1024):
+                    raise ValueError("missing NSIS header signature")
             return
         if header[:2] != b"\x1f\x8b":
             raise ValueError("missing gzip magic")
@@ -108,3 +119,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
