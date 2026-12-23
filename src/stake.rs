@@ -601,10 +601,16 @@ pub fn assemble_pos_block(
     n_time = std::cmp::max(n_time, prev.time as i64 - drift);
     // main.cpp:3803-3805 — no future timestamps in the tx set.
     vtx.retain(|t| (t.time as i64) <= n_time);
-    let block_time = n_time as u32;
 
     // main.cpp:3806-3807 — coinstake at vtx[1]; CheckCoinStakeTimestamp
-    // requires block.nTime == vtx[1].nTime exactly.
+    // requires block.nTime == vtx[1].nTime exactly. The coinstake is already
+    // signed over its own nTime (signature_hash binds every transaction
+    // field), so block_time must stay equal to coinstake.time: keep the
+    // coinstake untouched and drop any extra tx dated later than it instead
+    // of raising the block time above the coinstake (main.cpp:3803-3805
+    // erases future-dated txs the same way).
+    let block_time = coinstake.time;
+    vtx.retain(|t| t.time <= block_time);
     vtx.insert(1, coinstake.clone());
 
     let mut block = Block {
@@ -1827,5 +1833,48 @@ mod tests {
         // determinism is preserved: the same inputs still assemble identically
         let b1_again = assemble_pos_block(&tip, base, mtp, &cs, &[], EASY_BITS).expect("b1 again");
         assert_eq!(b1.hash(), b1_again.hash());
+    }
+
+
+    /// A mempool tx with a timestamp later than the coinstake template must
+    /// not raise the block time above the coinstake time (classic
+    /// CheckCoinStakeTimestamp): the block time stays equal to the coinstake
+    /// time and the later-dated tx is dropped, so the coinstake's signature
+    /// over its nTime stays valid.
+    #[test]
+    fn coinstake_time_equals_block_time_when_extra_tx_is_later() {
+        let _g = RESERVE_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let idx = synthetic_index();
+        let tip = idx.tip().unwrap().clone();
+        let mtp = median_of_last_11(&idx);
+        let cs = template_coinstake(tip.time + 60);
+        let extra = Tx {
+            version: 1,
+            time: tip.time + 3600,
+            vin: vec![Vin {
+                prev_hash: [0xCD; 32],
+                prev_n: 1,
+                script_sig: vec![0x51],
+                sequence: u32::MAX,
+            }],
+            vout: vec![Vout {
+                value: 1000,
+                script_pubkey: vec![0x51],
+            }],
+            locktime: 0,
+        };
+        let base: u64 = 2_218_600;
+        let block =
+            assemble_pos_block(&tip, base, mtp, &cs, &[extra], EASY_BITS).expect("assemble");
+        assert_eq!(block.time, cs.time, "block time stays at the coinstake time");
+        assert_eq!(
+            block.time, block.vtx[1].time,
+            "block time must equal coinstake time"
+        );
+        assert_eq!(block.vtx[1].time, cs.time);
+        assert_eq!(block.vtx[1].hash(), cs.hash(), "coinstake untouched, signature stays valid");
+        assert_eq!(block.vtx.len(), 2, "later-dated extra tx dropped");
     }
 }
