@@ -84,7 +84,7 @@ pub fn derive_sweep_destinations(
 pub fn sweep_spendable(prev_kind: &str, containing_height: u32, spend_height: u32) -> bool {
     let depth = spend_height.saturating_sub(containing_height) as i64;
     if prev_kind == "coinbase" || prev_kind == "coinstake" {
-        depth >= spend::COINBASE_MATURITY as i64
+        depth >= crate::network::coinbase_maturity()
     } else {
         true
     }

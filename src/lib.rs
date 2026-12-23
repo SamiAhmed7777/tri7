@@ -36,6 +36,9 @@ pub mod light_wallet;
 pub mod lw_verify;
 pub mod merkle_proof;
 pub mod multisig;
+/// Network selection (mainnet default / testnet fixture) — runtime magic
+/// and default port, classic parity (main.cpp:3937-3952).
+pub mod network;
 /// The embedded follow-tip node, welded into the GUI process (single-exe).
 pub mod node_embedded;
 pub mod onion;

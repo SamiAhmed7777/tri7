@@ -144,7 +144,7 @@ pub fn candidate_is_mature(c: &StakeCandidate, new_height: usize) -> bool {
     if !c.source_kind.is_gated() {
         return true;
     }
-    new_height.saturating_sub(c.block_height) >= crate::spend::COINBASE_MATURITY as usize
+    new_height.saturating_sub(c.block_height) >= crate::network::coinbase_maturity() as usize
 }
 
 impl StakeCandidate {
@@ -204,7 +204,7 @@ pub fn coin_age_of(inputs: &[(i64, u32, u32)], n_time: u32) -> Result<u64, Strin
         if (n_time as i64) < tx_time as i64 {
             return Err("GetCoinAge: transaction timestamp violation".into());
         }
-        if block_time as i64 + STAKE_MIN_AGE as i64 > n_time as i64 {
+        if block_time as i64 + crate::network::stake_min_age() as i64 > n_time as i64 {
             continue; // only count coins meeting min age requirement
         }
         // bnCentSecond += CBigNum(nValueIn) * (nTime - utxo.nTxTime) / CENT
@@ -278,7 +278,7 @@ pub fn create_coinstake(
 
         // wallet.cpp:2282-2283 — only count coins meeting min age requirement
         // (measured against the worst-case probe time search_time - 60).
-        if block_from_time as i64 + STAKE_MIN_AGE as i64
+        if block_from_time as i64 + crate::network::stake_min_age() as i64
             > search_time as i64 - MAX_STAKE_SEARCH_INTERVAL
         {
             continue;
@@ -303,7 +303,7 @@ pub fn create_coinstake(
             if tx_time < coin.tx_time {
                 continue;
             }
-            if block_from_time as i64 + STAKE_MIN_AGE as i64 > tx_time as i64 {
+            if block_from_time as i64 + crate::network::stake_min_age() as i64 > tx_time as i64 {
                 continue;
             }
             rep.attempts += 1;
@@ -421,7 +421,9 @@ pub fn create_coinstake(
                 continue; // do not add additional significant input
             }
             // wallet.cpp:2379 + 2394 — weight keyed on the PREV TX time here.
-            if stake_weight_era(other.tx_time, tx_time, next_height) < STAKE_MIN_AGE as i64 {
+            if stake_weight_era(other.tx_time, tx_time, next_height)
+                < crate::network::stake_min_age() as i64
+            {
                 continue; // still too young
             }
             inputs.push(other.clone());

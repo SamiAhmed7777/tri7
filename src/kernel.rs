@@ -42,7 +42,7 @@ pub fn selection_interval_section_with(n_section: usize, interval: u32) -> i64 {
 
 /// GetStakeModifierSelectionIntervalSection(nSection) at 300 s (current).
 pub fn selection_interval_section(n_section: usize) -> i64 {
-    selection_interval_section_with(n_section, MODIFIER_INTERVAL)
+    selection_interval_section_with(n_section, crate::network::modifier_interval())
 }
 
 /// GetStakeModifierSelectionInterval() — sum of the 64 sections.
@@ -54,7 +54,7 @@ pub fn selection_interval_with(interval: u32) -> i64 {
 
 /// GetStakeModifierSelectionInterval() at 300 s (current).
 pub fn selection_interval() -> i64 {
-    selection_interval_with(MODIFIER_INTERVAL)
+    selection_interval_with(crate::network::modifier_interval())
 }
 
 /// uint256 numeric comparison of a serialized Hash (bytes are LE order in the
@@ -135,11 +135,28 @@ pub fn compute_next_stake_modifier(
     idx: &ReplayIndex,
     prev_height: Option<usize>,
 ) -> Result<(u64, bool), String> {
-    compute_next_stake_modifier_era(idx, prev_height, MODIFIER_INTERVAL)
+    compute_next_stake_modifier_era(idx, prev_height, crate::network::modifier_interval())
+}
+
+/// The nModifierInterval in force at an absolute height: mainnet's era rule
+/// (1200 s below h17692, 300 s after) unless the active network overrides it.
+/// Classic `-testnet` overrides nModifierInterval globally (main.cpp:3945-3949
+/// -> 60 s), so a testnet fixture uses 60 s at EVERY height, including the
+/// early blocks a fixture chain starts with.
+pub fn era_modifier_interval(height_abs: u64) -> u32 {
+    if crate::network::active().is_testnet() {
+        return crate::network::modifier_interval();
+    }
+    if height_abs < 17692 {
+        1200
+    } else {
+        300
+    }
 }
 
 /// ComputeNextStakeModifier for the modifier interval in force at the block
-/// being indexed: 1200 s for pre-Pharao blocks (< 17692), 300 s after.
+/// being indexed: 1200 s for pre-Pharao blocks (< 17692), 300 s after
+/// (testnet: `era_modifier_interval` returns the overridden 60 s).
 pub fn compute_next_stake_modifier_era(
     idx: &ReplayIndex,
     prev_height: Option<usize>,
@@ -268,7 +285,11 @@ pub fn get_kernel_stake_modifier(
     idx: &ReplayIndex,
     block_from_height: usize,
 ) -> Result<u64, String> {
-    get_kernel_stake_modifier_with(idx, block_from_height, KERNEL_SELECTION_INTERVAL)
+    get_kernel_stake_modifier_with(
+        idx,
+        block_from_height,
+        (2 * crate::network::modifier_interval()) as i64,
+    )
 }
 
 /// Era-parameterized walk: `window` is the forward time distance — 600 s for
@@ -784,7 +805,7 @@ pub fn check_proof_of_stake<R: KernelOutputResolver>(
     if tx.time < meta.tx_time {
         return Err("CheckStakeKernelHash: nTime violation".into());
     }
-    if tx_prev_block.time as i64 + STAKE_MIN_AGE as i64 > tx.time as i64 {
+    if tx_prev_block.time as i64 + crate::network::stake_min_age() as i64 > tx.time as i64 {
         return Err("CheckStakeKernelHash: min age violation".into());
     }
 
@@ -879,7 +900,7 @@ pub fn recompute_stake_kernel<R: KernelOutputResolver>(
     if block_time < meta.tx_time {
         return Err("CheckStakeKernelHash: nTime violation".into());
     }
-    if tx_prev_block.time as i64 + STAKE_MIN_AGE as i64 > block_time as i64 {
+    if tx_prev_block.time as i64 + crate::network::stake_min_age() as i64 > block_time as i64 {
         return Err("CheckStakeKernelHash: min age violation".into());
     }
     let modifier = get_kernel_stake_modifier(idx, meta.height)?;

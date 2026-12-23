@@ -2826,7 +2826,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                         // legacy state machine (transactionrecord.cpp updateStatus)
                         "depth": crate::legacy_rows::depth_of(r.height, tip_h),
                         "matures_in": if r.kind == "coinbase" || r.kind == "coinstake" {
-                            (crate::legacy_rows::COINBASE_MATURITY
+                            (crate::network::coinbase_maturity()
                                 - crate::legacy_rows::depth_of(r.height, tip_h))
                             .max(0)
                         } else {
@@ -2976,7 +2976,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "connections": deps.tip.peers(),
                 "proxy": "",
                 "difficulty": difficulty_json(deps),
-                "testnet": false,
+                "testnet": crate::network::active().is_testnet(),
                 "moneysupply": bal.as_ref().map(|b| sats_to_tri(b.supply_sats)),
                 "moneysupply_coverage_height": bal.as_ref().map(|b| b.coverage_height),
                 "balance_coverage_height": total.as_ref().and_then(|t2| t2.coverage_height),
@@ -3381,7 +3381,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 },
                 "search-interval": ops_get("search-interval"),
                 "stakeinterest": 0.33, // COIN_YEAR_REWARD = 33 * CENT (main.h:61)
-                "testnet": false,
+                "testnet": crate::network::active().is_testnet(),
             }))
         }
 
