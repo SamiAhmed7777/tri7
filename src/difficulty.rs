@@ -119,15 +119,16 @@ pub fn get_next_target_required(index: &ReplayIndex, f_proof_of_stake: bool) -> 
 
     let mut actual_spacing = pindex_prev.time as i64 - pindex_prev_prev.time as i64;
     if actual_spacing < 0 {
-        actual_spacing = TARGET_SPACING as i64;
+        actual_spacing = crate::network::target_spacing() as i64;
     }
 
     // EMA retarget on pindexPrev->nBits every block.
     // U512 arithmetic: CBigNum is arbitrary precision and value×multiplier
     // can exceed 256 bits before the division (observed at the v5 fork).
-    let interval = TARGET_TIMESPAN as i64 / TARGET_SPACING as i64; // 15
-    let multiplier = ((interval - 1) * TARGET_SPACING as i64) + 2 * actual_spacing;
-    let divisor = (interval + 1) * TARGET_SPACING as i64; // 1920
+    let spacing = crate::network::target_spacing() as i64;
+    let interval = crate::network::target_timespan() as i64 / spacing; // 15 mainnet, 30 testnet
+    let multiplier = ((interval - 1) * spacing) + 2 * actual_spacing;
+    let divisor = (interval + 1) * spacing; // 1920 mainnet, 1860 testnet
 
     let (bn_old, neg, _) = set_compact(pindex_prev.bits);
     if neg || bn_old.is_zero() {
