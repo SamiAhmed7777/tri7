@@ -177,7 +177,7 @@ pub fn stake_row_value(depth: i64, tx_values: &[i64]) -> i64 {
     if depth <= 0 {
         return 0;
     }
-    if (COINBASE_MATURITY - depth).max(0) == 0 {
+    if (crate::network::coinbase_maturity() - depth).max(0) == 0 {
         return 0; // matured: the coins are plain balance now
     }
     tx_values.iter().sum()
@@ -213,7 +213,7 @@ pub fn status_for(
     let generated = matches!(kind, LegacyKind::Generated);
     if generated {
         // GetBlocksToMaturity(): max(0, nCoinbaseMaturity - depth)
-        let matures_in = (COINBASE_MATURITY - depth).max(0);
+        let matures_in = (crate::network::coinbase_maturity() - depth).max(0);
         if !in_main_chain(height, tip_height) {
             // genuinely unknown/absent from the chain at this height
             return (LegacyStatus::NotAccepted, 0);

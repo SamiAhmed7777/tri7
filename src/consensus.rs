@@ -111,28 +111,28 @@ pub fn stake_kernel_hash(
 ///   - h >= 2200901 (v6.2.6.5+, post-revert 0411be6 2026-08-03, chain resumed
 ///     2026-09-06): the revert restored the hard cap, forward-only.
 pub fn stake_weight_era(time_prev_tx: u32, time_tx: u32, height: usize) -> i64 {
-    let delta = time_tx as i64 - time_prev_tx as i64 - STAKE_MIN_AGE as i64;
+    let delta = time_tx as i64 - time_prev_tx as i64 - crate::network::stake_min_age() as i64;
     if delta < 0 {
         return 0;
     }
     if height >= V5_REVIVAL_HEIGHT && height <= V6_RESTART_HEIGHT {
         delta
     } else {
-        delta.min(STAKE_MAX_AGE as i64)
+        delta.min(crate::network::stake_max_age() as i64)
     }
 }
 
 /// GetWeight (kernel.cpp:25-41) keyed on the validating tip (pindexBest), the
 /// v5.0.0.0 form. Kept for callers that model the live tip explicitly.
 pub fn stake_weight(time_prev_tx: u32, time_tx: u32, tip_height: usize) -> i64 {
-    let delta = time_tx as i64 - time_prev_tx as i64 - STAKE_MIN_AGE as i64;
+    let delta = time_tx as i64 - time_prev_tx as i64 - crate::network::stake_min_age() as i64;
     if delta < 0 {
         return 0;
     }
     if tip_height >= FORK_HEIGHT_V5 {
         delta
     } else {
-        delta.min(STAKE_MAX_AGE as i64)
+        delta.min(crate::network::stake_max_age() as i64)
     }
 }
 

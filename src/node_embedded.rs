@@ -3487,6 +3487,68 @@ fn state_dir_is_fresh(dir: &std::path::Path) -> bool {
     }
 }
 
+/// Marker written into a state directory the FIRST time a `--testnet` fixture
+/// boots.  It is what makes a fixture restart safe without weakening the
+/// mainnet guard: a directory is reusable only when it is empty OR when this
+/// exact marker says a testnet fixture owns it.  A mainnet state directory
+/// (tipstate.json, blk0001.dat, node.lock, ...) never carries the marker, so
+/// `--testnet` still refuses it fail-closed.
+/// Fixture marker identity.  Checked as strict JSON (serde_json), not as a
+/// substring: a mainnet state dir carrying an arbitrary file that merely
+/// mentions `"network":"test"` must never unlock the gate.
+const TESTNET_FIXTURE_MARKER: &str = "testnet-fixture.json";
+const TESTNET_FIXTURE_KIND: &str = "tri7-testnet-fixture";
+
+fn testnet_state_dir_owned(dir: &std::path::Path) -> bool {
+    let body = match std::fs::read_to_string(dir.join(TESTNET_FIXTURE_MARKER)) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    let v: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let strict_marker = v.get("fixture").and_then(|x| x.as_str()) == Some(TESTNET_FIXTURE_KIND)
+        && v.get("network").and_then(|x| x.as_str()) == Some("test")
+        && v.get("version").and_then(|x| x.as_u64()) == Some(1);
+    if !strict_marker {
+        return false;
+    }
+    // A fixture never writes these mainnet state artifacts; if present, this
+    // is a mainnet tree and the marker cannot override that.
+    !(dir.join("index").exists() || dir.join("balances.json").exists())
+}
+
+/// True when `dir` may be used by a `--testnet` fixture: fresh (empty or
+/// missing) or already owned by a testnet fixture (restart).
+fn testnet_state_dir_usable(dir: &std::path::Path) -> bool {
+    state_dir_is_fresh(dir) || testnet_state_dir_owned(dir)
+}
+
+/// Drop the fixture ownership marker after the state lock is held.  Written
+/// before any chain/wallet file so a crash leaves a recognizable fixture dir.
+fn write_testnet_fixture_marker(dir: &std::path::Path) {
+    let created_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let body = serde_json::json!({
+        "fixture": TESTNET_FIXTURE_KIND,
+        "network": "test",
+        "version": 1,
+        "pid": std::process::id(),
+        "created_unix": created_unix,
+    })
+    .to_string()
+        + "\n";
+    if let Err(e) = std::fs::write(dir.join(TESTNET_FIXTURE_MARKER), body) {
+        die(
+            EXIT_USAGE,
+            &format!("--testnet could not write fixture marker: {e}"),
+        );
+    }
+}
+
 /// TESTNET FIXTURE post-processing (see `parse_args`): default port, loopback
 /// listener, and a peer list restricted to loopback clearnet targets (the
 /// mainnet onion/i2p seed floor is never added on this path — `parse_args`
@@ -3497,10 +3559,10 @@ fn finalize_testnet_fixture(
     listen_port_set: bool,
     listen_bind_set: bool,
 ) {
-    if !state_dir_is_fresh(&cfg.state_dir) {
+    if !testnet_state_dir_usable(&cfg.state_dir) {
         die(
             EXIT_USAGE,
-            "--testnet requires a fresh (empty) --state-dir (existing state present)",
+            "--testnet requires a fresh --state-dir (existing state present and not a testnet fixture)",
         );
     }
     if !listen_port_set {
@@ -3514,6 +3576,10 @@ fn finalize_testnet_fixture(
         );
     }
     cfg.listen_bind = "127.0.0.1".into();
+    // Fixture isolation: never fall back to the classic legacy proxy path.
+    // Its default is 127.0.0.1:19112 — the MAINNET RPC listener, so an
+    // un-proxied fixture RPC call could otherwise reach the live node.
+    cfg.no_proxy = true;
     // Drop any mainnet default/seed target: the fixture dials only what the
     // operator passed explicitly, and only on loopback.
     if !explicit_peers {
@@ -3538,6 +3604,20 @@ impl PeerTarget {
             .map_err(|_| format!("peer target \"{}\": bad port", spec))?;
         if host.is_empty() {
             return Err(format!("peer target \"{}\": empty host", spec));
+        }
+        if crate::network::active().is_testnet()
+            && (host.ends_with(".onion")
+                || host.ends_with(".b32.i2p")
+                || host.ends_with(".i2p"))
+        {
+            // A testnet fixture is peer-isolated: no Tor/I2P target may be
+            // dialled from any source (argv, conf addnode, DNS seed, peer
+            // table, RPC addpeer).  Centralizing the refusal here is what
+            // makes that true for every outbound path.
+            return Err(format!(
+                "peer target \"{}\": --testnet fixture accepts loopback clearnet targets only",
+                spec
+            ));
         }
         let (socks, transport) = if host.ends_with(".onion") {
             (Some(socks_default.clone()), Transport::Tor)
@@ -3902,6 +3982,8 @@ fn parse_args(argv: &[String]) -> Config {
     let mut explicit_peers = false; // first --daemon/--onion replaces the default
     let mut listen_port_set = false; // --listen-port given explicitly
     let mut listen_bind_set = false; // --listen-bind given explicitly
+    let mut state_dir_set = false; // --state-dir given explicitly (required by --testnet)
+    let mut conf_set = false; // --conf given explicitly (--testnet never reads the default mainnet conf)
     let mut socks_from_argv = false; // --socks overrides the conf socks= line
     while i < args.len() {
         let need = |i: &mut usize, args: &[String]| -> String {
@@ -3998,7 +4080,12 @@ fn parse_args(argv: &[String]) -> Config {
                 cfg.listen_port = Some(need(&mut i, &args).parse().unwrap_or_else(|_| usage()));
                 listen_port_set = true;
             }
-            "--no-listen" => cfg.listen_port = None,
+            "--no-listen" => {
+                cfg.listen_port = None;
+                // An explicit --no-listen must survive the testnet default
+                // port below (otherwise the fixture would silently listen).
+                listen_port_set = true;
+            }
             "--testnet" => cfg.testnet = true,
             "--static" => cfg.static_mode = true,
             "--peer-quiet-secs" => {
@@ -4010,10 +4097,14 @@ fn parse_args(argv: &[String]) -> Config {
             "--rpc-port" => {
                 cfg.rpc_listen_port = need(&mut i, &args).parse().unwrap_or_else(|_| usage())
             }
-            "--conf" => cfg.conf_path = PathBuf::from(need(&mut i, &args)),
+            "--conf" => {
+                cfg.conf_path = PathBuf::from(need(&mut i, &args));
+                conf_set = true;
+            }
             "--archive" => cfg.archive = need(&mut i, &args),
             "--state-dir" => {
                 cfg.state_dir = PathBuf::from(need(&mut i, &args));
+                state_dir_set = true;
                 // path-relative defaults move with the state dir unless set explicitly
                 cfg.balances_path = cfg.state_dir.join("balances.json");
                 cfg.wallet_utxos_path = cfg.state_dir.join("wallet_utxos.json");
@@ -4061,8 +4152,15 @@ fn parse_args(argv: &[String]) -> Config {
         die(EXIT_USAGE, "no outbound targets: --daemon/--onion required");
     }
     // conf-file `stake=` is the deployment default; CLI flags override.
+    // TESTNET FIXTURE: never read the default mainnet conf — the fixture only
+    // sees a conf path the operator passed explicitly with --conf.
+    let conf_text: Option<String> = if cfg.testnet && !conf_set {
+        None
+    } else {
+        std::fs::read_to_string(&cfg.conf_path).ok()
+    };
     if cfg.stake.is_none() {
-        if let Ok(text) = std::fs::read_to_string(&cfg.conf_path) {
+        if let Some(text) = conf_text.as_deref() {
             for line in text.lines() {
                 if let Some(v) = line.trim().strip_prefix("stake=") {
                     cfg.stake = Some(v.trim() != "0");
@@ -4076,7 +4174,7 @@ fn parse_args(argv: &[String]) -> Config {
     // never silently enable staking with a 0 reserve.
     {
         let mut conf_reserve: Option<Result<i64, ()>> = None;
-        if let Ok(text) = std::fs::read_to_string(&cfg.conf_path) {
+        if let Some(text) = conf_text.as_deref() {
             for line in text.lines() {
                 if let Some(v) = line.trim().strip_prefix("reservebalance=") {
                     conf_reserve =
@@ -4100,7 +4198,7 @@ fn parse_args(argv: &[String]) -> Config {
     // boot, the default 127.0.0.1:9050 stands.
     {
         let mut conf_socks: Option<(String, u16)> = None;
-        if let Ok(text) = std::fs::read_to_string(&cfg.conf_path) {
+        if let Some(text) = conf_text.as_deref() {
             for line in text.lines() {
                 if let Some(v) = line.trim().strip_prefix("socks=") {
                     let s = v.trim();
@@ -4123,9 +4221,9 @@ fn parse_args(argv: &[String]) -> Config {
     // conf-file `addnode=<host>:<port>` — dual-network: .onion and .b32.i2p
     // targets join the attach list (each dialled through its overlay SOCKS);
     // any cleartext IP/hostname is IGNORED with a log line.
-    if let Ok(text) = std::fs::read_to_string(&cfg.conf_path) {
+    if let Some(text) = conf_text.as_deref() {
         // ignored entries are already logged inside addnode_targets_from_conf
-        let (targets, _) = addnode_targets_from_conf(&text, &cfg.socks, &cfg.i2p_socks);
+        let (targets, _) = addnode_targets_from_conf(text, &cfg.socks, &cfg.i2p_socks);
         if !targets.is_empty() {
             if !explicit_peers {
                 // replace the 127.0.0.1:24113 built-in default exactly like
@@ -4141,7 +4239,14 @@ fn parse_args(argv: &[String]) -> Config {
         // TESTNET FIXTURE (--testnet): classic testnet framing magic and
         // default port, peer-isolated (loopback clearnet targets only, never
         // the mainnet onion/i2p seeds), and an empty state directory so a
-        // testnet node can never touch mainnet chain state.
+        // testnet node can never touch mainnet chain state.  The state dir
+        // must be EXPLICIT: the built-in default is the mainnet tree.
+        if !state_dir_set {
+            die(
+                EXIT_USAGE,
+                "--testnet requires an explicit --state-dir (the default is a mainnet path)",
+            );
+        }
         if crate::network::set_active(crate::network::Network::Testnet).is_err() {
             die(EXIT_USAGE, "network already selected in this process");
         }
@@ -6092,7 +6197,7 @@ fn maturity_guard(st: &ChainState, block: &Block, h: u64) -> Result<(), String> 
             }
             let created_abs = meta.height as u64 + st.base;
             let depth = h.saturating_sub(created_abs);
-            if depth < tri7_core::legacy_rows::COINBASE_MATURITY as u64 {
+            if depth < tri7_core::network::coinbase_maturity() as u64 {
                 // The noun names the PREVOUT's creating tx, exactly as C++
                 // does (`entry.fCoinBase ? "coinbase" : "coinstake"`). Naming
                 // the SPENDING tx here would mislabel every ordinary spend of
@@ -6103,7 +6208,7 @@ fn maturity_guard(st: &ChainState, block: &Block, h: u64) -> Result<(), String> 
                     ti,
                     meta.source_kind.label(),
                     depth,
-                    tri7_core::legacy_rows::COINBASE_MATURITY
+                    tri7_core::network::coinbase_maturity()
                 ));
             }
         }
@@ -6775,7 +6880,7 @@ fn advance_with_block(
     // nModifierInterval is era-dependent: 1200 s for pre-Pharao blocks
     // (< 17692), 300 s after (kernel.h — see compute_next_stake_modifier_era).
     let rel_tip = st.rel(h - 1);
-    let interval: u32 = if h < 17692 { 1200 } else { 300 };
+    let interval: u32 = tri7_core::kernel::era_modifier_interval(h);
     let (modifier, generated) =
         compute_next_stake_modifier_era(&st.rel_index(), Some(rel_tip), interval)
             .map_err(|e| format!("h{}: modifier computation: {}", h, e))?;
@@ -8824,11 +8929,7 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
     // the window, i.e. entries[0].time < sel_start. Monotonic in i.
     let mut replay_floor = n;
     for i in 1..n {
-        let interval: u32 = if st.base + (i as u64) < 17692 {
-            1200
-        } else {
-            300
-        };
+        let interval: u32 = tri7_core::kernel::era_modifier_interval(st.base + (i as u64));
         let sel = tri7_core::kernel::selection_interval_with(interval) as i64;
         let prev_time = st.entries[i - 1].time as i64;
         let sel_start = (prev_time / interval as i64) * interval as i64 - sel;
@@ -8857,11 +8958,7 @@ fn scan_modifier_chain(st: &ChainState) -> ModifierScan {
         // invisible (a real generated entry marked false, or vice versa, was
         // skipped by the audit forever). Recompute the (modifier, generated)
         // PAIR for every sampled entry and flag a mismatch on either field.
-        let interval: u32 = if st.base + (i as u64) < 17692 {
-            1200
-        } else {
-            300
-        };
+        let interval: u32 = tri7_core::kernel::era_modifier_interval(st.base + (i as u64));
         // The replay input (nearest generated modifier ≤ i-1) is stored
         // canonical below the divergence; above it the recomputed value
         // tracks the poison exactly like the stored chain, so the compare
@@ -8914,11 +9011,7 @@ fn rebase_modifier_chain(st: &mut ChainState, rewrite_start: usize) -> Result<us
         None
     };
     for i in rewrite_start..n {
-        let interval: u32 = if st.base + (i as u64) < 17692 {
-            1200
-        } else {
-            300
-        };
+        let interval: u32 = tri7_core::kernel::era_modifier_interval(st.base + (i as u64));
         // compute from the CURRENT entries — every input entry (< i) is
         // already re-seeded by the time this iteration runs, so the replay
         // propagates canonical values instead of reproducing the poison
@@ -10995,13 +11088,13 @@ impl WalletLive {
         let mut weight: u128 = 0;
         let mut mature = 0usize;
         for o in self.live.values() {
-            if (o.block_time as i64) + tri7_core::consensus::STAKE_MIN_AGE as i64 > now as i64 {
+            if (o.block_time as i64) + tri7_core::network::stake_min_age() as i64 > now as i64 {
                 continue;
             }
             mature += 1;
             let age = now
                 .saturating_sub(o.created_epoch)
-                .min(tri7_core::consensus::STAKE_MAX_AGE);
+                .min(tri7_core::network::stake_max_age());
             weight += (o.value as u128 * age as u128) / tri7_core::consensus::COIN as u128 / 86_400;
         }
         (weight.min(u64::MAX as u128) as u64, mature)
@@ -14747,7 +14840,7 @@ impl tri7_core::rpc::NodeOps for OpsAdapter {
                 let enabled = stake_st.enabled;
                 let staking = enabled && weight > 0;
                 let expected_time: i64 = if staking && net > 0 {
-                    (tri7_core::consensus::TARGET_SPACING as u64)
+                    (tri7_core::network::target_spacing() as u64)
                         .saturating_mul(net.saturating_div(weight.max(1)))
                         as i64
                 } else {
@@ -18000,6 +18093,11 @@ pub fn main_args(argv: &[String]) -> i32 {
         Ok(l) => l,
         Err(e) => die(EXIT_USAGE, &e),
     };
+    // Fixture ownership marker: lets a later --testnet restart of THIS
+    // directory pass the fresh/owned gate while a mainnet dir never can.
+    if cfg.testnet {
+        write_testnet_fixture_marker(&cfg.state_dir);
+    }
     // DAEMON AUTO-UPDATER (2026-12-20): the fleet runs the DAEMON, and
     // the updater was only ever wired into the GUI - so a fleet node sat on
     // an old build with nothing noticing. The daemon now runs the same
@@ -18013,16 +18111,23 @@ pub fn main_args(argv: &[String]) -> i32 {
     // in the state dir: with no authenticated source there is nothing to
     // check against, and the updater must not fetch anything it cannot
     // authenticate.
-    let daemon_updater = std::sync::Arc::new(tri7_core::daemon_updater::DaemonUpdater::new(
-        &cfg.state_dir,
-    ));
-    if let Err(e) = install_daemon_updater(std::sync::Arc::clone(&daemon_updater)) {
-        log(&format!("updater: could not be installed: {e}"));
-    }
-    // The checking thread is spawned DIRECTLY. Wrapping it in another
-    // thread and dropping the JoinHandle would detach it silently and
-    // lose the ability to see that it died.
-    let _updater_thread = daemon_updater.spawn();
+    // TESTNET FIXTURE: no updater.  It can reach the packaged trust root and
+    // fetch from the network, which would break peer/egress isolation.
+    let _updater_thread = if cfg.testnet {
+        log("updater: disabled on --testnet fixture");
+        None
+    } else {
+        let daemon_updater = std::sync::Arc::new(tri7_core::daemon_updater::DaemonUpdater::new(
+            &cfg.state_dir,
+        ));
+        if let Err(e) = install_daemon_updater(std::sync::Arc::clone(&daemon_updater)) {
+            log(&format!("updater: could not be installed: {e}"));
+        }
+        // The checking thread is spawned DIRECTLY. Wrapping it in another
+        // thread and dropping the JoinHandle would detach it silently and
+        // lose the ability to see that it died.
+        Some(daemon_updater.spawn())
+    };
     // --new-wallet: brand-new wallet with BRAND-NEW keys (never copied) —
     // bootstrap the SQLite TRIw container (the wallet writer opens rw but
     // never creates), then insert freshly generated secrets via add_key.
@@ -21061,6 +21166,12 @@ fn resolve_blocks_file(cfg: &Config) -> Option<PathBuf> {
     let cand = cfg.state_dir.join("blk0001.dat");
     if cand.exists() {
         return Some(cand);
+    }
+    // TESTNET FIXTURE: the default archive is a mainnet block file — a fixture
+    // must never open it.  Only the fixture's own state dir (or an explicit
+    // --blocks-file) may back the native index.
+    if cfg.testnet {
+        return None;
     }
     if std::path::Path::new(&cfg.archive).exists() {
         return Some(PathBuf::from(&cfg.archive));
@@ -24970,6 +25081,90 @@ mod tests {
         );
         assert_eq!(cfg.listen_bind, "127.0.0.1");
         assert_eq!(cfg.listen_port, Some(crate::network::TESTNET_PORT));
+        assert!(
+            cfg.no_proxy,
+            "testnet fixture must never fall back to the mainnet legacy proxy"
+        );
+    }
+
+    /// The fixture ownership marker is the only thing that lets an existing
+    /// directory pass the --testnet state gate: a marker written by a previous
+    /// fixture boot allows restart, a mainnet-shaped state dir (no marker) is
+    /// still refused.
+    #[test]
+    fn testnet_fixture_marker_allows_restart_but_not_mainnet_state() {
+        let dir = crate::testsupport::test_dir("testnetmarker");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(testnet_state_dir_usable(&dir), "empty dir is usable");
+        // a mainnet state dir (no marker) is refused
+        std::fs::write(dir.join("tipstate.json"), b"{}").unwrap();
+        assert!(
+            !testnet_state_dir_usable(&dir),
+            "mainnet state without the fixture marker must be refused"
+        );
+        // the marker written by a fixture boot makes the dir reusable
+        write_testnet_fixture_marker(&dir);
+        assert!(
+            testnet_state_dir_usable(&dir),
+            "fixture-owned state must pass the gate for a restart"
+        );
+        // a marker that is not ours does not unlock the dir
+        std::fs::write(dir.join(TESTNET_FIXTURE_MARKER), b"{\"network\":\"main\"}").unwrap();
+        assert!(
+            !testnet_state_dir_usable(&dir),
+            "a non-testnet marker must not unlock the dir"
+        );
+        // a substring-only / partial marker must not unlock it either
+        std::fs::write(
+            dir.join(TESTNET_FIXTURE_MARKER),
+            b"prefix {\"network\":\"test\"} suffix",
+        )
+        .unwrap();
+        assert!(
+            !testnet_state_dir_usable(&dir),
+            "a forged substring marker must not unlock the dir"
+        );
+        // correct marker + a mainnet state artifact is still refused
+        write_testnet_fixture_marker(&dir);
+        std::fs::create_dir_all(dir.join("index")).unwrap();
+        assert!(
+            !testnet_state_dir_usable(&dir),
+            "a mainnet state artifact must override the marker"
+        );
+    }
+
+    /// --testnet never falls back to the mainnet block archive when resolving
+    /// the native block index; an explicit --blocks-file still works.
+    #[test]
+    fn testnet_fixture_never_opens_the_mainnet_archive() {
+        let dir = crate::testsupport::test_dir("testnetarchive");
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("mainnet-blk0001.dat");
+        std::fs::write(&archive, b"x").unwrap();
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut cfg = gate_test_cfg();
+        cfg.testnet = true;
+        cfg.state_dir = state.clone();
+        cfg.archive = archive.display().to_string();
+        assert!(
+            resolve_blocks_file(&cfg).is_none(),
+            "testnet must not fall back to the mainnet archive"
+        );
+        // mainnet keeps using the archive (unchanged behavior)
+        cfg.testnet = false;
+        assert_eq!(
+            resolve_blocks_file(&cfg).as_deref(),
+            Some(archive.as_path())
+        );
+        // explicit --blocks-file still works on a fixture
+        cfg.testnet = true;
+        let explicit = state.join("fixture.dat");
+        cfg.blocks_file = Some(explicit.clone());
+        assert_eq!(
+            resolve_blocks_file(&cfg).as_deref(),
+            Some(explicit.as_path())
+        );
     }
 
     /// conf-file `socks=<ip>:<port>` — the tor SOCKS listener the GUI
@@ -36315,7 +36510,7 @@ addnode=host:notaport
             let h_abs = base + i as u64;
             let hash = tri7_core::legacy::sha256d(&h_abs.to_le_bytes());
             let time = t0 + (i as u32) * 60;
-            let interval: u32 = if h_abs < 17692 { 1200 } else { 300 };
+            let interval: u32 = tri7_core::kernel::era_modifier_interval(h_abs);
             let (modifier, generated) = if i == 0 {
                 (0u64, true)
             } else {
@@ -36438,11 +36633,7 @@ addnode=host:notaport
         };
         for i in at_rel..st.entries.len() {
             if i > at_rel {
-                let interval: u32 = if st.base + (i as u64) < 17692 {
-                    1200
-                } else {
-                    300
-                };
+                let interval: u32 = tri7_core::kernel::era_modifier_interval(st.base + (i as u64));
                 let (modifier, generated) = {
                     let idx = st.rel_index();
                     tri7_core::kernel::compute_next_stake_modifier_era(&idx, Some(i - 1), interval)
@@ -40817,4 +41008,464 @@ mod maturity_tests {
             "ordinary output must not be gated"
         );
     }
+    // ---------------------------------------------------------------------
+    // TESTNET FIXTURE LIFECYCLE (issue #43 blocker: bidirectional block
+    // lifecycle evidence, and PoS exercised under the testnet parameter set).
+    //
+    // Two independent testnet chain states start from the REAL genesis block
+    // (same block as mainnet, GENESIS_OFFICIAL). Node A builds the chain:
+    //   h1..h99    PoW blocks paying 1 TRI, h100..h200 paying the real 20 TRI
+    //              subsidy, all mined against the testnet PoW limit bits
+    //              0x2000ffff. h200 also carries a consolidation tx spending
+    //              the h100..h189 coinbases into one 1800-TRI output.
+    //   h201..h203 PoW blocks (generated stake modifier for that coin).
+    //   h204       PoS block minted from the 1800-TRI coin: coin age 2400 s =
+    //              testnet min age 600 + full weight 1800 (max age); depth 4,
+    //              mature under testnet maturity 10 but its age violates
+    //              mainnet's 3600 s min age.
+    //   h205..h212 PoW blocks after the PoS block (modifier for its coinstake
+    //              output, spent in the discriminating maturity negative).
+    // NATURE OF THE TEST: node A and node B are two INDEPENDENT IN-PROCESS
+    // ChainState values (a simulation, not two OS processes / a live P2P
+    // connection). A peer's block arrives in-process as wire bytes
+    // (Block::serialize -> Block::read), and every block goes through the
+    // live validation pair the follow loop runs for a peer-pushed block
+    // (validate_block(live:true) + advance_with_block).
+    // Tail: the same PoS block must FAIL under the mainnet params (min age)
+    // and an immature testnet PoS attempt must be refused with maturity 10.
+    // ---------------------------------------------------------------------
+    const TNET_GENESIS_HEX: &str = concat!(
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "000000001ed548f842bc987ad5a88911e838eec77c9aed4e56b800a7cce7c4af",
+        "7372f727023cc653ffff00202b0000000101000000023cc65301000000000000",
+        "0000000000000000000000000000000000000000000000000000ffffffff3604",
+        "ffff001d020f272d6a756c7920313620323031342c2049276d20646568206265",
+        "736874206d616e672c204920646565656420657421ffffffff01000000000000",
+        "0000000000000000"
+    );
+
+    fn tnet_genesis() -> Block {
+        let raw = tri7_core::rpc::hex_decode(TNET_GENESIS_HEX);
+        let mut r = Reader::new(&raw);
+        let b = Block::read(&mut r).expect("genesis parse");
+        r.expect_done().expect("genesis trailing");
+        b
+    }
+
+    /// CScript `push_int64` for the heights a fixture uses (1..16 → OP_N).
+    fn tnet_script_num(n: u64) -> Vec<u8> {
+        if (1..=16).contains(&n) {
+            vec![0x50 + n as u8]
+        } else {
+            let mut v = n.to_le_bytes().to_vec();
+            while v.len() > 1 && *v.last().unwrap() == 0 {
+                v.pop();
+            }
+            let mut out = vec![v.len() as u8];
+            out.extend_from_slice(&v);
+            out
+        }
+    }
+
+    fn tnet_coinbase(
+        height: u64,
+        time: u32,
+        pubkey: &[u8],
+        value: i64,
+    ) -> Tx {
+        Tx {
+            version: 1,
+            time,
+            vin: vec![tri7_core::legacy::Vin {
+                prev_hash: [0u8; 32],
+                prev_n: u32::MAX,
+                script_sig: tnet_script_num(height),
+                sequence: u32::MAX,
+            }],
+            vout: vec![tri7_core::legacy::Vout {
+                value,
+                script_pubkey: tri7_core::spend::script_pubkey_p2pk(pubkey).expect("p2pk"),
+            }],
+            locktime: 0,
+        }
+    }
+
+    /// Live block acceptance: validate_block(live:true) + advance_with_block,
+    /// exactly the pair the follow loop's tip-extension path runs.
+    fn tnet_apply_live(st: &mut ChainState, block: &Block, h: u64) -> Result<ValidationOutcome, String> {
+        let mut stats = Stats::default();
+        let rpc = Rpc::offline();
+        let prev_entry = st.entries.last().cloned().expect("prev entry");
+        let outcome = validate_block(
+            st,
+            &rpc,
+            &mut stats,
+            block,
+            &BlockCtx {
+                height_abs: h,
+                header: None,
+                prev_entry,
+                live: true,
+            },
+        )?;
+        advance_with_block(st, &rpc, &mut stats, block, &outcome)?;
+        Ok(outcome)
+    }
+
+    #[test]
+    fn testnet_fixture_pow_pos_chainstate_simulation() {
+        use tri7_core::network::{with_network, Network};
+        use tri7_core::stake::{
+            assemble_pos_block, create_coinstake, sign_block, StakeCandidate,
+            MAX_STAKE_SEARCH_INTERVAL,
+        };
+
+        let gen = tnet_genesis();
+        assert_eq!(
+            tri7_core::p2p::internal_to_display(&gen.hash()),
+            GENESIS_OFFICIAL,
+            "embedded genesis bytes must hash to the compiled-in genesis"
+        );
+
+        with_network(Network::Testnet, || {
+            // The active parameter set the blocks below are judged under.
+            assert_eq!(tri7_core::network::stake_min_age(), 600);
+            assert_eq!(tri7_core::network::stake_max_age(), 1800);
+            assert_eq!(tri7_core::network::modifier_interval(), 60);
+            assert_eq!(tri7_core::network::coinbase_maturity(), 10);
+            assert_eq!(tri7_core::network::target_spacing(), 60);
+
+            let mut a = genesis_state(&gen); // node A: miner/staker
+            let mut b = genesis_state(&gen); // node B: syncing peer
+            let (secret, pubkey) = tri7_core::spend::synthetic_key("tnet-fixture");
+            let bits: u32 = 0x2000_ffff; // genesis bits: the testnet PoW limit
+            let t0 = gen.time;
+            let step = 60u32; // testnet target spacing
+            // h1..h99 pay 1 TRI, h100..h200 pay 20 TRI (pow_subsidy_sats,
+            // the real classic GetProofOfWorkReward schedule). PoS needs a
+            // coin heavy enough for coin-day weight >= 1 under testnet
+            // max age 1800 s: the h200 block spends 90 mature 20-TRI
+            // coinbases (h100..h189) into one 1800-TRI output, then that
+            // coin stakes at h201 with weight 1800 s (age 2400 s).
+            let mut blocks: Vec<Block> = Vec::new();
+            let mut consolidated_txid: Option<Hash> = None;
+
+            for h in 1..=200u64 {
+                let time = t0 + (h as u32) * step;
+                let cb = tnet_coinbase(h, time, &pubkey, tri7_core::rpc::pow_subsidy_sats(h));
+                let mut vtx = vec![cb];
+                if h == 200 {
+                    // consolidation: spend h100..h189 coinbases -> 1800 TRI
+                    let mut vin = Vec::new();
+                    let mut total = 0i64;
+                    for src in 100..=189u64 {
+                        let src_blk = &blocks[(src - 1) as usize];
+                        let t = src_blk.vtx[0].hash();
+                        vin.push(tri7_core::legacy::Vin {
+                            prev_hash: t,
+                            prev_n: 0,
+                            script_sig: Vec::new(),
+                            sequence: u32::MAX,
+                        });
+                        total += tri7_core::rpc::pow_subsidy_sats(src);
+                    }
+                    let cons = Tx {
+                        version: 1,
+                        time,
+                        vin,
+                        vout: vec![tri7_core::legacy::Vout {
+                            value: total,
+                            script_pubkey: tri7_core::spend::script_pubkey_p2pk(&pubkey)
+                                .unwrap(),
+                        }],
+                        locktime: 0,
+                    };
+                    consolidated_txid = Some(cons.hash());
+                    vtx.push(cons);
+                }
+                let prev = a.entries.last().unwrap().clone();
+                let mut blk = Block {
+                    version: 6,
+                    prev_hash: prev.hash,
+                    merkle_root: [0u8; 32],
+                    time,
+                    bits,
+                    nonce: 0,
+                    vtx,
+                    block_sig: Vec::new(),
+                };
+                blk.merkle_root = blk.merkle_root();
+                let target = set_compact(bits).0;
+                let mut mined = false;
+                for n in 0u32..10_000_000 {
+                    blk.nonce = n;
+                    if U256::from_little_endian(&blk.hash()) <= target {
+                        mined = true;
+                        break;
+                    }
+                }
+                assert!(mined, "no PoW nonce found at h{}", h);
+                tnet_apply_live(&mut a, &blk, h)
+                    .unwrap_or_else(|e| panic!("A rejects its own PoW h{}: {}", h, e));
+                assert_eq!(a.tip_height, h);
+                blocks.push(blk);
+            }
+
+            // h201..h203: ordinary PoW blocks after the consolidation so the
+            // coin's stake modifier is generated by a later block (the
+            // modifier walk needs entries past the coin's block; a coin in
+            // the tip block cannot be selected yet).
+            for h in 201..=203u64 {
+                let time = t0 + (h as u32) * step;
+                let cb = tnet_coinbase(h, time, &pubkey, tri7_core::rpc::pow_subsidy_sats(h));
+                let prev = a.entries.last().unwrap().clone();
+                let mut blk = Block {
+                    version: 6,
+                    prev_hash: prev.hash,
+                    merkle_root: [0u8; 32],
+                    time,
+                    bits,
+                    nonce: 0,
+                    vtx: vec![cb],
+                    block_sig: Vec::new(),
+                };
+                blk.merkle_root = blk.merkle_root();
+                let target = set_compact(bits).0;
+                let mut mined = false;
+                for n in 0u32..10_000_000 {
+                    blk.nonce = n;
+                    if U256::from_little_endian(&blk.hash()) <= target {
+                        mined = true;
+                        break;
+                    }
+                }
+                assert!(mined, "no PoW nonce found at h{}", h);
+                tnet_apply_live(&mut a, &blk, h)
+                    .unwrap_or_else(|e| panic!("A rejects its own PoW h{}: {}", h, e));
+                blocks.push(blk);
+            }
+
+            // ---- PoS at h204 from the 1800-TRI consolidated coin ----
+            let cons_txid = consolidated_txid.expect("consolidation txid");
+            let meta = a
+                .utxo
+                .kernel_meta(&(cons_txid, 0))
+                .expect("consolidated output in the UTXO map");
+            assert_eq!(meta.tx_time, t0 + 200 * step, "tx_time = h200 block time");
+            let cn = StakeCandidate {
+                txid: cons_txid,
+                n: 0,
+                value: meta.value,
+                script_pubkey: tri7_core::spend::script_pubkey_p2pk(&pubkey).unwrap(),
+                block_height: 200,
+                block_time: a.entry_abs(200).unwrap().time,
+                tx_time: meta.tx_time,
+                tx_offset: meta.tx_offset,
+                source_kind: meta.source_kind.clone(),
+                secret,
+                pubkey: pubkey.clone(),
+            };
+            // age 2400 s = testnet min age 600 + full weight 1800 (max age)
+            let stake_time = meta.tx_time + 600 + 1800;
+            let (plan, _rep) = create_coinstake(
+                &a.rel_index(),
+                &[cn.clone()],
+                bits,
+                0,
+                stake_time,
+                MAX_STAKE_SEARCH_INTERVAL,
+                meta.value,
+                204,
+            )
+            .expect("stake search");
+            let plan = plan.expect("1800-TRI coin must mint a PoS block under testnet params");
+            let prev = a.entry_abs(203).unwrap().clone();
+            let mut pos = assemble_pos_block(&prev, 204, prev.time, &plan.tx, &[], bits)
+                .expect("assemble PoS block");
+            sign_block(&mut pos, &secret).expect("sign PoS block");
+            assert!(
+                pos.time >= meta.tx_time + 600,
+                "minted PoS block time {} must respect testnet min age (coin time {})",
+                pos.time,
+                meta.tx_time
+            );
+            let out_a = tnet_apply_live(&mut a, &pos, 204)
+                .unwrap_or_else(|e| panic!("A rejects its own PoS h204: {}", e));
+            assert!(
+                out_a.kernel_enforced,
+                "live FullStrict testnet validation must ENFORCE the PoS kernel"
+            );
+            assert_eq!(a.tip_height, 204);
+            blocks.push(pos.clone());
+
+            // Node B: from genesis, receive the same blocks as WIRE BYTES
+            // (serialize -> parse), validate live and advance.
+            for (i, blk) in blocks.iter().enumerate() {
+                let h = i as u64 + 1;
+                let wire = blk.serialize();
+                let mut r = Reader::new(&wire);
+                let got = Block::read(&mut r).expect("wire parse");
+                r.expect_done().expect("wire trailing");
+                assert_eq!(got.hash(), blk.hash());
+                let ob = tnet_apply_live(&mut b, &got, h)
+                    .unwrap_or_else(|e| panic!("B rejects synced block h{}: {}", h, e));
+                if h == 204 {
+                    assert!(ob.kernel_enforced, "B must enforce the PoS kernel too");
+                }
+                assert_eq!(
+                    b.tip_height, h,
+                    "node B height must track the chain at h{}",
+                    h
+                );
+                assert_eq!(
+                    b.tip_hash,
+                    blk.hash(),
+                    "node B tip hash must equal the served block at h{}",
+                    h
+                );
+            }
+            assert_eq!(b.tip_height, 204);
+            assert_eq!(b.tip_hash, pos.hash());
+
+            // ---- negative 1: the SAME PoS block is illegal under mainnet
+            // params — its coin age (< 3600 s) violates mainnet min age. ----
+            with_network(Network::Mainnet, || {
+                assert_eq!(tri7_core::network::stake_min_age(), 3600);
+                let idx = a.rel_index();
+                let res = tri7_core::kernel::check_proof_of_stake(
+                    &idx,
+                    &pos,
+                    &a.utxo,
+                    bits,
+                    203,
+                );
+                match res {
+                    Ok(k) => panic!(
+                        "the testnet-minted PoS block must fail mainnet min age (got kernel {:?})",
+                        k.meets_target
+                    ),
+                    Err(e) => assert!(
+                        e.to_lowercase().contains("age") || e.to_lowercase().contains("young"),
+                        "expected a min-age refusal, got: {}",
+                        e
+                    ),
+                }
+            });
+
+            // h205..h212: PoW blocks after the PoS block so the coinstake
+            // output has a generated stake modifier to select against.
+            for h in 205..=212u64 {
+                let time = pos.time + ((h - 204) as u32) * step;
+                let cb = tnet_coinbase(h, time, &pubkey, tri7_core::rpc::pow_subsidy_sats(h));
+                let prev = a.entries.last().unwrap().clone();
+                let mut blk = Block {
+                    version: 6,
+                    prev_hash: prev.hash,
+                    merkle_root: [0u8; 32],
+                    time,
+                    bits,
+                    nonce: 0,
+                    vtx: vec![cb],
+                    block_sig: Vec::new(),
+                };
+                blk.merkle_root = blk.merkle_root();
+                let target = set_compact(bits).0;
+                let mut mined = false;
+                for n in 0u32..10_000_000 {
+                    blk.nonce = n;
+                    if U256::from_little_endian(&blk.hash()) <= target {
+                        mined = true;
+                        break;
+                    }
+                }
+                assert!(mined, "no PoW nonce found at h{}", h);
+                tnet_apply_live(&mut a, &blk, h)
+                    .unwrap_or_else(|e| panic!("A rejects its own PoW h{}: {}", h, e));
+            }
+
+            // ---- negative 2: testnet maturity 10 is enforced live, and the
+            // refusal is DISCRIMINATING: depth 9 is immature under testnet
+            // (10) but mature under mainnet (7). The coinstake output of h204
+            // is gated (SourceKind::Coinstake); a PoS block built to spend it
+            // at depth 10 (h214) is presented at h213, where it is 9 deep:
+            // the live testnet validation refuses it with maturity 10, while
+            // the same maturity_guard under Mainnet params accepts depth 9. ----
+            let pos_txid = pos.vtx[1].hash();
+            // coinstake vout[0] is the empty marker output; the real output is 1
+            let meta_cs = a
+                .utxo
+                .kernel_meta(&(pos_txid, 1))
+                .expect("coinstake output in the UTXO map");
+            assert_eq!(
+                meta_cs.source_kind,
+                tri7_core::kernel::SourceKind::Coinstake,
+                "coinstake output must be gated"
+            );
+            let cn2 = StakeCandidate {
+                txid: pos_txid,
+                n: 1,
+                value: meta_cs.value,
+                script_pubkey: tri7_core::spend::script_pubkey_p2pk(&pubkey).unwrap(),
+                block_height: 204,
+                block_time: a.entry_abs(204).unwrap().time,
+                tx_time: meta_cs.tx_time,
+                tx_offset: meta_cs.tx_offset,
+                source_kind: meta_cs.source_kind.clone(),
+                secret,
+                pubkey: pubkey.clone(),
+            };
+            let probe_cs = meta_cs.tx_time + 600 + 1800;
+            let (plan2, _) = create_coinstake(
+                &a.rel_index(),
+                &[cn2],
+                bits,
+                0,
+                probe_cs,
+                MAX_STAKE_SEARCH_INTERVAL,
+                meta_cs.value,
+                214,
+            )
+            .expect("coinstake-output search");
+            let plan2 = plan2.expect("coinstake output must solve at depth 10");
+            let prev212 = a.entry_abs(212).unwrap().clone();
+            let mut pos2 = assemble_pos_block(&prev212, 214, prev212.time, &plan2.tx, &[], bits)
+                .expect("assemble immature-attempt block");
+            sign_block(&mut pos2, &secret).expect("sign");
+            // present it at h213: prevout is the h204 coinstake output (depth 9)
+            let mut stats = Stats::default();
+            let rpc = Rpc::offline();
+            let prev_entry = a.entries.last().cloned().unwrap();
+            let err = match validate_block(
+                &a,
+                &rpc,
+                &mut stats,
+                &pos2,
+                &BlockCtx {
+                    height_abs: 213,
+                    header: None,
+                    prev_entry,
+                    live: true,
+                },
+            ) {
+                Ok(_) => panic!("immature testnet coinstake spend must be refused live"),
+                Err(e) => e,
+            };
+            assert!(
+                err.contains("maturity 10"),
+                "expected the testnet maturity (10) refusal, got: {}",
+                err
+            );
+            assert!(err.contains("depth 9"), "expected depth 9, got: {}", err);
+            // Discriminator: the SAME block at the SAME height passes the
+            // maturity guard under mainnet's maturity 7 (depth 9 >= 7), so
+            // the live refusal above is caused by the testnet override 10.
+            let m = with_network(Network::Mainnet, || maturity_guard(&a, &pos2, 213));
+            assert!(
+                m.is_ok(),
+                "depth 9 must be mature under mainnet maturity 7, got: {:?}",
+                m
+            );
+        });
+    }
+
 }

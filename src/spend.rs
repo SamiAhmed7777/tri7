@@ -1539,7 +1539,7 @@ pub fn connect_inputs_check(
             if entry.is_coinbase || entry.is_coinstake {
                 // nCoinbaseMaturity = 7 mainnet (main.cpp:65)
                 let depth = spend_height as i64 - entry.height as i64;
-                if depth < COINBASE_MATURITY as i64 {
+                if depth < crate::network::coinbase_maturity() {
                     return Err(format!(
                         "ConnectInputs: tried to spend {} at depth {}",
                         if entry.is_coinbase {

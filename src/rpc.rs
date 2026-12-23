@@ -2826,7 +2826,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                         // legacy state machine (transactionrecord.cpp updateStatus)
                         "depth": crate::legacy_rows::depth_of(r.height, tip_h),
                         "matures_in": if r.kind == "coinbase" || r.kind == "coinstake" {
-                            (crate::legacy_rows::COINBASE_MATURITY
+                            (crate::network::coinbase_maturity()
                                 - crate::legacy_rows::depth_of(r.height, tip_h))
                             .max(0)
                         } else {
