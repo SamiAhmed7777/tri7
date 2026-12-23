@@ -196,6 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/test-release-intake.py
+          python3 scripts/test-verify-published-release.py
           python3 scripts/release-intake.py dist "$VERSION" "$GITHUB_SHA" "$RUN" "$RUNNER_TEMP/tri7-release-intake.json"
 
       - name: Publish the release
@@ -225,14 +226,21 @@ jobs:
             echo "The update channel is \`https://updates.cryptographic-triangles.org/tri7/\`."
           } > /tmp/release-notes.md
 
-          # A release that already exists (a re-run of the tag) is updated
-          # rather than failed: the artifacts are the same, and a failed
-          # publish would leave the fleet without a downloadable release.
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            echo "the release v${VERSION} already exists - updating its assets"
-            gh release upload "v${VERSION}" dist/* --clobber
-            gh release edit "v${VERSION}" --notes-file /tmp/release-notes.md
+          # Published versions are immutable. A rerun may only acknowledge a
+          # byte-identical release; it must never overwrite previously signed
+          # assets, edit the notes, or create a second release on API failure.
+          RELEASE_JSON="$RUNNER_TEMP/existing-release.json"
+          LOOKUP_ERROR="$RUNNER_TEMP/existing-release.err"
+          if gh api "repos/${{ github.repository }}/releases/tags/v${VERSION}" > "$RELEASE_JSON" 2> "$LOOKUP_ERROR"; then
+            python3 scripts/verify-published-release.py \
+              "$RUNNER_TEMP/tri7-release-intake.json" "$RELEASE_JSON" dist/SHA256SUMS
+            echo "The published release matches exactly; no mutation performed."
           else
+            if ! grep -Fq '(HTTP 404)' "$LOOKUP_ERROR"; then
+              cat "$LOOKUP_ERROR" >&2
+              echo "::error::Release lookup failed; refusing publication."
+              exit 1
+            fi
             gh release create "v${VERSION}" dist/* \
               --title "Cryptographic Triangles ${VERSION}" \
               --notes-file /tmp/release-notes.md \
@@ -246,18 +254,8 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/${{ github.repository }}/releases/tags/v${VERSION}" > "$RUNNER_TEMP/published-release.json"
-          python3 - "$RUNNER_TEMP/tri7-release-intake.json" "$RUNNER_TEMP/published-release.json" <<'PYTHON'
-          import json, sys
-          intake, release = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:])
-          if release.get("tag_name") != intake["release_tag"] or release.get("draft") or release.get("prerelease"):
-              raise SystemExit("Unexpected release identity")
-          assets = {asset["name"]: asset for asset in release["assets"] if asset.get("state") == "uploaded"}
-          for expected in intake["assets"]:
-              actual = assets.get(expected["filename"], {})
-              if actual.get("size") != expected["length"] or actual.get("digest") != "sha256:" + expected["sha256"]:
-                  raise SystemExit("Published asset digest/length mismatch: " + expected["filename"])
-          print("All five release assets match the unsigned signer intake.")
-          PYTHON
+          python3 scripts/verify-published-release.py \
+            "$RUNNER_TEMP/tri7-release-intake.json" "$RUNNER_TEMP/published-release.json" dist/SHA256SUMS
 
 
       - name: Upload unsigned intake for the authorized update publisher
