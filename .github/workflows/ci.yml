@@ -65,6 +65,52 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build GUI wallet (egui — links only base libs, GL is dlopen'd)
         run: cargo build --release --features gui --bin tri7_wallet_gui
+      - name: Test embedded startup artwork with GUI feature enabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST=gui::app::startup_splash_tests::startup_art_is_distinct_from_wallet_brand
+          # A filtered cargo test can succeed with zero tests. Require the
+          # exact test to exist before running it.
+          cargo test --release --features gui --lib -- --list > "$RUNNER_TEMP/tri7-gui-tests.txt"
+          grep -Fx "$TEST: test" "$RUNNER_TEMP/tri7-gui-tests.txt"
+          cargo test --release --features gui --lib "$TEST" -- --exact
+      - name: Capture actual startup-to-wallet transition
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth openbox imagemagick xdotool python3-opencv libgl1-mesa-dri libxkbcommon-x11-0 x11-utils
+          fixture="$(mktemp -d "$RUNNER_TEMP/splash-home.XXXXXX")"
+          mkdir -m 700 "$fixture/runtime"
+          output="$RUNNER_TEMP/splash-evidence"
+          mkdir -p "$output"
+          # Only a disposable home and loopback network are available to the
+          # wallet. Never run this GUI smoke against personal wallet data.
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            ip link set lo up
+            # sysfs is mounted in the runner namespace; use netlink to inspect
+            # the namespace actually entered by this process.
+            links="$(ip -o link show | cut -d: -f2 | tr -d " " | paste -sd, -)"
+            if [ "$links" != lo ]; then
+              echo "Expected only loopback in the isolated namespace; found: $links" >&2
+              exit 1
+            fi
+            echo "Verified isolated network: $links"
+            exec runuser -u "$1" -- env -i HOME="$2" XDG_RUNTIME_DIR="$2/runtime" \
+              PATH=/usr/bin:/bin LIBGL_ALWAYS_SOFTWARE=1 QT_SCALE_FACTOR=1 \
+              xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" \
+              bash -c "openbox >/dev/null 2>&1 & wm=\$!; trap \"kill \$wm 2>/dev/null || true\" EXIT; \"\$@\"" \
+              bash /usr/bin/python3 "$3/scripts/ci/check-startup-splash.py" tri7 "$3/target/release/tri7_wallet_gui" "$3/src/gui/assets/images/splash.png" "$4"
+          ' bash "$(id -un)" "$fixture" "$GITHUB_WORKSPACE" "$output"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tri7-startup-visual-evidence
+          path: ${{ runner.temp }}/splash-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Package tarball + SHA256SUMS
         run: |
           VER=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
