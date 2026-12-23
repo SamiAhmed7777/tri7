@@ -37,6 +37,18 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Var TRI7Stage
+!ifdef GUI_SHA256
+  !ifndef MANIFEST_SHA256
+    !error "GUI_SHA256 requires MANIFEST_SHA256"
+  !endif
+  VIProductVersion "${VERSION}.0"
+  VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
+  VIAddVersionKey /LANG=1033 "PrivateBuild" "${GUI_SHA256}"
+  VIAddVersionKey /LANG=1033 "SpecialBuild" "${MANIFEST_SHA256}"
+  VIAddVersionKey /LANG=1033 "Comments" "TRI7 update-stage-v1"
+!endif
+
 ; ---------------------------------------------------------------------
 ; The wallet lives in ONE folder: wallet.dat, the node's chain store and
 ; the programs sit together, so the operator can copy that folder to move
@@ -51,6 +63,38 @@ SetCompressor /SOLID lzma
 ; ---------------------------------------------------------------------
 
 Function .onInit
+  ; A managed updater may extract the authenticated payload into an
+  ; isolated directory. NSIS consumes /D=<path> before .onInit, so require
+  ; a fresh nonce file in that directory. Never fall back to the registry
+  ; or normal installer paths for a stage request.
+  StrCpy $TRI7Stage "0"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/TRI7STAGE=" $R1
+  IfErrors stage_option_absent
+  !ifdef GUI_SHA256
+    IfSilent 0 stage_refused
+    StrLen $R2 $R1
+    StrCmp $R2 "32" 0 stage_refused
+    IfFileExists "$INSTDIR\.tri7-stage-token" 0 stage_refused
+    ClearErrors
+    FileOpen $R3 "$INSTDIR\.tri7-stage-token" r
+    IfErrors stage_refused
+    FileRead $R3 $R4
+    FileClose $R3
+    StrCmp $R4 $R1 0 stage_refused
+    StrCpy $TRI7Stage "1"
+    Return
+  !endif
+  Goto stage_refused
+stage_option_absent:
+  ClearErrors
+  ${GetOptions} $R0 "/TRI7STAGE" $R1
+  IfErrors ordinary_init
+stage_refused:
+  SetErrorLevel 3
+  Abort
+ordinary_init:
   ; Pick the install folder (= the wallet folder). NOTE: no Abort here - in
   ; an .onInit callback Abort terminates the whole installer instead of
   ; ending the search, so the folder is selected with plain jumps.
@@ -77,11 +121,13 @@ done:
 FunctionEnd
 
 Section "Install"
+  ClearErrors
   SetOutPath "$INSTDIR\bin"
   ; ONE program: the wallet with the node welded in. Legacy installs that
   ; carried follow_tip.exe / tri7.exe / txhistory.exe keep those files on
   ; disk (the GUI ignores them — harmless); the uninstaller removes them.
   File "${EXEDIR}\tri7_wallet_gui.exe"
+  IfErrors install_failed
 
   ; The TUF trust root ships INSIDE the install, next to the exe, at
   ; exactly the path the updater looks for (default_trust_root_path() ->
@@ -89,6 +135,7 @@ Section "Install"
   ; authenticated source and the updater stays INACTIVE.
   SetOutPath "$INSTDIR\bin\trust"
   File /oname=tri7-update-root.json "${EXEDIR}\tri7-update-root.json"
+  IfErrors install_failed
 
   ; Tor — the wallet SHIPS the REAL tor daemon (Sami 2026-11-11: "I want
   ; tor Fully integrated into the wallet so that it should work on the
@@ -103,6 +150,7 @@ Section "Install"
   SetOutPath "$INSTDIR\tor"
   File "tor-bundle\tor.exe"
   File /oname=TOR-LICENSE.txt "tor-bundle\README.md"
+  IfErrors install_failed
 
   ; I2P — the wallet SHIPS the REAL i2pd daemon too (Sami, standing: "I2P
   ; IS FIRST-CLASS … the fleet is dual-network"). CI fetches the PINNED
@@ -118,11 +166,27 @@ Section "Install"
   SetOutPath "$INSTDIR\i2pd"
   File "i2pd-bundle\i2pd.exe"
   File /oname=I2PD-LICENSE.txt "i2pd-bundle\I2PD-LICENSE.txt"
+  IfErrors install_failed
   SetOutPath "$INSTDIR\i2pd\certificates\reseed"
   File "i2pd-bundle\certificates\reseed\*.crt"
+  IfErrors install_failed
   SetOutPath "$INSTDIR\i2pd\certificates\family"
   File "i2pd-bundle\certificates\family\*"
+  IfErrors install_failed
 
+
+  ; Payload-only extraction stops here. No installed wallet/node directory,
+  ; registry entry, desktop or Start Menu shortcut, or uninstaller is changed.
+  StrCmp $TRI7Stage "1" 0 ordinary_install
+  !ifdef GUI_SHA256
+    SetOutPath "$INSTDIR"
+    File /oname=tri7-update-payload.json "${EXEDIR}\tri7-update-payload.json"
+    IfErrors install_failed
+    SetErrorLevel 0
+    Goto install_done
+  !endif
+  Goto install_failed
+ordinary_install:
   ; the chain store + config live beside the wallet: the GUI's node
   ; supervisor uses <wallet folder>\node\state and
   ; <wallet folder>\node\triangles.conf (verified in src/gui/app.rs +
@@ -185,6 +249,11 @@ legacy_shared_done:
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet" \
     "EstimatedSize" "$0"
+  Goto install_done
+install_failed:
+  SetErrorLevel 3
+  Abort
+install_done:
 SectionEnd
 
 Section "Uninstall"
