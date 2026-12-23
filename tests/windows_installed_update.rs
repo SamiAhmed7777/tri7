@@ -35,6 +35,10 @@ fn report_args(root: &Path, report: &Path) -> Vec<String> {
 fn wait_report(path: &Path) {
     let start = Instant::now();
     loop {
+        let failed_marker = path.parent().unwrap().join("bin").join(".tri7-package-recovery-failed.txt");
+        if let Ok(reason) = fs::read_to_string(&failed_marker) {
+            panic!("real GUI recovery failed: {reason}");
+        }
         if let Ok(bytes) = fs::read(path) {
             if let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 assert_eq!(report["result"], "FAIL");

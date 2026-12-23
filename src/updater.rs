@@ -1546,9 +1546,10 @@ pub fn recover_interrupted_windows_package(args: &[String]) -> Result<WindowsPac
     let script_path = bin.join(format!(".tri7-package-recover-{}.ps1", std::process::id()));
     let launch_args = args.iter().map(|v| windows_quote_arg(v)).collect::<Vec<_>>().join(" ");
     let script = format!(
-        "$root = {}\n$target = {}\n$parentPid = {}\n$launchArgs = '{}'\n{}\n{}",
+        "$root = {}\n$target = {}\n$parentPid = {}\n$launchArgs = '{}'\n$headless = {}\n{}\n{}",
         ps_literal(root), ps_literal(&executable), std::process::id(),
         launch_args.replace('\'', "''"),
+        if args.iter().any(|arg| arg == "--selfcheck" || arg == "--history-probe") { "$true" } else { "$false" },
         include_str!("../scripts/windows-staged-package.ps1"),
         r#"
 $ErrorActionPreference = 'Stop'
@@ -1575,10 +1576,12 @@ try {
 } catch {
     $message = 'TRI7 package recovery did not complete. Wallet and node were not opened. ' + $_.Exception.Message
     [IO.File]::WriteAllText([IO.Path]::Combine($root, 'bin', '.tri7-package-recovery-failed.txt'), $message)
-    try {
-        Add-Type -AssemblyName System.Windows.Forms
-        [void][System.Windows.Forms.MessageBox]::Show($message, 'TRI7 update recovery')
-    } catch { }
+    if (!$headless) {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            [void][System.Windows.Forms.MessageBox]::Show($message, 'TRI7 update recovery')
+        } catch { }
+    }
     exit 1
 }
 "#

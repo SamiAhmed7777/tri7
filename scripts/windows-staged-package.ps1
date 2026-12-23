@@ -68,13 +68,76 @@ function Write-Tri7ActiveJournal([string]$Path, $Document, [string]$Nonce) {
 # Caller holds the exact install-root exclusive lock and no owned GUI/node is
 # running. Recompute every managed path instead of trusting absolute paths
 # from the journal. Never copy/delete an unrecognized destination.
+
+# A Windows DOS 8.3 alias and its long name can identify the same directory.
+# Compare the handle's volume/file ID, not the spelling of its path. Refuse
+# reparse points both before opening and on the final directory handle.
+function Get-Tri7RootIdentity([string]$Path) {
+    if (![IO.Path]::IsPathRooted($Path) -or ![IO.Directory]::Exists($Path)) { throw 'Recovery install root does not exist' }
+    Assert-Tri7PlainPath $Path
+    if (!('Tri7PackageRootIdentity' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class Tri7PackageRootIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Identity {
+        public ulong VolumeSerial, FileIdLow, FileIdHigh;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass,
+        out Identity info, uint size);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
+    public static string Read(string path) {
+        // OPEN_EXISTING, FILE_SHARE_READ|WRITE|DELETE,
+        // FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT.
+        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Info info;
+            if (!GetFileInformationByHandle(h, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if ((info.Attributes & 0x10) == 0 || (info.Attributes & 0x400) != 0)
+                throw new InvalidOperationException("Non-plain recovery root");
+            Identity identity;
+            // FileIdInfo: a 64-bit volume serial and a 128-bit file ID.
+            if (!GetFileInformationByHandleEx(h, 18, out identity, (uint)Marshal.SizeOf(typeof(Identity))))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (identity.FileIdHigh == 0 && identity.FileIdLow == 0)
+                throw new InvalidOperationException("Unidentifiable recovery root");
+            return String.Format("{0:x16}:{1:x16}:{2:x16}", identity.VolumeSerial, identity.FileIdHigh, identity.FileIdLow);
+        }
+    }
+}
+'@
+    }
+    return [Tri7PackageRootIdentity]::Read([IO.Path]::GetFullPath($Path))
+}
+
 function Restore-Tri7ActiveJournal([string]$Root) {
+    $Root = [IO.Path]::GetFullPath($Root)
     $active = Get-Tri7ActiveJournal $Root
     Assert-Tri7PlainPath $active
     if (![IO.File]::Exists($active)) { return $false }
     $document = [IO.File]::ReadAllText($active) | ConvertFrom-Json
-    if ($document.schema -ne 2 -or $document.root -ine $Root -or $document.nonce -cnotmatch '^[a-f0-9]{32}$') {
+    if ($document.schema -ne 2 -or $document.root -isnot [string] -or $document.nonce -cnotmatch '^[a-f0-9]{32}$') {
         throw 'Invalid active package journal'
+    }
+    if ((Get-Tri7RootIdentity $document.root) -cne (Get-Tri7RootIdentity $Root)) {
+        throw 'Recovery journal belongs to another installation root'
     }
     $nonce = [string]$document.nonce
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
