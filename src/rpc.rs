@@ -1565,6 +1565,44 @@ pub(crate) fn wallet_total(deps: &Deps) -> Option<WalletTotal> {
 // Envelopes + dispatch
 // ---------------------------------------------------------------------------
 
+/// (TRI7-I2P-02) decide what `getlocalinfo` may publish about this node's
+/// INBOUND identities.
+///
+/// A Tor onion service hostname (`hidden_service/hostname`) or an i2p
+/// destination file only identifies a reachable endpoint while the node is
+/// actually listening (it is spawned with `--no-listen` until its i2p server
+/// tunnel exists). With `--no-listen` those files are not reachable, so both
+/// are reported as absent and `note` says why — never hand out a dead address.
+///
+/// Returns `(onion, i2p, note)`.
+fn local_identity_fields(
+    onion_file: Option<String>,
+    i2p_file: Option<String>,
+    listen_port: Option<u16>,
+) -> (Option<String>, Option<String>, &'static str) {
+    let listening = listen_port.is_some();
+    let onion_suppressed = onion_file.is_some() && !listening;
+    let i2p_suppressed = i2p_file.is_some() && !listening;
+    let onion = if listening { onion_file } else { None };
+    let i2p = if listening { i2p_file } else { None };
+    let note = if onion_suppressed && i2p_suppressed {
+        "Tor onion service and i2p destination exist but the node is NOT \
+         listening (inbound disabled: --no-listen) — restart with \
+         --listen-bind to accept inbound peers"
+    } else if onion_suppressed {
+        "Tor onion service exists but the node is NOT listening (inbound \
+         disabled: --no-listen) — restart with --listen-bind to accept tor peers"
+    } else if i2p_suppressed {
+        "i2p destination exists but the node is NOT listening (inbound disabled: \
+         --no-listen) — restart with --listen-bind to accept i2p peers"
+    } else if onion.is_none() && i2p.is_none() {
+        "no Tor/I2P identity configured for this node"
+    } else {
+        ""
+    };
+    (onion, i2p, note)
+}
+
 fn env_ok(id: &Value, result: Value) -> Value {
     json!({"result": result, "error": Value::Null, "id": id, "source": "tri7"})
 }
@@ -2765,31 +2803,20 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 }
                 None
             };
-            let onion = read_first(&[
+            let onion_file = read_first(&[
                 "onion_address.txt",
                 "hidden_service/hostname",
                 "tor/hostname",
             ]);
-            // (TRI7-I2P-02) an i2p identity is only useful when the node is
-            // actually LISTENING for inbound circuits. A destination file
-            // with --no-listen is not reachable, so report it as absent and
-            // say why instead of handing out a dead address.
+            // (TRI7-I2P-02) an inbound identity (Tor onion service / i2p
+            // destination) is only useful when the node is actually LISTENING
+            // for inbound circuits. An identity file with --no-listen is not
+            // reachable, so report it as absent and say why instead of handing
+            // out a dead address. The truth table lives in
+            // `local_identity_fields` so it is unit-testable.
             let listen_port = deps.tip.listen_port();
             let i2p_file = read_first(&["i2p_destination.txt", "i2p/hostname"]);
-            let i2p_suppressed = i2p_file.is_some() && listen_port.is_none();
-            let i2p = if listen_port.is_some() {
-                i2p_file
-            } else {
-                None
-            };
-            let note = if i2p_suppressed {
-                "i2p destination exists but the node is NOT listening (inbound disabled: \
-                 --no-listen) — restart with --listen-bind to accept i2p peers"
-            } else if onion.is_none() && i2p.is_none() {
-                "no Tor/I2P identity configured for this node"
-            } else {
-                ""
-            };
+            let (onion, i2p, note) = local_identity_fields(onion_file, i2p_file, listen_port);
             NativeOutcome::Ok(json!({
                 "onion": onion,
                 "i2p": i2p,
@@ -5845,6 +5872,51 @@ pub(crate) mod tests {
             v["result"]["listen"], v["result"]["peers"],
             "listen must not alias the peer count"
         );
+    }
+
+    /// (TRI7-I2P-02) The Tor onion service hostname comes from the bundled
+    /// tor's `HiddenServiceDir/hostname` under the node state dir. It is only
+    /// published while the node listens; `--no-listen` suppresses it with a
+    /// note (same rule as the i2p destination).
+    #[test]
+    fn local_identity_publishes_onion_only_while_listening() {
+        let on = Some("abcdefghijklmnop.onion".to_string());
+        let i2 = Some("xyz.b32.i2p:24113".to_string());
+
+        // listening: both identities reported, no note
+        let (o, i, n) = local_identity_fields(on.clone(), i2.clone(), Some(24113));
+        assert_eq!(o, on);
+        assert_eq!(i, i2);
+        assert_eq!(n, "");
+
+        // listening, onion only (no i2p tunnel yet)
+        let (o, i, n) = local_identity_fields(on.clone(), None, Some(24113));
+        assert_eq!(o, on);
+        assert_eq!(i, None);
+        assert_eq!(n, "");
+
+        // --no-listen: onion suppressed with a Tor-specific note
+        let (o, i, n) = local_identity_fields(on.clone(), None, None);
+        assert_eq!(o, None, "a dead onion address must not be published");
+        assert_eq!(i, None);
+        assert!(n.contains("NOT listening"), "{n}");
+        assert!(n.contains("tor peers"), "{n}");
+
+        // --no-listen with both: one combined note
+        let (o, i, n) = local_identity_fields(on.clone(), i2.clone(), None);
+        assert_eq!(o, None);
+        assert_eq!(i, None);
+        assert!(n.contains("Tor onion service and i2p destination"), "{n}");
+
+        // nothing configured, listening: still the "no identity" note
+        let (o, i, n) = local_identity_fields(None, None, Some(24113));
+        assert_eq!(o, None);
+        assert_eq!(i, None);
+        assert_eq!(n, "no Tor/I2P identity configured for this node");
+
+        // no identity and not listening: "no identity" (not a suppression note)
+        let (_, _, n) = local_identity_fields(None, None, None);
+        assert_eq!(n, "no Tor/I2P identity configured for this node");
     }
 
     #[test]
