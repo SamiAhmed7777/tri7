@@ -469,14 +469,17 @@ pub fn lz4_compress(src: &[u8]) -> Vec<u8> {
     let mut ip = 0usize;
     let mut anchor = 0usize;
     const MFLIMIT: usize = 12; // last match must start at least this early
+    const LAST_LITERALS: usize = 5; // required by the native LZ4 decoder
     while ip + MFLIMIT <= n {
         let h = hash(read32(ip));
         let candidate = table[h];
         table[h] = ip;
         if candidate != usize::MAX && candidate + 65536 > ip && read32(candidate) == read32(ip) {
-            // extend match forward
+            // LZ4 blocks must end in at least five literal bytes. A match
+            // reaching EOF produces a stream our own decoder may accept,
+            // but Classic's LZ4_decompress_safe rejects it.
             let mut ml = 4usize;
-            while ip + ml < n && src[candidate + ml] == src[ip + ml] {
+            while ip + ml < n - LAST_LITERALS && src[candidate + ml] == src[ip + ml] {
                 ml += 1;
             }
             let lit = ip - anchor;
@@ -1558,6 +1561,27 @@ mod tests {
             data.len()
         );
         assert_eq!(lz4_decompress(&comp, 3000).unwrap(), data);
+    }
+
+    #[test]
+    fn lz4_terminal_literals_match_classic_reference() {
+        // Exact outputs from Classic's bundled LZ4 1.10.0
+        // LZ4_compress_default (src/lz4/lz4.c blob
+        // a2f7abee19fb9a5c768f2a6c266acf5b571f0855).
+        // Native LZ4_decompress_safe rejects the old zero-literal tail.
+        let vectors = [
+            (vec![b'A'; 129], "1f41010068504141414141"),
+            (vec![b'A'; 3000], "1f410100ffffffffffffffffffffffaa504141414141"),
+            (
+                b"Triangles wallet message. ".repeat(30),
+                "ff0b547269616e676c65732077616c6c6574206d6573736167652e201a00ffffdc506167652e20",
+            ),
+        ];
+        for (input, expected) in vectors {
+            let compressed = lz4_compress(&input);
+            assert_eq!(hex(&compressed), expected);
+            assert_eq!(lz4_decompress(&compressed, input.len()).unwrap(), input);
+        }
     }
 
     #[test]
