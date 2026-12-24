@@ -2329,7 +2329,9 @@ mod tests {
     fn buckets_stats_shape_matches_legacy_and_dump_clears() {
         let k = make_keys();
         let (a, _a) = engine("bksh", vec![k.a.clone()]);
-        let now = now_i64();
+        // Both messages must belong to the same bucket; wall-clock seconds
+        // at the end of a ten-minute bucket would otherwise split them.
+        let now = bucket_time_of(now_i64());
         a.add_address(&k.b.address, &k.b.pubkey_bytes()).unwrap();
         a.send_local(&k.a.address, &k.b.address, "one", now)
             .unwrap();
