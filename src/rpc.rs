@@ -434,10 +434,19 @@ pub trait TipProvider: Send + Sync {
     }
 }
 
+/// Chain-wide replay snapshot supply, with its OWN source coverage. A live
+/// wallet can advance without replacing this snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneySupplyView {
+    pub sats: i64,
+    pub coverage_height: u64,
+    pub coverage_hash: String,
+}
+
 pub struct BalanceView {
     pub sats: i64,
-    /// chain-wide supply from the snapshot totals (moneysupply field)
-    pub supply_sats: i64,
+    /// Never pair this value with the wallet coverage below.
+    pub money_supply: Option<MoneySupplyView>,
     pub coverage_height: u64,
     pub coverage_hash: String,
     pub addresses: usize,
@@ -588,7 +597,7 @@ pub struct BalancesSnap {
     pub height: u64,
     pub coverage_hash: String,
     pub total_wallet_sats: i64,
-    pub total_supply_sats: i64,
+    pub money_supply: Option<MoneySupplyView>,
     /// How many blocks the replay that produced this snapshot walked. When
     /// it equals height + 1 the replay covered EVERY height from genesis,
     /// which is the fact that proves the figure is the whole wallet's.
@@ -609,7 +618,7 @@ pub fn load_balances_snap(path: &PathBuf) -> BalancesSnap {
         height: 0,
         coverage_hash: String::new(),
         total_wallet_sats: 0,
-        total_supply_sats: 0,
+        money_supply: None,
         blocks_replayed: None,
         replay_target_height: None,
         wallet: Vec::new(),
@@ -633,7 +642,24 @@ pub fn load_balances_snap(path: &PathBuf) -> BalancesSnap {
     snap.total_wallet_sats = v["totals"]["wallet_balance_sats"].as_i64().unwrap_or(0);
     snap.blocks_replayed = v["totals"]["blocks_replayed"].as_u64();
     snap.replay_target_height = v["replay_target_height"].as_u64();
-    snap.total_supply_sats = v["totals"]["total_balance_sats"].as_i64().unwrap_or(0);
+    // The supply and source identity must come from the same parsed
+    // snapshot; missing/malformed data must not acquire a live-tip label.
+    snap.money_supply = match (
+        v["height"].as_u64(),
+        v["covered_tip_hash"].as_str(),
+        v["totals"]["total_balance_sats"].as_i64(),
+    ) {
+        (Some(height), Some(hash), Some(sats))
+            if sats >= 0 && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            Some(MoneySupplyView {
+                sats,
+                coverage_height: height,
+                coverage_hash: hash.to_owned(),
+            })
+        }
+        _ => None,
+    };
     if let Some(arr) = v["wallet"].as_array() {
         for w in arr {
             let addr = w["address"].as_str().unwrap_or("").to_string();
@@ -940,7 +966,7 @@ impl WalletProvider for SnapshotWallet {
         let b = &self.balances;
         Some(BalanceView {
             sats: b.total_wallet_sats,
-            supply_sats: b.total_supply_sats,
+            money_supply: b.money_supply.clone(),
             coverage_height: b.height,
             coverage_hash: b.coverage_hash.clone(),
             addresses: b.wallet.len(),
@@ -2959,7 +2985,7 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
         // ---- composite ----
         "getinfo" => {
             let t = deps.tip.tip();
-            let bal = deps.wallet.balance();
+            let supply = deps.wallet.balance().and_then(|b| b.money_supply);
             // the wallet total answers from the SAME hierarchy as
             // getbalance/getwalletinfo (wallet_total) — getinfo.balance and
             // getbalance cannot disagree; moneysupply stays the replay
@@ -2977,8 +3003,9 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
                 "proxy": "",
                 "difficulty": difficulty_json(deps),
                 "testnet": crate::network::active().is_testnet(),
-                "moneysupply": bal.as_ref().map(|b| sats_to_tri(b.supply_sats)),
-                "moneysupply_coverage_height": bal.as_ref().map(|b| b.coverage_height),
+                "moneysupply": supply.as_ref().map(|b| sats_to_tri(b.sats)),
+                "moneysupply_coverage_height": supply.as_ref().map(|b| b.coverage_height),
+                "moneysupply_coverage_hash": supply.as_ref().map(|b| &b.coverage_hash),
                 "balance_coverage_height": total.as_ref().and_then(|t2| t2.coverage_height),
                 "paytxfee": sats_to_tri(deps.wallet.extras().paytxfee_sats.unwrap_or(MIN_TX_FEE_SATS)),
                 "errors": "",
@@ -3213,15 +3240,16 @@ fn native_call(deps: &Deps, method: &str, params: &Value) -> NativeOutcome {
             // full txdb — the coverage fields say exactly where this comes
             // from).
             let t = deps.tip.tip();
-            let bal = deps.wallet.balance();
+            let supply = deps.wallet.balance().and_then(|b| b.money_supply);
             NativeOutcome::Ok(json!({
                 "chain": "main",
                 "blocks": t.height,
                 "bestblockhash": t.blockhash,
                 "difficulty": difficulty_json(deps),
-                "moneysupply": bal.as_ref().map(|b| sats_to_tri(b.supply_sats)),
-                "moneysupply_sats": bal.as_ref().map(|b| b.supply_sats),
-                "moneysupply_coverage_height": bal.as_ref().map(|b| b.coverage_height),
+                "moneysupply": supply.as_ref().map(|b| sats_to_tri(b.sats)),
+                "moneysupply_sats": supply.as_ref().map(|b| b.sats),
+                "moneysupply_coverage_height": supply.as_ref().map(|b| b.coverage_height),
+                "moneysupply_coverage_hash": supply.as_ref().map(|b| &b.coverage_hash),
                 "verificationprogress": 1.0,
                 "chain_trust_note": "legacy chaintrust/blocks fields are full-index state tri7 does not build",
             }))
@@ -5478,6 +5506,7 @@ pub(crate) mod tests {
 
     struct StubWallet {
         balance: Option<i64>,
+        money_supply: Option<MoneySupplyView>,
         /// overrides the snapshot's coverage height/hash, so a test can
         /// place the replay at the tip (or on a different chain)
         coverage: Option<(u64, String)>,
@@ -5507,6 +5536,11 @@ pub(crate) mod tests {
                 paytxfee: std::sync::RwLock::new(None),
                 keypool: std::sync::RwLock::new(None),
                 balance: Some(3_036_990_591),
+                money_supply: Some(MoneySupplyView {
+                    sats: 222_507_326_452,
+                    coverage_height: 2_201_090,
+                    coverage_hash: DEFAULT_COV_HASH.into(),
+                }),
                 coverage: None,
                 received,
                 mine: vec!["T9yWe13uxKMJkG1YihqrYv3qVt7HNc9WyY".to_string()],
@@ -5553,7 +5587,7 @@ pub(crate) mod tests {
                     .unwrap_or((2_201_090, DEFAULT_COV_HASH.into()));
                 BalanceView {
                     sats,
-                    supply_sats: 222_507_326_452,
+                    money_supply: self.money_supply.clone(),
                     coverage_height,
                     coverage_hash,
                     addresses: 248,
@@ -6650,7 +6684,7 @@ pub(crate) mod tests {
                     self.pair.clone().unwrap_or((1, "aa".into()));
                 BalanceView {
                     sats,
-                    supply_sats: 0,
+                    money_supply: None,
                     coverage_height,
                     coverage_hash,
                     addresses: 1,
@@ -8886,6 +8920,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn money_supply_snapshot_requires_explicit_value_and_coverage() {
+        let dir = cov_dir("money-supply");
+        let utx = utxos_body(COV_H, COV_HASH, 2);
+        let original = balances_body(COV_H, COV_HASH);
+        let w = load_pair(&dir, &original, &utx);
+        assert_eq!(
+            w.balance().unwrap().money_supply,
+            Some(MoneySupplyView {
+                sats: 222_507_326_452,
+                coverage_height: COV_H,
+                coverage_hash: COV_HASH.into(),
+            })
+        );
+        for pointer in ["/height", "/covered_tip_hash", "/totals/total_balance_sats"] {
+            let mut modified = original.clone();
+            *modified.pointer_mut(pointer).unwrap() = Value::Null;
+            let w = load_pair(&dir, &modified, &utx);
+            assert!(w.balance().unwrap().money_supply.is_none(), "{pointer}");
+        }
+        let mut modified = original.clone();
+        modified["totals"]["total_balance_sats"] = json!(-1);
+        let w = load_pair(&dir, &modified, &utx);
+        assert!(w.balance().unwrap().money_supply.is_none());
+    }
+
+    #[test]
     fn coverage_accepts_consistent_snapshot_pair() {
         let dir = cov_dir("ok");
         let w = load_pair(
@@ -9677,6 +9737,46 @@ pub(crate) mod tests {
         assert_eq!(v["result"]["subversion"], json!(TRI7_SUBVERSION));
         assert_eq!(v["result"]["protocolversion"], json!(TRI7_PROTOCOL_VERSION));
         assert_eq!(v["result"]["connections"], json!(1));
+    }
+
+    #[test]
+    fn money_supply_rpc_uses_the_snapshot_coverage_not_the_wallet_tip() {
+        let t = StubTip;
+        let b = StubBlocks {
+            ready: true,
+            chain_hash: None,
+        };
+        let mut w = StubWallet {
+            coverage: Some((TIP_H, TIP_HASH.into())),
+            ..Default::default()
+        };
+        for method in ["getinfo", "getblockchaininfo"] {
+            let d = deps(&t, &w, &b, None);
+            let v = call(&d, method, json!([]));
+            assert_eq!(v["result"]["blocks"], json!(TIP_H));
+            assert_eq!(v["result"]["moneysupply"], json!(222507.326452));
+            assert_eq!(
+                v["result"]["moneysupply_coverage_height"],
+                json!(2_201_090u64)
+            );
+            assert_eq!(
+                v["result"]["moneysupply_coverage_hash"],
+                json!(DEFAULT_COV_HASH)
+            );
+        }
+        // A current wallet balance alone is not evidence of any chain supply.
+        w.money_supply = None;
+        for method in ["getinfo", "getblockchaininfo"] {
+            let d = deps(&t, &w, &b, None);
+            let v = call(&d, method, json!([]));
+            for field in [
+                "moneysupply",
+                "moneysupply_coverage_height",
+                "moneysupply_coverage_hash",
+            ] {
+                assert!(v["result"][field].is_null(), "{method} {field}: {v}");
+            }
+        }
     }
 
     #[test]

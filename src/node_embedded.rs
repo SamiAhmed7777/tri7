@@ -11721,7 +11721,8 @@ impl tri7_core::rpc::WalletProvider for LiveWalletProvider {
                     }
                     return Some(BalanceView {
                         sats: w.balance(),
-                        supply_sats: b.total_supply_sats,
+                        // Supply is the replay snapshot, not the fresher wallet view.
+                        money_supply: b.money_supply.clone(),
                         coverage_height: tip,
                         coverage_hash: tip_hash,
                         addresses: owned.len(),
@@ -37654,6 +37655,24 @@ addnode=host:notaport
         // gen1 served as-is
         let cov = provider.snap_view().coverage().unwrap();
         assert_eq!(cov, (100, h1.clone()));
+
+        // Live wallet coverage advances independently of the snapshot. The
+        // supply value must keep the snapshot's old height and hash.
+        *provider.wl.lock().unwrap() = Some(wallet_live_with(&[], vec![]));
+        for tip in [200u64, 201] {
+            {
+                let mut st = provider.st.lock().unwrap();
+                st.tip_height = tip;
+                st.tip_hash = [0x33; 32];
+            }
+            let balance = provider.balance().unwrap();
+            assert_eq!(balance.coverage_height, tip);
+            assert_eq!(balance.coverage_hash, "33".repeat(32));
+            let supply = balance.money_supply.unwrap();
+            assert_eq!(supply.sats, 2);
+            assert_eq!(supply.coverage_height, 100);
+            assert_eq!(supply.coverage_hash, h1);
+        }
 
         // THE DEFECT SHAPE: both files rewritten under the running daemon —
         // the pair must follow WITHOUT a restart
