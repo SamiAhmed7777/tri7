@@ -1716,6 +1716,11 @@ impl WalletHandle {
     /// forces fCompressed). An existing key row is refused (fOverwrite=false
     /// parity, same as add_key).
     pub fn generate_hd_key(&mut self, label: &str) -> Result<WalletKey, String> {
+        self.generate_hd_key_at(label, now_unix())
+    }
+
+    // Restored keys may have been used years before this wallet was created.
+    fn generate_hd_key_at(&mut self, label: &str, created: i64) -> Result<WalletKey, String> {
         let index = self.hd_chain_index;
         if index < 0 || index > u32::MAX as i64 {
             return Err(format!("hdchain index out of range: {}", index));
@@ -1728,8 +1733,7 @@ impl WalletHandle {
         let pubkey33 = secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize();
         let der = encode_der_privkey(&secret, &pubkey33)?;
         let key_row = (encode_key_keyblob(&pubkey33), encode_key_value(&der));
-        let now = now_unix();
-        let meta_row = (encode_keymeta_keyblob(&pubkey33), encode_keymeta_value(now));
+        let meta_row = (encode_keymeta_keyblob(&pubkey33), encode_keymeta_value(created));
         let address = pubkey_to_address(&pubkey33);
         let name_row = (
             encode_legacy_name_keyblob(&address),
@@ -1815,7 +1819,7 @@ impl WalletHandle {
             secret,
             compressed: true,
             address,
-            created: Some(now),
+            created: Some(created),
         })
     }
 
@@ -2267,22 +2271,61 @@ fn initialize_wallet_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Build a seed-derived wallet at `path`:
-///   - restore semantics: validates + canonicalizes the supplied mnemonic
-///     (whitespace-insensitive like the BIP39 standard; see seed.rs for the
-///     exact legacy-divergence note), then writes it and derives `count`
-///     keys into EXACT legacy records;
-///   - works on a fresh file (created here) or an existing wallet that has
-///     NO seed yet (their hdrestore-onto-existing-wallet semantics: existing
-///     keys are preserved, the seed is added);
-///   - refuses any wallet that already has a seed (seed replacement is
-///     impossible by definition).
+// Stage all writes in a private directory on the destination filesystem.
+// Only publish fully reopened/verified wallets with a no-clobber operation.
+fn stage_recovery_wallet(path: &Path) -> Result<(tempfile::TempDir, tempfile::NamedTempFile), String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let staging = tempfile::Builder::new().prefix(".tri7-recovery-").tempdir_in(parent)
+        .map_err(|e| format!("Cannot create recovery staging directory: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(staging.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Cannot restrict recovery staging directory: {}", e))?;
+    }
+    let file = tempfile::Builder::new().prefix("wallet-").tempfile_in(staging.path())
+        .map_err(|e| format!("Cannot reserve recovery wallet: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Cannot restrict recovery wallet: {}", e))?;
+    }
+    initialize_wallet_file(file.path())?;
+    Ok((staging, file))
+}
+
+fn publish_recovery_wallet(file: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    file.as_file().sync_all().map_err(|e| format!("Cannot sync recovery wallet: {}", e))?;
+    let published = file.persist_noclobber(path)
+        .map_err(|e| format!("Cannot publish new recovery wallet without overwriting: {}", e.error))?;
+    drop(published);
+    Ok(())
+}
+
+/// Restore the current 2223 seed path, using conservative historical key
+/// birth times so Classic's birthday optimization cannot skip old payments.
+/// For a new destination, stage and verify the complete file before publishing.
+/// Explicit restore into an existing unseeded wallet retains the legacy
+/// additive semantics, including its pre-write backup; seeded wallets refuse.
 pub fn restore_wallet_from_seed(
     path: &Path,
     mnemonic: &str,
     passphrase: &str,
     count: usize,
 ) -> Result<SeedWalletOutcome, String> {
+    build_seed_wallet(path, mnemonic, passphrase, count, true)
+}
+
+fn build_seed_wallet(
+    path: &Path,
+    mnemonic: &str,
+    passphrase: &str,
+    count: usize,
+    restoring: bool,
+) -> Result<SeedWalletOutcome, String> {
+    use zeroize::Zeroize;
+
     if count == 0 || count > 10_000 {
         return Err(format!("key count out of range 1..=10000: {}", count));
     }
@@ -2291,10 +2334,69 @@ pub fn restore_wallet_from_seed(
     if !crate::seed::check_mnemonic(&canonical) {
         return Err("invalid mnemonic (unknown word or bad checksum)".into());
     }
-    let path_existed = path.exists();
-    if !path_existed {
-        create_wallet_file(path)?;
+    // Classic ScanForWalletTransactions skips blocks before nTimeFirstKey
+    // minus two hours. A restored key's true birthday is unknown (1), not now.
+    let created = if restoring { 1 } else { now_unix() };
+    match std::fs::symlink_metadata(path) {
+        Ok(_) if restoring => {
+            // Open without CREATE, including when a symlink is dangling.
+            return write_seed_wallet(path, canonical, passphrase, count, false, created);
+        }
+        Ok(_) => return Err("New seed wallet needs a new file; refusing to overwrite an existing path.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot inspect seed wallet destination: {}", e)),
     }
+
+    let (_staging, file) = stage_recovery_wallet(path)?;
+    let mut outcome = write_seed_wallet(file.path(), canonical, passphrase, count, true, created)?;
+    let result = (|| {
+        let mut reopened = read_wallet(file.path())?;
+        let verified = {
+            let keys: std::collections::HashMap<_, _> = reopened.keys.iter()
+                .map(|key| (key.pubkey.as_slice(), key)).collect();
+            !reopened.encrypted
+                && reopened.keys.len() == count
+                && keys.len() == count
+                && reopened.hd_mnemonic.as_deref() == Some(outcome.mnemonic.as_str())
+                && reopened.hd_passphrase.as_deref() == (!passphrase.is_empty()).then_some(passphrase)
+                && reopened.hd_chain_index == Some(count as i64)
+                && outcome.hd_chain_index == count as i64
+                && reopened.default_key.as_deref() == Some(outcome.keys[0].pubkey.as_slice())
+                && outcome.keys.iter().all(|expected| {
+                    keys.get(expected.pubkey.as_slice()).is_some_and(|key| {
+                        key.secret == expected.secret && key.address == expected.address
+                            && key.compressed && key.created == Some(created)
+                    })
+                })
+        };
+        for key in &mut reopened.keys {
+            key.secret.zeroize();
+        }
+        reopened.hd_mnemonic.zeroize();
+        reopened.hd_passphrase.zeroize();
+        if !verified {
+            return Err("Seed wallet verification failed before publication.".into());
+        }
+        publish_recovery_wallet(file, path)
+    })();
+    if let Err(error) = result {
+        for key in &mut outcome.keys {
+            key.secret.zeroize();
+        }
+        outcome.mnemonic.zeroize();
+        return Err(error);
+    }
+    Ok(outcome)
+}
+
+fn write_seed_wallet(
+    path: &Path,
+    canonical: String,
+    passphrase: &str,
+    count: usize,
+    fresh: bool,
+    created: i64,
+) -> Result<SeedWalletOutcome, String> {
     let mut h = WalletHandle::open_readwrite(path)?;
     if h.hd_mnemonic.is_some() {
         return Err(format!(
@@ -2302,15 +2404,13 @@ pub fn restore_wallet_from_seed(
             path.display()
         ));
     }
-    let fresh = !path_existed;
     if fresh {
-        // first-open rows the legacy qt writes on wallet creation
         h.write_fresh_identity_rows()?;
     }
     h.set_hd_seed(&canonical, passphrase)?;
     let mut keys = Vec::with_capacity(count);
     for _ in 0..count {
-        keys.push(h.generate_hd_key("")?);
+        keys.push(h.generate_hd_key_at("", created)?);
     }
     h.write_defaultkey(&keys[0].pubkey)?;
     let outcome = SeedWalletOutcome {
@@ -2369,27 +2469,7 @@ pub fn recover_legacy_wallet_from_seed(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("Cannot inspect recovery destination: {}", e)),
     }
-    // Stage all writes in a private directory on the destination filesystem.
-    // Only publish a fully reopened/verified wallet, with a no-clobber
-    // operation that also rejects a target created while recovery was running.
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let staging = tempfile::Builder::new().prefix(".tri7-recovery-").tempdir_in(parent)
-        .map_err(|e| format!("Cannot create recovery staging directory: {}", e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(staging.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("Cannot restrict recovery staging directory: {}", e))?;
-    }
-    let file = tempfile::Builder::new().prefix("wallet-").tempfile_in(staging.path())
-        .map_err(|e| format!("Cannot reserve recovery wallet: {}", e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("Cannot restrict recovery wallet: {}", e))?;
-    }
-    initialize_wallet_file(file.path())?;
+    let (_staging, file) = stage_recovery_wallet(path)?;
     let mut addresses = Vec::with_capacity(count);
     let mut default_key = Vec::new();
     {
@@ -2430,10 +2510,7 @@ pub fn recover_legacy_wallet_from_seed(
     if !verified {
         return Err("Legacy recovery verification failed before publication.".into());
     }
-    file.as_file().sync_all().map_err(|e| format!("Cannot sync recovery wallet: {}", e))?;
-    let published = file.persist_noclobber(path)
-        .map_err(|e| format!("Cannot publish new recovery wallet without overwriting: {}", e.error))?;
-    drop(published);
+    publish_recovery_wallet(file, path)?;
     Ok(addresses)
 }
 
@@ -2445,9 +2522,8 @@ pub fn create_wallet_from_seed(
     passphrase: &str,
     count: usize,
 ) -> Result<SeedWalletOutcome, String> {
-    let mnemonic = crate::seed::generate_mnemonic_24()?;
-    let out = restore_wallet_from_seed(path, &mnemonic, passphrase, count)?;
-    Ok(out)
+    let mnemonic = crate::seed::SecretString(crate::seed::generate_mnemonic_24()?);
+    build_seed_wallet(path, &mnemonic, passphrase, count, false)
 }
 
 fn write_error(stage: &str, what: &str, e: rusqlite::Error) -> String {
@@ -3490,6 +3566,7 @@ mod seed_tests {
         // re-read: HD fields + key census via the EXISTING reader
         let w = read_wallet(&path).unwrap();
         assert_eq!(w.keys.len(), 5);
+        assert!(w.keys.iter().all(|key| key.created.is_some_and(|time| (time - now_unix()).abs() < 120)));
         assert_eq!(w.hd_mnemonic.as_deref(), Some(out.mnemonic.as_str()));
         assert_eq!(w.hd_passphrase, None);
         assert_eq!(w.hd_chain_index, Some(5));
@@ -3622,6 +3699,76 @@ mod seed_tests {
         }
     }
 
+    #[test]
+    fn fresh_seed_restore_is_private_and_publishes_only_the_completed_wallet() {
+        for (passphrase, expected) in [
+            ("", "TBJZfB8YUHdo1iXSa1TRtoycL8rHAmiUPk"),
+            ("25th word", "TVV38ypCEuAZVcvbE3WFMgKcqdUxAzSnVr"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wallet.dat");
+            let count = if passphrase.is_empty() { 2 } else { 3 };
+            let outcome = restore_wallet_from_seed(&path, MN12, passphrase, count).unwrap();
+            assert_eq!(outcome.keys[count - 1].address, expected);
+            let wallet = read_wallet(&path).unwrap();
+            assert_eq!(wallet.keys.len(), count);
+            assert_eq!(wallet.hd_chain_index, Some(count as i64));
+            assert_eq!(wallet.hd_mnemonic.as_deref(), Some(MN12));
+            assert_eq!(wallet.hd_passphrase.as_deref(), (!passphrase.is_empty()).then_some(passphrase));
+            assert_eq!(wallet.default_key.as_deref(), Some(outcome.keys[0].pubkey.as_slice()));
+            assert!(wallet.keys.iter().any(|key| key.address == expected));
+            // Classic does not skip pre-recovery history with this sentinel.
+            assert!(wallet.keys.iter().all(|key| key.created == Some(1)));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_seed_create_refuses_existing_unseeded_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.dat");
+        create_wallet_file(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(create_wallet_from_seed(&path, "", 1).is_err());
+        assert!(std::fs::read(&path).unwrap() == before);
+        assert!(read_wallet(&path).unwrap().hd_mnemonic.is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fresh_seed_publish_does_not_replace_concurrent_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.dat");
+        {
+            let (_staging, file) = stage_recovery_wallet(&path).unwrap();
+            assert!(!path.exists());
+            write_seed_wallet(file.path(), MN12.into(), "", 1, true, 1).unwrap();
+            std::fs::write(&path, b"concurrent destination").unwrap();
+            assert!(publish_recovery_wallet(file, &path).is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"concurrent destination");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_seed_restore_does_not_follow_a_dangling_destination() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallet.dat");
+        let target = dir.path().join("missing.dat");
+        symlink(&target, &path).unwrap();
+        assert!(restore_wallet_from_seed(&path, MN12, "", 1).is_err());
+        assert!(!target.exists());
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     // Public MN12 fixture. Reference keys from triangles_v5 hdwallet.cpp
     // (671fea49), DeriveTrianglesWithCoinType, account/change 0/0. Addresses
     // encoded independently using compressed secp256k1 and Base58Check(65).
@@ -3642,6 +3789,7 @@ mod seed_tests {
             let next = wallet.generate_hd_key("").unwrap();
             wallet.close();
             assert_eq!(next.address, expected);
+            assert!(next.created.is_some_and(|time| (time - now_unix()).abs() < 120));
 
             let saved = read_wallet(&path).unwrap();
             assert_eq!(saved.hd_chain_index, Some(count as i64 + 1));
@@ -3864,6 +4012,8 @@ mod seed_tests {
         let after = read_wallet(&path).unwrap();
         assert_eq!(after.keys.len(), 4); // 1 random + 3 HD
         assert_eq!(after.keys[0].secret, before.keys[0].secret); // preserved
+        assert_eq!(after.keys[0].created, before.keys[0].created);
+        assert!(out.keys.iter().all(|key| key.created == Some(1)));
         assert_eq!(after.hd_mnemonic.as_deref(), Some(MN12));
         assert_eq!(after.hd_passphrase.as_deref(), Some("pass phrase"));
         assert_eq!(after.hd_chain_index, Some(3));
