@@ -4686,7 +4686,15 @@ impl Tri7App {
                             None => {
                                 ui.label(
                                     egui::RichText::new(match kind {
-                                        "onion" => "not configured on this node",
+                                        // the bundled tor now publishes a v3
+                                        // onion service for the node's
+                                        // loopback listener; its hostname
+                                        // lands once tor has bootstrapped,
+                                        // and getlocalinfo suppresses it
+                                        // while the node is --no-listen
+                                        "onion" => "no onion service yet (tor is \
+                                            starting, tor is unavailable, or the \
+                                            node is not listening yet)",
                                         _ => "no i2p tunnel yet (the wallet's i2pd is starting, was unavailable, or has no bundled payload)",
                                     })
                                     .size(12.0)
