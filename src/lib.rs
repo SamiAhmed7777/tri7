@@ -58,6 +58,8 @@ pub mod smsg_net;
 pub mod spend;
 pub mod stake;
 pub mod swap;
+#[cfg(test)]
+mod atomic_swap_timelock_spec;
 pub mod sweep;
 pub mod sync_progress;
 pub mod txpool;
