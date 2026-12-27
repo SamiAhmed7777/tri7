@@ -1,0 +1,102 @@
+name: Installer branding acceptance
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+permissions:
+  contents: read
+jobs:
+  windows-installer-fixture:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Exercise actual NSIS with disposable payloads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'
+          if (!(Test-Path $nsis)) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS install failed' }
+          }
+          Push-Location deploy/windows
+          New-Item -ItemType Directory -Force tor-bundle,i2pd-bundle\certificates\reseed,i2pd-bundle\certificates\family | Out-Null
+          Copy-Item "$env:SystemRoot\System32\notepad.exe" tri7_wallet_gui.exe
+          Copy-Item "$env:SystemRoot\System32\notepad.exe" tor-bundle\tor.exe
+          Copy-Item "$env:SystemRoot\System32\notepad.exe" i2pd-bundle\i2pd.exe
+          Set-Content tri7-update-root.json '{}'
+          Set-Content tor-bundle\README.md 'fixture'
+          Set-Content i2pd-bundle\I2PD-LICENSE.txt 'fixture'
+          Set-Content i2pd-bundle\certificates\reseed\fixture.crt 'fixture'
+          Set-Content i2pd-bundle\certificates\family\fixture.crt 'fixture'
+          & $nsis /DVERSION=99.0.0 tri7-wallet.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS compile failed' }
+          $setup = (Get-ChildItem -Filter '*99.0.0*setup.exe' | Select-Object -First 1).FullName
+          if (!$setup) { throw 'installer missing' }
+          Pop-Location
+          $programs = [Environment]::GetFolderPath('Programs')
+          $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+          $legacy = Join-Path $programs 'Cryptographic Triangles'
+          $display = 'Cryptographic Triangles Tri7'
+          $own = 'Cryptographic Triangles Wallet'
+          $other = 'Cryptographic Triangles'
+          $root = Join-Path $env:LOCALAPPDATA 'Tri7Wallet'
+          $target = Join-Path $root 'bin\tri7_wallet_gui.exe'
+          $otherFolder = Join-Path $programs 'Cryptographic Triangles Classic'
+          $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tri7Wallet'
+          $newFolder = Join-Path $programs $display
+          $shell = New-Object -ComObject WScript.Shell
+          function Assert-Present($p) { if (!(Test-Path -LiteralPath $p)) { throw "Missing $p" } }
+          function Assert-Absent($p) { if (Test-Path -LiteralPath $p) { throw "Unexpected $p" } }
+          function Install-Fixture {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Install failed: $($p.ExitCode)" }
+            Assert-Present (Join-Path $newFolder "$display.lnk")
+            Assert-Present (Join-Path $desktop "$display.lnk")
+            Assert-Present (Join-Path $newFolder 'Uninstall.lnk')
+            $link = $shell.CreateShortcut((Join-Path $newFolder "$display.lnk"))
+            if ($link.TargetPath -ine $target) { throw "Wrong target $($link.TargetPath)" }
+            if ((Get-ItemProperty $arp).DisplayName -notlike "$display*") { throw 'Wrong display name' }
+          }
+          function Uninstall-Fixture {
+            $p = Start-Process -FilePath (Join-Path $root 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
+            Assert-Absent (Join-Path $newFolder "$display.lnk")
+            Assert-Absent (Join-Path $desktop "$display.lnk")
+            Assert-Absent $arp
+          }
+          New-Item -ItemType Directory -Force $legacy,$otherFolder | Out-Null
+          $ownOld = Join-Path $legacy "$own.lnk"
+          $ownDesktop = Join-Path $desktop "$own.lnk"
+          $otherOld = Join-Path $legacy "$other.lnk"
+          $generic = Join-Path $legacy 'Uninstall.lnk'
+          $otherNew = Join-Path $otherFolder 'other-edition.lnk'
+          foreach ($path in @($ownOld,$ownDesktop,$otherOld,$generic,$otherNew)) {
+            $link = $shell.CreateShortcut($path)
+            $link.TargetPath = "$env:SystemRoot\System32\notepad.exe"
+            $link.Save()
+          }
+          Install-Fixture
+          Assert-Absent $ownOld
+          Assert-Absent $ownDesktop
+          Assert-Present $otherOld
+          Assert-Present $generic
+          Assert-Present $otherNew
+          $data = Join-Path $root 'wallet.dat'
+          Set-Content $data 'disposable-wallet-marker'
+          Install-Fixture
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Upgrade changed wallet fixture' }
+          Uninstall-Fixture
+          Assert-Present $otherOld
+          Assert-Present $generic
+          Assert-Present $otherNew
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
+          Remove-Item -LiteralPath $otherOld
+          Install-Fixture
+          Assert-Absent $generic
+          Assert-Present $otherNew
+          Uninstall-Fixture
+          Assert-Present $otherNew
+          if ((Get-Content $data) -ne 'disposable-wallet-marker') { throw 'Uninstall changed wallet fixture' }
+          Write-Host 'PASS: install, upgrade, uninstall, side-by-side and wallet marker preservation'

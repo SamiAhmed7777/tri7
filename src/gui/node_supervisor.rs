@@ -1163,6 +1163,18 @@ pub enum I2pStatus {
     /// the i2pd child we spawned (bundled payload or system binary) is
     /// running
     Bundled(u16),
+    /// the router is ALIVE but has not built a tunnel yet.
+    ///
+    /// This is the state a FRESH router is in for its first minutes, and it
+    /// is the state the old SOCKS-only check could not tell apart from
+    /// "ready": a router that answers the SOCKS5 greeting but has no peers
+    /// cannot carry a single byte of I2P traffic, and the wallet used to
+    /// report "I2P: bundled (running)" while dialing dead .b32
+    /// destinations for the ~15 minutes it takes to build the first tunnel.
+    ///
+    /// The wallet keeps working (tor peers still connect) but must NOT
+    /// claim the I2P lane is up, and must keep waiting for the router.
+    Warming(u16),
     /// no usable i2pd this session — the wallet continues WITHOUT i2p
     /// (tor peers still work; the wallet never falls back to clearnet —
     /// the network has no clearnet P2P); i2p never blocks the wallet
@@ -1176,16 +1188,52 @@ impl I2pStatus {
         match self {
             I2pStatus::System(p) => format!("I2P: system ({p})"),
             I2pStatus::Bundled(p) => format!("I2P: bundled (running) · {p}"),
+            I2pStatus::Warming(p) => format!("I2P: warming up (no tunnel yet) · {p}"),
             I2pStatus::Unavailable => "I2P: unavailable".into(),
         }
     }
 
     /// the SOCKS endpoint .b32.i2p dials go through (None = no i2p)
+    /// The SOCKS endpoint, but ONLY once the router is actually usable.
+    ///
+    /// `Warming` deliberately returns `None`: the i2pd SOCKS port is open
+    /// long before the router can carry traffic, and a caller that dials
+    /// it during warm-up gets a socket that hangs until the tunnel
+    /// negotiates. Exposing the port here is what let the wallet
+    /// "configure" I2P while readiness was still false. The port number
+    /// is still available via [`I2pStatus::warming_port`] for the UI to
+    /// display and for the readiness poll to keep watching it.
     pub fn socks_port(&self) -> Option<u16> {
         match self {
             I2pStatus::System(p) | I2pStatus::Bundled(p) => Some(*p),
-            I2pStatus::Unavailable => None,
+            I2pStatus::Warming(_) | I2pStatus::Unavailable => None,
         }
+    }
+
+    /// The port the warming router listens on, WITHOUT vouching that it
+    /// can carry traffic. Callers that need a SOCKS endpoint to dial
+    /// must use [`I2pStatus::socks_port`]; this accessor is only for
+    /// showing progress and for the readiness poll.
+    pub fn warming_port(&self) -> Option<u16> {
+        match self {
+            I2pStatus::Warming(p) => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// Whether the I2P lane can actually carry traffic.
+    ///
+    /// A warming router returns FALSE on purpose: the process is alive and
+    /// the SOCKS port answers, but without a tunnel the router cannot
+    /// reach a single .b32.i2p peer, so calling that "up" would be a lie
+    /// the wallet would then act on.
+    pub fn is_usable(&self) -> bool {
+        matches!(self, I2pStatus::System(_) | I2pStatus::Bundled(_))
+    }
+
+    /// Whether the router is alive and expected to become usable on its own.
+    pub fn is_warming(&self) -> bool {
+        matches!(self, I2pStatus::Warming(_))
     }
 }
 
@@ -1416,6 +1464,23 @@ pub struct I2pSupervisor {
     spawn_override: Option<Arc<dyn Fn(I2pSpawnRequest) -> Result<Child, String> + Send + Sync>>,
     /// system probe port (4447 in production; tests point it at a bound port)
     system_probe_port: u16,
+    /// (2026-12-22) the router's SAM port — where the READINESS question is
+    /// asked. 7656 in production; tests point it at a stub router.
+    ///
+    /// The SOCKS port answers "is the process alive"; this one answers "can
+    /// the router carry I2P traffic". They are different questions with
+    /// different answers for the first ~15 minutes of a router's life.
+    sam_port: u16,
+    /// (2026-12-22) the router's webconsole port — where the TUNNEL count
+    /// is read. 7070 in production; tests point it at a stub console.
+    ///
+    /// The console is the authoritative source for "does this router have
+    /// tunnels"; SAM can only prove a router exists.
+    console_port: u16,
+    /// (2026-12-22) how long the spawn path waits for the router to build
+    /// its first tunnel. Production uses [`I2P_TUNNEL_WAIT`] (15 minutes,
+    /// the measured figure); tests shrink it to keep the suite fast.
+    tunnel_wait: Duration,
     /// test hook: overrides the PROCESS-BOUND listener resolution for the
     /// pinned SOCKS port (production resolves the listener pid + image path on
     /// Windows). None in production → the real resolver runs; unresolvable
@@ -1443,6 +1508,9 @@ impl I2pSupervisor {
             spawn_gave_up: false,
             spawn_override: None,
             system_probe_port: SYSTEM_I2P_PORT,
+            sam_port: I2P_SAM_PORT,
+            console_port: I2P_WEBCONSOLE_PORT,
+            tunnel_wait: I2P_TUNNEL_WAIT,
             listener_resolver: None,
             exe_override: None,
             kills: Arc::new(AtomicUsize::new(0)),
@@ -1537,7 +1605,28 @@ impl I2pSupervisor {
         };
         if child_usable {
             if let Some(p) = self.socks_port {
-                self.status = I2pStatus::Bundled(p);
+                // (2026-12-22) The live child's SOCKS answering is NOT
+                // enough to call i2p usable. The ROUTER must report a
+                // tunnel. Until it does, the honest status is WARMING.
+                let health =
+                    crate::i2p_health::router_health_on("127.0.0.1", self.sam_port, self.console_port);
+                self.status = match health {
+                    crate::i2p_health::RouterHealth::Ready { .. } => I2pStatus::Bundled(p),
+                    crate::i2p_health::RouterHealth::Warming { reason, .. } => {
+                        self.ilog(&format!("i2p: still warming — {reason}"));
+                        I2pStatus::Warming(p)
+                    }
+                    crate::i2p_health::RouterHealth::Unreachable { reason } => {
+                        // The router is alive (our child is) but does not
+                        // answer over SAM. We cannot VERIFY the lane, so we
+                        // must not claim it is up.
+                        self.ilog(&format!(
+                            "i2p: the router did not answer over SAM ({reason}) — \
+                             the I2P lane cannot be verified, reporting warming"
+                        ));
+                        I2pStatus::Warming(p)
+                    }
+                };
                 self.refresh_destination(node_dir);
                 return self.status.clone();
             }
@@ -1594,8 +1683,27 @@ impl I2pSupervisor {
                 }
             ));
             self.socks_port = Some(port);
+            // (2026-12-22) An ADOPTED router gets the same readiness gate
+            // as a spawned one: the SOCKS port answering proves only that
+            // a process is there. The router must report a tunnel before
+            // the wallet may call the I2P lane up. This matters most for
+            // the adopted-orphan path, where the router may have been
+            // running for hours with no peers.
+            let adopted_health =
+                crate::i2p_health::router_health_on("127.0.0.1", self.sam_port, self.console_port);
+            let adopted_ready = adopted_health.is_usable();
+            if !adopted_ready {
+                self.ilog(&format!(
+                    "i2p: the adopted router is not ready — {}",
+                    adopted_health.summary()
+                ));
+            }
             if ours {
-                self.status = I2pStatus::Bundled(port);
+                self.status = if adopted_ready {
+                    I2pStatus::Bundled(port)
+                } else {
+                    I2pStatus::Warming(port)
+                };
                 self.ilog(
                     "i2p: adopted wallet-owned orphan — our server tunnel is \
                      registered in it, destination kept",
@@ -1613,7 +1721,15 @@ impl I2pSupervisor {
             if stale.exists() {
                 let _ = std::fs::remove_file(&stale);
             }
-            self.status = I2pStatus::System(port);
+            self.status = if adopted_ready {
+                I2pStatus::System(port)
+            } else {
+                // A foreign router whose SOCKS answers but whose tunnels do
+                // not exist yet is NOT a working I2P lane. Report warming
+                // so the wallet keeps waiting instead of dialing dead
+                // .b32.i2p destinations and calling it healthy.
+                I2pStatus::Warming(port)
+            };
             return self.status.clone();
         }
         // 3. no spawn this session (latched failure, or attach mode)
@@ -1708,26 +1824,84 @@ impl I2pSupervisor {
                 return self.status.clone();
             }
         };
-        let deadline = Instant::now() + I2P_SOCKS_WAIT;
-        let mut up = false;
-        while Instant::now() < deadline {
+        // (2026-12-22) TWO waits, not one.
+        //
+        // Wait 1: the SOCKS port answers. That proves the process is alive.
+        // It says NOTHING about whether the router can carry traffic — a
+        // fresh i2pd answers 05 00 within seconds and then spends ~15
+        // minutes failing to build its first tunnel (measured: samihost
+        // 02:22:43 start -> 02:37:30 still "no peers available").
+        //
+        // Wait 2: the ROUTER reports a usable tunnel. Until then the
+        // wallet must say "warming", never "running" — because a wallet
+        // that believes i2p is up dials .b32.i2p peers that cannot
+        // answer, and reports a healthy I2P lane while it does.
+        let socks_deadline = Instant::now() + I2P_SOCKS_WAIT;
+        let mut socks_up = false;
+        while Instant::now() < socks_deadline {
             if let Ok(Some(_)) = child.try_wait() {
                 break; // i2pd died during startup — the wait is over
             }
             if socks_endpoint_answers("127.0.0.1", socks) {
-                up = true;
+                socks_up = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        if up {
-            self.ilog(&format!(
-                "i2p: i2pd up — SOCKS 127.0.0.1:{socks} (conf {})",
-                conf_path.display()
-            ));
+        if socks_up {
             self.socks_port = Some(socks);
             self.child = Some(child);
-            self.status = I2pStatus::Bundled(socks);
+            // Now wait for the ROUTER to become usable. The child is
+            // tracked NOW (so a later ensure() sees it and does not respawn
+            // a second router), but the status stays Warming until the
+            // router itself confirms a tunnel.
+            let tunnel_deadline = Instant::now() + self.tunnel_wait;
+            let mut ready = false;
+            let mut last_note = String::new();
+            while Instant::now() < tunnel_deadline {
+                if let Some(Ok(Some(_))) = self.child.as_mut().map(|c| c.try_wait()) {
+                    // the router died while warming
+                    break;
+                }
+                let health =
+                    crate::i2p_health::router_health_on("127.0.0.1", self.sam_port, self.console_port);
+                match &health {
+                    crate::i2p_health::RouterHealth::Ready { .. } => {
+                        ready = true;
+                        break;
+                    }
+                    crate::i2p_health::RouterHealth::Warming { reason, .. } => {
+                        let note = reason.clone();
+                        if note != last_note {
+                            self.ilog(&format!("i2p: router warming — {note}"));
+                            last_note = note;
+                        }
+                    }
+                    crate::i2p_health::RouterHealth::Unreachable { reason } => {
+                        self.ilog(&format!(
+                            "i2p: the router did not answer over SAM ({reason}) — \
+                             the wallet keeps waiting, but the I2P lane cannot be \
+                             verified"
+                        ));
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            if ready {
+                self.ilog(&format!(
+                    "i2p: i2pd up AND the router has tunnels — SOCKS 127.0.0.1:{socks} (conf {})",
+                    conf_path.display()
+                ));
+                self.status = I2pStatus::Bundled(socks);
+            } else {
+                self.ilog(&format!(
+                    "i2p: i2pd is running (SOCKS 127.0.0.1:{socks}) but the router \
+                     has no tunnel after {}s — reporting WARMING, not ready. The \
+                     wallet keeps working over tor in the meantime.",
+                    self.tunnel_wait.as_secs()
+                ));
+                self.status = I2pStatus::Warming(socks);
+            }
             self.refresh_destination(node_dir);
         } else {
             let why = child
@@ -1819,7 +1993,28 @@ impl I2pSupervisor {
             return;
         };
         if self.destination.as_deref() != Some(dest.as_str()) {
-            self.ilog(&format!("I2P SERVER TUNNEL READY: {dest}"));
+            // (2026-12-22) The keys dat proves our SERVER TUNNEL is
+            // REGISTERED — i.e. the node has a .b32 identity and i2pd has
+            // accepted the tunnel definition. It does NOT prove the router
+            // can carry traffic: a router with no peers still registers
+            // the tunnel and still writes these keys, and it needs ~15
+            // minutes to build its first real tunnel.
+            //
+            // So this line names the identity, and says plainly whether
+            // the ROUTER is ready. The old wording ("TUNNEL READY")
+            // claimed traffic capability the keys file never established —
+            // which is exactly the claim the wallet then acted on.
+            let router_ready =
+                crate::i2p_health::router_health_on("127.0.0.1", self.sam_port, self.console_port)
+                    .is_usable();
+            if router_ready {
+                self.ilog(&format!("I2P SERVER TUNNEL READY: {dest}"));
+            } else {
+                self.ilog(&format!(
+                    "I2P SERVER TUNNEL REGISTERED (identity ready, ROUTER still warming): \
+                     {dest}"
+                ));
+            }
             let state = node_dir.join("state");
             let _ = std::fs::write(
                 state.join("i2p_destination.txt"),
@@ -1986,9 +2181,41 @@ fn socks_endpoint_answers(host: &str, port: u16) -> bool {
         .unwrap_or(false)
 }
 
-/// how long the supervisor waits for the node's RPC before considering a
+/// (2026-12-22) The I2P lane's REAL readiness check.
+///
+/// The SOCKS handshake answers "is the process alive". This answers "can
+/// this router actually carry I2P traffic" — by asking the ROUTER whether
+/// it has tunnels. See [`crate::i2p_health`] for why the difference is
+/// fifteen minutes wide and why it matters.
+///
+/// The router is asked over SAM (the router's own service API, port 7656).
+/// A router that is unreachable over SAM is NOT judged here — that is a
+/// separate failure (no router at all), handled by the caller.
+pub fn i2p_router_ready(port: u16) -> bool {
+    crate::i2p_health::router_health(port).is_usable()
+}
+
+/// The same question, with the console port explicit — the console is
+/// where the tunnel count actually comes from.
+pub fn i2p_router_ready_on(sam_port: u16, console_port: u16) -> bool {
+    crate::i2p_health::router_health_on("127.0.0.1", sam_port, console_port).is_usable()
+}
+
+/// How long the supervisor waits for the node's RPC before considering a
 /// spawn failed (cold index builds are slow — retry window is generous)
 const RPC_WAIT: Duration = Duration::from_secs(25);
+
+/// (2026-12-22) How long the wallet waits for a WARMING router to build its
+/// first tunnel before it gives up on i2p for this session.
+///
+/// The measurement that sets this: on samihost, i2pd started at 02:22:43
+/// and its first "no peers available" ran until 02:37:30 — FIFTEEN minutes
+/// before the router could build an inbound tunnel. The old code declared
+/// i2p usable the moment the SOCKS port answered (about three seconds in)
+/// and then spent those fifteen minutes dialing .b32.i2p peers that could
+/// not answer. This budget is the honest one: give the router real time,
+/// and keep saying "warming" for the whole of it.
+pub const I2P_TUNNEL_WAIT: Duration = Duration::from_secs(15 * 60);
 const MAX_RESTARTS: u32 = 5;
 /// (2026-11-28, sami-pc port drift) how many CONSECUTIVE ensure_running calls
 /// must see tor answering on a port other than the one the live run dials
@@ -2136,6 +2363,12 @@ pub struct EmbeddedNode {
     /// system i2pd, generated configs, pinned 4447 SOCKS for .b32.i2p dials,
     /// stable server tunnel + destination readback (zero user steps)
     i2p: I2pSupervisor,
+    /// the operator's way to say "my own peers only": the fleet seed
+    /// floor is NOT appended to the node's peer list.
+    ///
+    /// The floor is applied in the library's `parse_args`, so this has to
+    /// be forwarded to the node daemon's argv (see `ensure_running`).
+    no_default_seeds: bool,
 }
 
 impl EmbeddedNode {
@@ -2169,7 +2402,17 @@ impl EmbeddedNode {
             runner_override: None,
             tor: TorSupervisor::new(log_path.clone()),
             i2p: I2pSupervisor::new(log_path),
+            no_default_seeds: false,
         }
+    }
+
+    /// Turn the fleet seed floor off for the node this supervisor runs.
+    ///
+    /// The floor is appended by the library's `parse_args`, so the flag
+    /// has to reach the node daemon's argv — this sets the bit that
+    /// `ensure_running` forwards.
+    pub fn set_no_default_seeds(&mut self, on: bool) {
+        self.no_default_seeds = on;
     }
 
     /// HONEST tor state for the GUI status bar ('Tor: bundled (running)' /
@@ -2877,6 +3120,12 @@ impl EmbeddedNode {
         if let Some(p) = i2p_port {
             argv.push("--i2psocks".into());
             argv.push(format!("127.0.0.1:{p}"));
+        }
+        // The operator's way to say "my own peers only": the fleet seed
+        // floor is NOT appended. The floor is applied in the library's
+        // `parse_args`, so the flag has to reach the daemon's argv.
+        if self.no_default_seeds {
+            argv.push("--no-default-seeds".into());
         }
         argv.push("--rpc-bind".into());
         argv.push("127.0.0.1".into());
@@ -5342,6 +5591,118 @@ mod tests {
         Ok(child)
     }
 
+    /// (2026-12-22) A stub router CONSOLE on a loopback port.
+    ///
+    /// The supervisor's I2P readiness check asks the ROUTER whether it has
+    /// tunnels — that is the whole point of the change: a SOCKS greeting
+    /// proves the process is alive, not that the router can carry traffic.
+    ///
+    /// The tunnel count comes from the router's webconsole (the same
+    /// markup the real i2pd renders), so the stub serves the same shape.
+    ///
+    /// `ready` selects the reported state:
+    ///   * `true`  — client tunnels exist: the router is usable
+    ///   * `false` — NO client tunnels: the router is warming
+    ///
+    /// Returns the port it bound. The listener lives for ~30s, which
+    /// covers every supervisor poll in these tests.
+    fn stub_console_router(ready: bool) -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind stub console");
+        let port = listener.local_addr().expect("addr").port();
+        let body = if ready {
+            "<html><body><b>Routers:</b> 2015 <b>Floodfills:</b> 1098 <b>LeaseSets:</b> 0<br>\
+             <b>Client Tunnels:</b> 50 <b>Transit Tunnels:</b> 2<br></body></html>"
+        } else {
+            "<html><body><b>Routers:</b> 0 <b>Floodfills:</b> 0 <b>LeaseSets:</b> 0<br>\
+             <b>Client Tunnels:</b> 0 <b>Transit Tunnels:</b> 0<br></body></html>"
+        };
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        use std::io::BufRead;
+                        let mut reader = std::io::BufReader::new(sock.try_clone().unwrap());
+                        let mut line = String::new();
+                        let _ = reader.read_line(&mut line); // the request line
+                        let _ = sock.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                            .as_bytes(),
+                        );
+                        let _ = sock.flush();
+                        // the real console keeps the connection open, but a
+                        // stub that does NOT close it would hang a reader
+                        // that waits for EOF. Close it.
+                        drop(sock);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        port
+    }
+
+    /// A stub SAM bridge that accepts SESSION CREATE.
+    ///
+    /// The readiness gate needs BOTH halves: the webconsole must report a
+    /// client tunnel AND the router must accept a SAM SESSION CREATE. A
+    /// console stub alone cannot make a router READY, so a test that
+    /// wants the ready status needs this stub too.
+    fn stub_sam_bridge() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind stub sam");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        use std::io::{BufRead, Write};
+                        let mut reader = std::io::BufReader::new(sock.try_clone().unwrap());
+                        let mut line = String::new();
+                        let _ = reader.read_line(&mut line);
+                        // HELLO / VERSION handshake.
+                        let _ = sock.write_all(b"HELLO REPLY RESULT=OK VERSION=3.1\n");
+                        let _ = sock.flush();
+                        // The session create. SAM v3 REQUIRES ID=; the
+                        // router rejects a missing one, so the stub does
+                        // too.
+                        let mut line = String::new();
+                        let _ = reader.read_line(&mut line);
+                        let has_id = line
+                            .split_whitespace()
+                            .any(|t| t.to_ascii_uppercase().starts_with("ID="));
+                        if has_id {
+                            // THE LIVE RESPONSE SHAPE: a real i2pd
+                            // answers with `SESSION STATUS RESULT=OK
+                            // DESTINATION=<b32>` and NO `SESSION=` token.
+                            let _ = sock.write_all(
+                                b"SESSION STATUS RESULT=OK DESTINATION=stubdestination0001.b32.i2p\n",
+                            );
+                        } else {
+                            let _ = sock.write_all(b"SESSION STATUS RESULT=INVALID_ID\n");
+                        }
+                        let _ = sock.flush();
+                        drop(sock);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        port
+    }
+
     /// fresh i2p supervisor pointed at a DEAD system probe port (never touch
     /// a real 4447 in tests)
     fn i2p_supervisor(dir: &Path, probe_port: u16) -> I2pSupervisor {
@@ -5478,6 +5839,11 @@ mod tests {
         .unwrap();
         let probe = free_dead_port();
         let mut sup = i2p_supervisor(&dir, probe); // dead system i2pd
+        // The READY line is only written for a router that is genuinely
+        // ready: the webconsole reports a client tunnel AND the router
+        // accepts a SAM SESSION CREATE. Both halves are stubbed here.
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
         sup.refresh_destination(&dir);
         assert_eq!(
             sup.destination().as_deref(),
@@ -5561,6 +5927,12 @@ mod tests {
             }
         });
         let mut sup5 = i2p_supervisor(&dir, port);
+        // (2026-12-22) the router must ALSO be ready: the SOCKS endpoint
+        // answering proves a process is there, not that the router can
+        // carry traffic. A ready stub router is what makes "system i2pd"
+        // an honest answer.
+        sup5.console_port = stub_console_router(true);
+        sup5.sam_port = stub_sam_bridge();
         sup5.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
             panic!("already-answer rule violated: spawned over an answering system i2pd");
         }));
@@ -5595,6 +5967,11 @@ mod tests {
             sc.fetch_add(1, Ordering::SeqCst);
             stub_i2p_spawn(req, None)
         }));
+        // (2026-12-22) the respawned router must report a tunnel for the
+        // supervisor to call the lane usable.
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
+        sup.tunnel_wait = Duration::from_secs(5);
         // hand-plant an ALIVE child whose SOCKS port has NO listener
         sup.child = Some(long_lived_child());
         let dead_port = free_dead_port();
@@ -5634,6 +6011,11 @@ mod tests {
         let (pid_reg, resolver) =
             child_identity_pair(dir.join("i2pd-fake").to_string_lossy().to_string());
         sup.listener_resolver = Some(resolver);
+        // (2026-12-22) a ready stub router + a short wait: the spawned
+        // router must be able to report a tunnel for "bundled" to be honest.
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
+        sup.tunnel_wait = Duration::from_secs(5);
         let reg_for_spawn = Arc::clone(&pid_reg);
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -5725,6 +6107,11 @@ mod tests {
         let (pid_reg, resolver) =
             child_identity_pair(dir.join("i2pd-fake").to_string_lossy().to_string());
         sup.listener_resolver = Some(resolver);
+        // (2026-12-22) a ready stub router + a short wait (see the
+        // bundled-spawn test for why both are needed).
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
+        sup.tunnel_wait = Duration::from_secs(5);
         let reg_for_spawn = Arc::clone(&pid_reg);
         let kills = sup.kills_handle();
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -5772,6 +6159,75 @@ mod tests {
         // Drop kills exactly once (the only lifecycle kill)
         drop(sup);
         assert_eq!(kills.load(Ordering::SeqCst), 1, "Drop must kill the child");
+    }
+
+    /// (2026-12-22) THE CORE REGRESSION: a router that is ALIVE but has no
+    /// tunnel yet must NOT be reported as a usable I2P lane.
+    ///
+    /// This is the bug this whole change exists to fix. The old code
+    /// declared "I2P: bundled (running)" the moment the SOCKS port
+    /// answered — which a fresh router does within SECONDS, while it needs
+    /// ~15 MINUTES to build its first tunnel (measured on samihost:
+    /// i2pd started 02:22:43, still "no peers available" at 02:37:30).
+    ///
+    /// A wallet that believed i2p was up during those 15 minutes dialed
+    /// .b32.i2p peers that could not answer and reported a healthy I2P
+    /// lane while it did.
+    #[test]
+    fn i2p_router_without_tunnels_is_warming_not_usable() {
+        let probe = free_dead_port();
+        let dir = crate::testsupport::test_dir("i2pwarm");
+        let mut sup = i2p_supervisor(&dir, probe);
+        std::fs::write(dir.join("i2pd-fake"), b"").unwrap();
+        sup.exe_override = Some(dir.join("i2pd-fake"));
+        // a router that answers SAM but reports NO tunnels — the state a
+        // FRESH router is in for its first minutes
+        sup.console_port = stub_console_router(false);
+        sup.tunnel_wait = Duration::from_secs(6);
+        sup.spawn_override = Some(Arc::new(|req: I2pSpawnRequest| {
+            stub_i2p_spawn(req, None)
+        }));
+        let st = sup.ensure(&dir, true);
+        assert!(
+            matches!(st, I2pStatus::Warming(_)),
+            "a router with no tunnel must be WARMING, not usable: {st:?}"
+        );
+        assert!(
+            !st.is_usable(),
+            "a warming router must never count as a usable I2P lane: {st:?}"
+        );
+        assert!(
+            st.is_warming(),
+            "a warming router must be reported as warming: {st:?}"
+        );
+        // A warming router must NOT hand out a SOCKS endpoint. The
+        // supervisor builds the node's argv from `socks_port()`, so a
+        // `Some` here would put `--i2psocks 127.0.0.1:<port>` on a node
+        // whose .b32.i2p dials can only hang. The port stays visible
+        // through `warming_port()` for the UI and the readiness poll.
+        assert_eq!(
+            st.socks_port(),
+            None,
+            "a warming router must expose NO SOCKS endpoint: {st:?}"
+        );
+        assert_eq!(
+            st.warming_port(),
+            Some(probe),
+            "the warming port stays visible for the status line: {st:?}"
+        );
+        // the label must SAY so — a wallet that shows "running" here is
+        // lying about the lane
+        assert!(
+            st.label().contains("warming"),
+            "the label must name the warming state, got {}",
+            st.label()
+        );
+        // and it must not claim the tunnel is ready in the log
+        let log = std::fs::read_to_string(dir.join("node.log")).unwrap_or_default();
+        assert!(
+            !log.contains("I2P SERVER TUNNEL READY"),
+            "a router with no tunnel must not log a READY tunnel: {log}"
+        );
     }
 
     /// (e3) the r2 System-adoption honesty regression: adopting a FOREIGN
@@ -5822,8 +6278,12 @@ mod tests {
             }
         });
         let mut sup = i2p_supervisor(&dir, port);
+        // (2026-12-22) the foreign router must also report a tunnel before
+        // "system i2pd" is an honest answer.
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
         sup.spawn_override = Some(Arc::new(|_req: I2pSpawnRequest| -> Result<Child, String> {
-            panic!("already-answer rule violated: spawned over a foreign system i2pd");
+            panic!("already-answer rule violated: spawned over a foreign system i2pd)");
         }));
         let st = sup.ensure(&dir, true);
         assert_eq!(
@@ -5890,6 +6350,9 @@ mod tests {
             }
         });
         let mut sup = i2p_supervisor(&dir, port);
+        // (2026-12-22) our own orphan router must report a tunnel.
+        sup.console_port = stub_console_router(true);
+        sup.sam_port = stub_sam_bridge();
         // the listener's image path IS our bundled payload inside the wallet tree
         let own_exe = dir.join("i2pd").join("i2pd");
         sup.listener_resolver = Some(Arc::new(move |_p: u16| {
@@ -6048,6 +6511,11 @@ mod tests {
         n.i2p.system_probe_port = free_dead_port();
         std::fs::write(dir.join("i2pd-fake"), b"").unwrap(); // exists → used
         n.i2p.exe_override = Some(dir.join("i2pd-fake"));
+        // (2026-12-22) a ready stub router + a short wait, so the live-node
+        // wiring test exercises the real readiness path.
+        n.i2p.console_port = stub_console_router(true);
+        n.i2p.sam_port = stub_sam_bridge();
+        n.i2p.tunnel_wait = Duration::from_secs(5);
         let i2p_spawns = Arc::clone(&spawns);
         n.i2p.spawn_override = Some(Arc::new(move |req: I2pSpawnRequest| {
             i2p_spawns.fetch_add(1, Ordering::SeqCst);
@@ -6883,6 +7351,7 @@ impl NodeWorker {
         wallet: PathBuf,
         node_dir: PathBuf,
         peers: Vec<String>,
+        no_default_seeds: bool,
     ) -> Self {
         let status = Arc::new(Mutex::new(NodeStatusView {
             tor: TorStatus::Unavailable,
@@ -6899,6 +7368,7 @@ impl NodeWorker {
             .name("tri7-node-worker".into())
             .spawn(move || {
                 let mut node = EmbeddedNode::new(rpc_port, log_path, attach_external);
+                node.set_no_default_seeds(no_default_seeds);
                 let peer_refs: Vec<&str> = peers.iter().map(|p| p.as_str()).collect();
                 while !sp.load(Ordering::SeqCst) {
                     let mut err: Option<String> = None;

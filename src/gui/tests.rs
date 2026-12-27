@@ -1683,7 +1683,7 @@ fn legacy_identity_is_carried_over_exactly() {
     assert_eq!(Screen::Messages.label(), "Messages");
     assert_eq!(Screen::Staking.label(), "Staking");
     // branding + palette extracted from the .ui files
-    assert_eq!(gs::APP_TITLE, "Cryptographic Triangles");
+    assert_eq!(gs::APP_TITLE, "Cryptographic Triangles Tri7");
     assert_eq!(gs::TICKER, "TRI");
     assert_eq!(gs::MESSAGE_MAGIC, "Triangles Signed Message:\n");
     assert_eq!(gs::URI_SCHEME, "Triangles:");
@@ -1730,6 +1730,7 @@ fn derivation_falls_back_to_snapshot_without_index() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.join("profile").display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -1764,6 +1765,7 @@ fn keystore_side_files_persist_new_addresses() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -1892,6 +1894,7 @@ fn offline_selfcheck_config(dir: &std::path::Path) -> UiConfig {
         stake_dryrun_path: dir.join("dryrun.json").display().to_string(),
         rpc_addr: None,
         attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.join("profile").display().to_string(),
         balances_path: dir.join("balances.json").display().to_string(),
         explorer_endpoints: vec![],
@@ -2014,6 +2017,7 @@ fn new_address_writes_into_wallet_dat_and_survives_restart() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -2055,6 +2059,7 @@ fn new_address_writes_into_wallet_dat_and_survives_restart() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -2080,6 +2085,7 @@ fn wallet_label_edit_writes_name_row_when_writable() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -2138,6 +2144,7 @@ fn locked_wallet_falls_back_to_keystore() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -2167,6 +2174,7 @@ fn upd_test_cfg(dir: &std::path::Path) -> UiConfig {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -2216,7 +2224,7 @@ fn updater_banner_line_pins_the_offered_jump() {
     assert_eq!(st.updater.phase, UpdatePhase::Available);
     assert_eq!(
         st.updater_banner_line().as_deref(),
-        Some("Cryptographic Triangles 99.0.0 available")
+        Some("Cryptographic Triangles Tri7 99.0.0 available")
     );
     // download refused while a broadcast is in flight — banner stays honest
     st.broadcast.busy = true;
@@ -2389,6 +2397,7 @@ fn sweep_test_cfg(dir: &std::path::Path, rpc_addr: Option<String>) -> UiConfig {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr,
         attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -3724,6 +3733,7 @@ mod passphrase_dialog {
             state_dir_explicit: true,
             rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
             profile_dir: dir.join("profile").display().to_string(),
             ..Default::default()
         };
@@ -3899,6 +3909,7 @@ fn derived_utxos_watch_stored_redeem_scripts_and_a_p2sh_send_builds() {
         stake_dryrun_path: "/nonexistent".into(),
         rpc_addr: None,
                 attach_external: false,
+        no_default_seeds: false,
         profile_dir: dir.join("profile").display().to_string(),
         balances_path: "/nonexistent".into(),
         explorer_endpoints: vec![],
@@ -5420,6 +5431,7 @@ fn node_worker_start_returns_immediately_and_stops_promptly() {
         wallet,
         node_dir,
         vec![],
+        false, // the fleet seed floor stays on
     );
     assert!(
         t0.elapsed() < Duration::from_millis(500),

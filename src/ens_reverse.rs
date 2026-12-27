@@ -125,13 +125,27 @@ pub fn lookup(
     address: &str,
     bridge: &Bridge,
 ) -> Result<ReverseMatch, String> {
+    lookup_with(keys, address, |name| ens_resolver::resolve(bridge, name))
+}
+
+/// Reverse lookup through an injected resolver. The held-address refusal and
+/// the mandatory forward check are the same for the bridge and the daemon's
+/// RPC resolver; the caller supplies only the transport.
+pub fn lookup_with<F>(
+    keys: &crate::wallet::WalletKeys,
+    address: &str,
+    resolve: F,
+) -> Result<ReverseMatch, String>
+where
+    F: Fn(&str) -> Result<Candidate, String>,
+{
     let held = held_addresses(keys);
     if !held.iter().any(|a| a == address) {
         return Err("That address is not held by this wallet.".into());
     }
     let name = stored_name(keys, address)
         .ok_or("This wallet holds no ENS name for that address.")?;
-    let c: Candidate = ens_resolver::resolve(bridge, &name)?;
+    let c: Candidate = resolve(&name)?;
     if c.address != address {
         return Err("The stored ENS name no longer resolves to that address.".into());
     }

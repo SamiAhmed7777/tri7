@@ -190,6 +190,13 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// ENS lookup, validation and wallet-local reverse records against a node RPC
+    Ens {
+        #[arg(long)]
+        rpc: String,
+        #[command(subcommand)]
+        cmd: EnsCmd,
+    },
     /// Rich list from a balances.json snapshot (phase-1e replay artifact)
     Richlist {
         #[arg(long)]
@@ -197,6 +204,25 @@ enum Commands {
         #[arg(long, default_value = "25")]
         top: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum EnsCmd {
+    /// Forward lookup: canonical .eth name -> TRI address
+    Resolve { name: String },
+    /// Canonical/resolve status for a name
+    Validate { name: String },
+    /// Text record read (currently unsupported by the address bridge)
+    Record {
+        name: String,
+        key: Option<String>,
+    },
+    /// Wallet-scoped reverse lookup: held address -> stored name
+    Lookup { address: String },
+    /// Store a wallet-local reverse record after forward verification
+    Set { address: String, name: String },
+    /// List wallet-local ENS name records
+    List,
 }
 
 #[derive(Subcommand)]
@@ -311,6 +337,7 @@ fn run(cli: Cli) -> Result<(), String> {
             amount,
             dry_run,
         } => send_cmd(&wallet, &rpc, &to, amount, dry_run),
+        Commands::Ens { rpc, cmd } => ens_cmd(&rpc, cmd),
         Commands::Richlist { file, top } => richlist_cmd(&file, top),
     }
 }
@@ -604,6 +631,13 @@ fn send_cmd(wallet: &str, rpc: &str, to: &str, amount: f64, dry: bool) -> Result
     if !(amount > 0.0) {
         return Err("amount must be positive".into());
     }
+    let resolved;
+    let to = if tri7_core::ens_resolver::looks_like_a_name(to) {
+        resolved = resolve_ens_for_send(rpc, to)?;
+        resolved.as_str()
+    } else {
+        to
+    };
     let payload =
         tri7_core::address::address_to_payload(to).map_err(|e| format!("invalid address: {e}"))?;
     let keys = load_wallet_keys(wallet)?;
@@ -697,6 +731,63 @@ fn send_cmd(wallet: &str, rpc: &str, to: &str, amount: f64, dry: bool) -> Result
     Ok(())
 }
 
+fn ens_cmd(rpc: &str, cmd: EnsCmd) -> Result<(), String> {
+    let (method, params) = match cmd {
+        EnsCmd::Resolve { name } => ("resolveens", serde_json::json!([name])),
+        EnsCmd::Validate { name } => ("validatename", serde_json::json!([name])),
+        EnsCmd::Record { .. } => {
+            return Err("ENS text records are not supported by the configured address bridge".into());
+        },
+        EnsCmd::Lookup { address } => ("lookupens", serde_json::json!([address])),
+        EnsCmd::Set { address, name } => ("setensname", serde_json::json!([address, name])),
+        EnsCmd::List => ("listensnames", serde_json::json!([])),
+    };
+    let v = rpc_call(rpc, method, params)?;
+    println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+/// Validate exact reply shape and the native recipient rules before signing.
+fn validate_ens_candidate(v: &serde_json::Value) -> Result<tri7_core::ens_resolver::Candidate, String> {
+    let c: tri7_core::ens_resolver::Candidate = serde_json::from_value(v.clone())
+        .map_err(|_| "ENS lookup returned invalid candidate evidence")?;
+    tri7_core::ens_resolver::validate(&c, &c.name, None)?;
+    tri7_core::ens_record::validate_send_candidate(&c.record, &c.address, c.chain_id, c.coin_type, false)?;
+    Ok(c)
+}
+
+fn agree_ens_candidates(
+    canonical: &str,
+    first: &serde_json::Value,
+    second: &serde_json::Value,
+) -> Result<String, String> {
+    let a = validate_ens_candidate(first)?;
+    let b = validate_ens_candidate(second)?;
+    if a.name != canonical || b.name != canonical || a.address != b.address || a.record != b.record {
+        return Err("ENS recipient changed between lookups; refusing to send".into());
+    }
+    // Both numbers are canonical decimals and can exceed a machine integer.
+    let order = (a.block_number.len(), a.block_number.as_str())
+        .cmp(&(b.block_number.len(), b.block_number.as_str()));
+    if order.is_gt() {
+        return Err("ENS record block went backwards; refusing to send".into());
+    }
+    if order.is_eq() && a.block_hash != b.block_hash {
+        return Err("ENS record block hash changed; refusing to send".into());
+    }
+    Ok(a.address)
+}
+
+/// Check twice before loading the wallet or building the transaction.
+fn resolve_ens_for_send(rpc: &str, name: &str) -> Result<String, String> {
+    let canonical = tri7_core::ens_resolver::canonical(name)
+        .filter(|c| c == name)
+        .ok_or("Invalid ENS name")?;
+    let first = rpc_call(rpc, "resolveens", serde_json::json!([canonical]))?;
+    let second = rpc_call(rpc, "resolveens", serde_json::json!([canonical]))?;
+    agree_ens_candidates(&canonical, &first, &second)
+}
+
 fn richlist_cmd(file: &str, top: usize) -> Result<(), String> {
     let raw = std::fs::read_to_string(file).map_err(|e| format!("read {file}: {e}"))?;
     let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("parse: {e}"))?;
@@ -716,4 +807,102 @@ fn richlist_cmd(file: &str, top: usize) -> Result<(), String> {
         println!("{:>4}. {} {} TRI", i + 1, a, fmt_tri(*s));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(block: &str, hash: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": "example.eth",
+            "address": "TWrw4PfBWQkanfBfEVrAhLkhjyJaMQLNE6",
+            "record": "0x76a914e52ad667f06016fd1e318eb99fed679aacbe300f88ac",
+            "chainId": 1,
+            "coinType": 2223,
+            "blockNumber": block,
+            "blockHash": hash
+        })
+    }
+
+    #[test]
+    fn cli_candidate_validation_rejects_bad_block_and_hash() {
+        let h = format!("0x{}", "12".repeat(32));
+        assert!(validate_ens_candidate(&candidate("123", &h)).is_ok());
+        assert!(validate_ens_candidate(&candidate("12x", &h)).is_err());
+        assert!(validate_ens_candidate(&candidate("0123", &h)).is_err());
+        assert!(agree_ens_candidates("example.eth", &candidate("123", &h), &candidate("124", &h)).is_ok());
+        assert!(agree_ens_candidates("example.eth", &candidate("123", &h), &candidate("122", &h)).is_err());
+        let other = format!("0x{}", "34".repeat(32));
+        assert!(agree_ens_candidates("example.eth", &candidate("123", &h), &candidate("123", &other)).is_err());
+        assert!(agree_ens_candidates("other.eth", &candidate("123", &h), &candidate("123", &h)).is_err());
+        assert!(validate_ens_candidate(&candidate("123", "0x12")).is_err());
+        assert!(validate_ens_candidate(&candidate("123", &format!("0x{}", "00".repeat(32)))).is_err());
+    }
+
+    #[test]
+    fn send_rejects_a_changed_ens_recipient_before_loading_the_wallet() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let block_hash = format!("0x{}", "12".repeat(32));
+        let first = candidate("123", &block_hash);
+        let mut second = first.clone();
+        let mut payload = tri7_core::address::address_to_payload(first["address"].as_str().unwrap())
+            .unwrap();
+        payload[1] ^= 1;
+        second["address"] = serde_json::json!(tri7_core::address::payload_to_address(&payload));
+        second["record"] = serde_json::json!(format!("0x76a914{}88ac", hex_encode(&payload[1..])));
+        assert!(validate_ens_candidate(&second).is_ok());
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let rpc = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            for reply in [first, second] {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "missing ENS lookup");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(e) => panic!("fixture listener: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(raw) = line.strip_prefix("Content-Length: ") {
+                        length = Some(raw.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.expect("fixture request length")];
+                reader.read_exact(&mut body).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["method"], "resolveens");
+                assert_eq!(request["params"], serde_json::json!(["example.eth"]));
+                let body = serde_json::json!({"result": reply, "error": null}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let error = send_cmd("", &rpc, "example.eth", 1.0, false).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error, "ENS recipient changed between lookups; refusing to send");
+    }
 }

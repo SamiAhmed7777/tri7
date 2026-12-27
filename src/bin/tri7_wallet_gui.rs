@@ -158,6 +158,13 @@ fn main() {
     if args.iter().any(|a| a == "--attach-external") {
         cfg.attach_external = true;
     }
+    // --no-default-seeds: the operator's way to say "my own peers only".
+    // The fleet seed floor rides every boot by default; a private
+    // network (or a closed peer set) needs it off. Forwarded to the
+    // node daemon, which is where the floor is applied.
+    if args.iter().any(|a| a == "--no-default-seeds") {
+        cfg.no_default_seeds = true;
+    }
     if history_probe {
         // headless: construct the app state, load the wallet exactly like the
         // GUI does, then print the history the Transactions page would show
@@ -303,6 +310,8 @@ fn main() {
                         | "--rpc"
                         | "--profile-dir"
                         | "--min"
+                        | "--no-default-seeds"
+                        | "--attach-external"
                 )
         }) {
             eprintln!("unknown flag {}", bad);

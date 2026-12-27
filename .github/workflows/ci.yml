@@ -65,6 +65,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build GUI wallet (egui — links only base libs, GL is dlopen'd)
         run: cargo build --release --features gui --bin tri7_wallet_gui
+      - name: Test embedded startup artwork with GUI feature enabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST=gui::app::startup_splash_tests::startup_art_is_distinct_from_wallet_brand
+          # A filtered cargo test can succeed with zero tests. Require the
+          # exact test to exist before running it.
+          cargo test --release --features gui --lib -- --list > "$RUNNER_TEMP/tri7-gui-tests.txt"
+          grep -Fx "$TEST: test" "$RUNNER_TEMP/tri7-gui-tests.txt"
+          cargo test --release --features gui --lib "$TEST" -- --exact
       - name: Package tarball + SHA256SUMS
         run: |
           VER=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print([p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='tri7-core'][0])")
