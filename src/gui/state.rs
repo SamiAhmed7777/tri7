@@ -741,6 +741,9 @@ pub fn display_txid_to_internal(s: &str) -> Result<Hash, String> {
 pub struct ReconcileReport {
     pub enabled: bool,
     pub blocks_applied: usize,
+    /// Hash of the final block actually read from the archive, not the
+    /// advertised or cached tip. Absent when no tail was applied.
+    pub final_block_hash: Option<Hash>,
     pub additions_found: usize,
     pub additions_kept: usize,
     pub spends_applied: usize,
@@ -803,6 +806,7 @@ pub fn reconcile_tail_with_offsets(
             }
         }
         prev = Some(b.hash());
+        report.final_block_hash = prev;
         let before = additions.len();
         apply_tail_bookkeeping(
             &b,

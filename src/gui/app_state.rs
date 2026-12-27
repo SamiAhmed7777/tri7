@@ -2006,8 +2006,16 @@ impl AppState {
             if height > tip.height {
                 return Err("UTXO snapshot is ahead of the local tip".into());
             }
+            // A hashless or malformed snapshot cannot identify a branch.
+            // Unlike interactive mode, the offline diagnostic must not
+            // proceed to signing on an unanchored or stale view.
+            let valid_hash = |hash: &str| {
+                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            };
+            if !valid_hash(&dump.covered_tip_hash) || !valid_hash(&tip.blockhash) {
+                return Err("UTXO snapshot or local tip lacks a valid block hash".into());
+            }
             if height == tip.height
-                && !dump.covered_tip_hash.is_empty()
                 && !dump.covered_tip_hash.eq_ignore_ascii_case(&tip.blockhash)
             {
                 return Err("UTXO snapshot belongs to a different tip".into());
@@ -2035,6 +2043,18 @@ impl AppState {
             &tip,
             &|a: &str| labels.get(a).cloned(),
         )?;
+        if mode == WalletLoad::Selfcheck && u64::from(derived.snapshot_height) < tip.height {
+            // The interactive GUI may show a stale snapshot while its index
+            // catches up. The diagnostic must instead prove coverage all the
+            // way to the loaded tip, including the final block hash: cached
+            // offsets may still refer to a losing branch at the same height.
+            if derived.coverage_height != tip.height
+                || derived.reconcile.final_block_hash
+                    != Some(display_txid_to_internal(&tip.blockhash)?)
+            {
+                return Err("UTXO snapshot tail is not reconciled to the local tip".into());
+            }
+        }
         let stake = {
             // stake status wants the FINAL utxo set
             let tip2 = tip.clone();

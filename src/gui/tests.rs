@@ -582,6 +582,7 @@ fn many_coin_wallet(n: u8, value: i64) -> (DerivedWallet, std::collections::Hash
         reconcile: ReconcileReport {
             enabled: false,
             blocks_applied: 0,
+            final_block_hash: None,
             additions_found: 0,
             additions_kept: 0,
             spends_applied: 0,
@@ -1272,6 +1273,7 @@ fn reconcile_tail_applies_spends_and_wallet_additions() {
     .expect("reconcile must succeed");
 
     assert_eq!(report.blocks_applied, 2);
+    assert_eq!(report.final_block_hash, Some(b2.hash()));
     // every vin above the snapshot counts (wallet-owned or not): A, spend_a,
     // C — the final-set filter only drops wallet-owned ones
     assert_eq!(report.spends_applied, 3);
