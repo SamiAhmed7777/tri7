@@ -1839,8 +1839,8 @@ mod tests {
     /// A mempool tx with a timestamp later than the coinstake template must
     /// not raise the block time above the coinstake time (classic
     /// CheckCoinStakeTimestamp): the block time stays equal to the coinstake
-    /// time and the later-dated tx is dropped, so the coinstake's signature
-    /// over its nTime stays valid.
+    /// time and the later-dated tx is dropped, leaving the coinstake
+    /// unchanged so its existing signature stays valid.
     #[test]
     fn coinstake_time_equals_block_time_when_extra_tx_is_later() {
         let _g = RESERVE_GLOBAL_LOCK
