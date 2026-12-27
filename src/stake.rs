@@ -603,12 +603,12 @@ pub fn assemble_pos_block(
     vtx.retain(|t| (t.time as i64) <= n_time);
 
     // main.cpp:3806-3807 — coinstake at vtx[1]; CheckCoinStakeTimestamp
-    // requires block.nTime == vtx[1].nTime exactly. The coinstake is already
-    // signed over its own nTime (signature_hash binds every transaction
-    // field), so block_time must stay equal to coinstake.time: keep the
-    // coinstake untouched and drop any extra tx dated later than it instead
-    // of raising the block time above the coinstake (main.cpp:3803-3805
-    // erases future-dated txs the same way).
+    // requires block.nTime == vtx[1].nTime exactly (an explicit consensus
+    // rule; the signature hash excludes nTime, so this is not a
+    // signature-validity requirement). block_time must stay equal to
+    // coinstake.time: keep the coinstake untouched and drop any extra tx
+    // dated later than it instead of raising the block time above the
+    // coinstake (main.cpp:3803-3805 erases future-dated txs the same way).
     let block_time = coinstake.time;
     vtx.retain(|t| t.time <= block_time);
     vtx.insert(1, coinstake.clone());
