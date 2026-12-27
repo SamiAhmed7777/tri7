@@ -2,10 +2,10 @@
 
 Scope of the fix in `src/stake.rs` (`assemble_pos_block`): classic's
 `CheckCoinStakeTimestamp` requires block.nTime to equal vtx[1].nTime precisely
-(the signature hash itself excludes `nTime`, so the equality is an explicit
-consensus requirement, not a signature-validity one). The pre-fix tri7 mint
-path could raise `block.nTime` above the coinstake time when an extra mempool
-tx carried a later timestamp, minting blocks classic rejected.
+(an explicit block-validation rule; the coinstake is left byte-for-byte
+unchanged, so its existing signature stays valid). The pre-fix tri7 mint path
+could raise `block.nTime` above the coinstake time when an extra mempool tx
+carried a later timestamp, minting blocks classic rejected.
 
 The fix: `block_time = coinstake.time`; extra txs dated later than the
 coinstake are dropped (the same rule main.cpp:3803-3805 applies to future-dated
