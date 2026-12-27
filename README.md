@@ -133,6 +133,13 @@ two-step flow: **Sign — build transaction** (offline, real keys) then
 messaging client; the Explorer queries the local node only — never an
 external service.
 
+The offline `--selfcheck` diagnostic requires a synthetically funded **disposable** wallet
+fixture and a UTXO snapshot anchored by a full block hash. If the snapshot
+lags the local tip, its archive and index must reconcile the complete linked
+tail to that exact tip hash. Missing or stale coverage fails the diagnostic
+before signing; interactive wallet loading retains its existing behavior.
+This diagnostic is not an independent consensus validation or a payment test.
+
 #### Exchange offer inspector
 
 Open **Messages → Exchange**, or select an incoming SWAP/1 offer or reply
