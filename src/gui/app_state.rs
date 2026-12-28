@@ -575,6 +575,9 @@ pub struct AppState {
     pub load_error: Option<String>,
     pub wallet: Option<WalletData>,
     pub derived: Option<DerivedWallet>,
+    // Authority for the exact derived UTXOs, separate from a viewable
+    // historical balance. Cleared before every attempted wallet load.
+    send_anchor: Result<SendAnchor, String>,
     /// UX (encrypted-wallet support): the load screen's passphrase buffer +
     /// last error while an encrypted wallet waits to be unlocked.
     pub encrypted_pass: String,
@@ -721,11 +724,85 @@ pub struct AppState {
     pub stake_net_cache: std::collections::HashMap<String, Option<i64>>,
 }
 
+#[derive(Clone, Debug)]
+struct SendAnchor {
+    height: u32,
+    hash: String,
+    wallet_path: String,
+    state_dir: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WalletLoad {
     Interactive,
     AfterUnlock,
     Selfcheck,
+}
+
+// A valid hash is necessary even for a same-height snapshot. The archive
+// reconciliation must consume the entire linked tail and end at the exact
+// advertised tip, not just at its height.
+fn verify_send_snapshot(
+    snapshot_hash: &str,
+    derived: &DerivedWallet,
+    tip: &TipInfo,
+) -> Result<u32, String> {
+    let valid_hash = |h: &str| {
+        h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+            && h.bytes().any(|b| b != b'0')
+    };
+    if !valid_hash(snapshot_hash) || !valid_hash(&tip.blockhash) {
+        return Err("UTXO snapshot or local tip lacks a valid block hash".into());
+    }
+    let height = u64::from(derived.snapshot_height);
+    if height > tip.height {
+        return Err("UTXO snapshot is ahead of the local tip".into());
+    }
+    // The spend builder also uses height + 1 for maturity.
+    if tip.height >= u64::from(u32::MAX) {
+        return Err("UTXO snapshot tip height is outside the signing range".into());
+    }
+    let tail = &derived.reconcile;
+    if height == tip.height {
+        if !snapshot_hash.eq_ignore_ascii_case(&tip.blockhash)
+            || derived.coverage_height != height || tail.blocks_applied != 0
+        {
+            return Err("UTXO snapshot belongs to a different tip".into());
+        }
+    } else if !tail.enabled
+        || tail.heights != (derived.snapshot_height, tip.height)
+        || tail.blocks_applied as u64 != tip.height - height
+        || derived.coverage_height != tip.height
+        || tail.final_block_hash != Some(display_txid_to_internal(&tip.blockhash)?)
+    {
+        return Err("UTXO snapshot tail is not reconciled to the local tip".into());
+    }
+    Ok(tip.height as u32)
+}
+
+pub(super) fn verify_send_node(
+    height: u32,
+    hash: &str,
+    sync: &serde_json::Value,
+    tip: &serde_json::Value,
+) -> Result<(), String> {
+    let h = u64::from(height);
+    // Null/absent network and target height mean no reported peer/target.
+    // Malformed non-null values are not an affirmative synchronization proof.
+    let no_higher = |v: &serde_json::Value| v.is_null() || v.as_u64().is_some_and(|n| n <= h);
+    if sync["syncing"].as_bool() != Some(false)
+        || sync["height"].as_u64() != Some(h)
+        || !no_higher(&sync["network_height"])
+        || !no_higher(&sync["body"]["target_height"])
+    {
+        return Err("Wallet and node are not in sync. Wait for sync and reload the wallet.".into());
+    }
+    if tip["height"].as_u64() != Some(h)
+        || !tip["blockhash"].as_str().is_some_and(|s| hash.eq_ignore_ascii_case(s))
+    {
+        return Err("The node reports a different tip. Refresh the snapshot and reload.".into());
+    }
+    Ok(())
 }
 
 impl AppState {
@@ -782,6 +859,7 @@ impl AppState {
             load_error: None,
             wallet: None,
             derived: None,
+            send_anchor: Err("Load the wallet before signing.".into()),
             encrypted_pending: None,
             encrypted_prompt: false,
             first_run_welcome: false,
@@ -1876,6 +1954,11 @@ impl AppState {
     }
 
     fn load_wallet_for(&mut self, mode: WalletLoad) -> Result<(), String> {
+        // A failed refresh must not leave the previous wallet authorized to
+        // sign; row indexes and an old build may refer to different UTXOs.
+        self.send_anchor = Err("Wallet reload incomplete. Refresh before signing.".into());
+        self.send.selected.clear();
+        self.send_result = None;
         if mode == WalletLoad::Selfcheck {
             if crate::bdb_import::is_bdb_wallet(Path::new(&self.cfg.wallet_path)) {
                 return Err("selfcheck cannot migrate a legacy BDB wallet".into());
@@ -1998,29 +2081,7 @@ impl AppState {
         // only, the 'C' multisig addresses ride `wallet.scripts`)
         let tip = load_tipstate(&self.cfg.tipstate_path())?;
         let dump = load_utxo_dump(&self.cfg.utxo_dump_path())?;
-        // A restarted node may have rolled back or replaced its tip while
-        // the snapshot still describes the old branch. Check the same data
-        // that will feed the offline spend, before deriving any balances.
-        if mode == WalletLoad::Selfcheck {
-            let height = u64::from(dump.height);
-            if height > tip.height {
-                return Err("UTXO snapshot is ahead of the local tip".into());
-            }
-            // A hashless or malformed snapshot cannot identify a branch.
-            // Unlike interactive mode, the offline diagnostic must not
-            // proceed to signing on an unanchored or stale view.
-            let valid_hash = |hash: &str| {
-                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            };
-            if !valid_hash(&dump.covered_tip_hash) || !valid_hash(&tip.blockhash) {
-                return Err("UTXO snapshot or local tip lacks a valid block hash".into());
-            }
-            if height == tip.height
-                && !dump.covered_tip_hash.eq_ignore_ascii_case(&tip.blockhash)
-            {
-                return Err("UTXO snapshot belongs to a different tip".into());
-            }
-        }
+        let snapshot_hash = dump.covered_tip_hash.clone();
         // label lookup needs wallet+side files; build the closure over a
         // snapshot of the label maps
         let mut labels: HashMap<String, String> = wallet
@@ -2043,17 +2104,15 @@ impl AppState {
             &tip,
             &|a: &str| labels.get(a).cloned(),
         )?;
-        if mode == WalletLoad::Selfcheck && u64::from(derived.snapshot_height) < tip.height {
-            // The interactive GUI may show a stale snapshot while its index
-            // catches up. The diagnostic must instead prove coverage all the
-            // way to the loaded tip, including the final block hash: cached
-            // offsets may still refer to a losing branch at the same height.
-            if derived.coverage_height != tip.height
-                || derived.reconcile.final_block_hash
-                    != Some(display_txid_to_internal(&tip.blockhash)?)
-            {
-                return Err("UTXO snapshot tail is not reconciled to the local tip".into());
-            }
+        let anchor = verify_send_snapshot(&snapshot_hash, &derived, &tip)
+            .map(|height| SendAnchor {
+                height,
+                hash: tip.blockhash.clone(),
+                wallet_path: self.cfg.wallet_path.clone(),
+                state_dir: self.cfg.state_dir.clone(),
+            });
+        if mode == WalletLoad::Selfcheck {
+            anchor.as_ref().map_err(Clone::clone)?;
         }
         let stake = {
             // stake status wants the FINAL utxo set
@@ -2095,6 +2154,7 @@ impl AppState {
 
         self.wallet = Some(wallet);
         self.derived = Some(derived);
+        self.send_anchor = anchor;
         self.tip = Some(tip);
         self.stake = Some(stake);
         self.load_error = None;
@@ -2314,9 +2374,51 @@ impl AppState {
         m
     }
 
+    /// Recheck the snapshot proof immediately before (and after) signing.
+    /// The diagnostic is deliberately local; ordinary online signing must
+    /// agree with the configured daemon, with no RPC-failure fallback.
+    fn checked_send_height(&self, diagnostic: bool) -> Result<u32, String> {
+        let anchor = self.send_anchor.as_ref().map_err(Clone::clone)?;
+        let derived = self.derived.as_ref().ok_or("Wallet not loaded.")?;
+        if anchor.wallet_path != self.cfg.wallet_path
+            || anchor.state_dir != self.cfg.state_dir
+            || derived.coverage_height != u64::from(anchor.height)
+        {
+            return Err("Wallet or snapshot changed. Reload before signing.".into());
+        }
+        let same_tip = |tip: &TipInfo| {
+            tip.height == u64::from(anchor.height)
+                && tip.blockhash.eq_ignore_ascii_case(&anchor.hash)
+        };
+        let changed = "Chain tip changed. Refresh the snapshot and reload before signing.";
+        if !self.tip.as_ref().is_some_and(same_tip) {
+            return Err(changed.into());
+        }
+        if !diagnostic {
+            if let Some(addr) = &self.cfg.rpc_addr {
+                let unavailable = "Cannot verify the node tip. Reconnect and reload before signing.";
+                let sync = rpc_client::signing_tip_rpc(addr, "getsyncinfo").map_err(|_| unavailable)?;
+                let tip = rpc_client::signing_tip_rpc(addr, "gettip").map_err(|_| unavailable)?;
+                verify_send_node(anchor.height, &anchor.hash, &sync, &tip)?;
+            } else if self.cfg.attach_external {
+                return Err("Cannot verify the attached node tip.".into());
+            }
+        }
+        let current = load_tipstate(&self.cfg.tipstate_path())
+            .map_err(|_| "Cannot read the local chain tip. Reload before signing.")?;
+        if !same_tip(&current) {
+            return Err(changed.into());
+        }
+        Ok(anchor.height)
+    }
+
     /// The Send dialog action: build + sign (NO broadcast — this build
     /// produces the signed hex only).
     pub fn build_send_action(&mut self, now: u32) {
+        self.build_send_for(now, false);
+    }
+
+    fn build_send_for(&mut self, now: u32, diagnostic: bool) {
         // UX audit (H3): building the NEXT send clears the previous tx's
         // broadcast notice so it can't be mistaken for this one's result.
         self.broadcast.result = None;
@@ -2325,7 +2427,6 @@ impl AppState {
             return;
         };
         let keys = self.key_map();
-        let tip_height = self.tip.as_ref().map(|t| t.height as u32).unwrap_or(0);
         self.send_result = Some(
             match crate::gui::state::validate_send_form_with_fee(
                 &self.send,
@@ -2358,15 +2459,16 @@ impl AppState {
                             keys.values().map(|(pk, s)| (*s, pk.clone())).collect();
                         crate::multisig::ScriptBook::from_scripts(&scripts, &key_vec)
                     };
-                    build_signed_send_with_book(
-                        &req,
-                        &derived,
-                        &keys,
-                        manual.as_deref(),
-                        &book,
-                        now,
-                        tip_height,
-                    )
+                    self.checked_send_height(diagnostic).and_then(|tip_height| {
+                        let built = build_signed_send_with_book(
+                            &req, &derived, &keys, manual.as_deref(), &book, now, tip_height,
+                        )?;
+                        // Never hand the user signed bytes if the observable
+                        // chain moved during signing. Broadcast still has
+                        // the daemon's independent consensus validation.
+                        self.checked_send_height(diagnostic)?;
+                        Ok(built)
+                    })
                 }
                 Err(e) => Err(e),
             },
@@ -4527,7 +4629,7 @@ pub fn run_selfcheck(cfg: &UiConfig, report_path: Option<&str>) -> i32 {
         .map(|d| d.as_secs() as u32)
         .unwrap_or(1_400_000_000);
     let utxo_snapshot = utxo.clone();
-    st.build_send_action(now);
+    st.build_send_for(now, true);
     let build = match &st.send_result {
         Some(Ok(b)) => b.clone(),
         Some(Err(e)) => return fail(&mut report, format!("send build: {}", e)),

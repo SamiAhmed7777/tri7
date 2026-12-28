@@ -128,7 +128,7 @@ cargo test --release --lib
 
 Default wallet path `/root/.triangles/wallet.dat` (read-only); the RPC default
 endpoints are `127.0.0.1:19112` then `127.0.0.1:19114`. Sending is a
-two-step flow: **Sign — build transaction** (offline, real keys) then
+two-step flow: **Sign — build transaction** (local signing, real keys) then
 **Broadcast** (relays via tri7d). The Messages page is the smsg secure
 messaging client; the Explorer queries the local node only — never an
 external service.
@@ -137,8 +137,15 @@ The offline `--selfcheck` diagnostic requires a synthetically funded **disposabl
 fixture and a UTXO snapshot anchored by a full block hash. If the snapshot
 lags the local tip, its archive and index must reconcile the complete linked
 tail to that exact tip hash. Missing or stale coverage fails the diagnostic
-before signing; interactive wallet loading retains its existing behavior.
-This diagnostic is not an independent consensus validation or a payment test.
+before signing. The ordinary Send action uses the same coverage proof and
+checks the current local tip before and after signing. With a configured
+node it also requires newly executed RPC reads to agree on the tip and
+reported sync status; RPC failure does not fall back to offline signing.
+Historical balances remain viewable, but a failed reload or stale snapshot
+cannot authorize a new Send build. With RPC disabled, verify the local
+snapshot independently: newer chain activity may be missing. The diagnostic
+and Send checks are not independent consensus validation or payment tests;
+broadcast remains independently validated by the daemon.
 
 #### Exchange offer inspector
 
