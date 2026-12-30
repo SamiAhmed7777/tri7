@@ -6651,11 +6651,26 @@ fn validate_block(
                             stats.kernel_computed_advisory += 1;
                             if stats.kernel_computed_advisory % 500 == 1 {
                                 log(&format!(
-                                    "h{}: seam-era kernel advisory: recomputation error ({}) — tolerated",
+                                    "h{}: seam-era kernel advisory: recomputation error ({}) — hash computed without the era guards for index parity",
                                     h, e
                                 ));
                             }
-                            proof = [0u8; 32];
+                            // CLASSIC-PARITY: the stored index proof is the
+                            // kernel hash alone (modifier, prev block time,
+                            // tx offset, tx time, prevout index, block time).
+                            // The era guard that made the check above fail
+                            // must not zero the proof: the stake-modifier
+                            // chain is derived from these proofs, and the
+                            // classic client stores the real hash for every
+                            // block above the live-era boundary.
+                            let txin = &block.vtx[1].vin[0];
+                            proof = tri7_core::kernel::stake_kernel_hash_for_index(
+                                &rel_index,
+                                &st.utxo,
+                                (txin.prev_hash, txin.prev_n),
+                                block.time,
+                            )
+                            .unwrap_or([0u8; 32]);
                         } else if !ctx.live && input_abs < CHECKPOINT_HORIZON {
                             // (T7-01) HISTORICAL/REPLAY ONLY — a live block may
                             // never buy a kernel-guard skip with an old coin.
@@ -6664,7 +6679,18 @@ fn validate_block(
                                 "h{}: kernel recomputation error tolerated — coinstake input predates the checkpoint horizon (abs h{}): {}",
                                 h, input_abs, e
                             ));
-                            proof = [0u8; 32];
+                            // CLASSIC-PARITY: store the kernel hash without
+                            // the era guards, exactly as above — a zeroed
+                            // proof here collapses the modifier selection and
+                            // drifts the chain from classic's canonical one.
+                            let txin = &block.vtx[1].vin[0];
+                            proof = tri7_core::kernel::stake_kernel_hash_for_index(
+                                &rel_index,
+                                &st.utxo,
+                                (txin.prev_hash, txin.prev_n),
+                                block.time,
+                            )
+                            .unwrap_or([0u8; 32]);
                         } else {
                             return Err(format!("h{}: kernel guard: {}", h, e));
                         }

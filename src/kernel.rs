@@ -893,6 +893,40 @@ pub fn recompute_stake_kernel<R: KernelOutputResolver>(
     ))
 }
 
+/// Kernel hash ONLY — no min-age guard, no target comparison. This is the
+/// classic FastImport pass-3 rule: the hash depends only on the stake
+/// modifier, the prev-tx block time, the prev-tx offset, the prev-tx time,
+/// the prevout index and the block time, so it is stable across every era;
+/// only the *target* test changes over time. Index reconstruction must use
+/// this so a block that today's target rule would reject still stores the
+/// real proof and the stake-modifier chain matches the classic client.
+pub fn stake_kernel_hash_for_index<R: KernelOutputResolver>(
+    idx: &ReplayIndex,
+    outputs: &R,
+    input: (Hash, u32),
+    block_time: u32,
+) -> Result<Hash, String> {
+    let meta = outputs
+        .kernel_meta(&input)
+        .ok_or_else(|| "CheckProofOfStake: coinstake input not a tracked UTXO".to_string())?;
+    let tx_prev_block = idx.entries.get(meta.height).ok_or_else(|| {
+        format!(
+            "GetKernelStakeModifier: block height {} outside the index ({} entries) — coin skipped",
+            meta.height,
+            idx.entries.len()
+        )
+    })?;
+    let modifier = get_kernel_stake_modifier(idx, meta.height)?;
+    Ok(stake_kernel_hash(
+        modifier,
+        tx_prev_block.time,
+        meta.tx_offset,
+        meta.tx_time,
+        input.1,
+        block_time,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1527,5 +1561,134 @@ mod tests {
         let bz = mk_block(&stake0);
         let err = check_proof_of_stake(&idx, &bz, &utxos_zero, 0x207f_ffff, 0).unwrap_err();
         assert!(err.contains("not positive"), "got: {}", err);
+    }
+
+    /// CLASSIC-PARITY: the index proof is the kernel hash ALONE (modifier,
+    /// prev block time, tx offset, tx time, prevout index, block time).
+    /// check_proof_of_stake can return Err for a block the classic client
+    /// accepted under its own era rule (min-age here); the stored index proof
+    /// must still be the real hash, never the zero placeholder, because
+    /// ComputeNextStakeModifier derives the stake-modifier chain from these
+    /// proofs. A zeroed proof collapses the selection and drifts the chain.
+    #[test]
+    fn stake_kernel_hash_for_index_ignores_era_guards_and_matches_the_formula() {
+        use crate::legacy::{Tx, Vin, Vout};
+        let t_fund = 1_400_000_000u32;
+        let mut idx = ReplayIndex::new();
+        idx.push(synthetic_entry(0, t_fund, false, true));
+        idx.push(synthetic_entry(1, t_fund + 7200, true, true));
+        let fund = Tx {
+            version: 1,
+            time: t_fund,
+            vin: vec![Vin {
+                prev_hash: [0u8; 32],
+                prev_n: u32::MAX,
+                script_sig: vec![1],
+                sequence: u32::MAX,
+            }],
+            vout: vec![
+                Vout {
+                    value: 0,
+                    script_pubkey: vec![],
+                },
+                Vout {
+                    value: 500_000_000,
+                    script_pubkey: vec![0xac],
+                },
+            ],
+            locktime: 0,
+        };
+        let blk0 = Block {
+            version: 1,
+            prev_hash: [0u8; 32],
+            merkle_root: [0u8; 32],
+            time: t_fund,
+            bits: 0x207f_ffff,
+            nonce: 0,
+            vtx: vec![fund.clone()],
+            block_sig: vec![],
+        };
+        let mut utxos = UtxoSet::new();
+        utxos.apply_block_reported(&blk0, 0);
+        let txid = fund.hash();
+        let coinstake = |tx_time: u32| Tx {
+            version: 1,
+            time: tx_time,
+            vin: vec![Vin {
+                prev_hash: txid,
+                prev_n: 1,
+                script_sig: vec![],
+                sequence: u32::MAX,
+            }],
+            vout: vec![
+                Vout {
+                    value: 0,
+                    script_pubkey: vec![],
+                },
+                Vout {
+                    value: 500_000_000,
+                    script_pubkey: vec![0xac],
+                },
+            ],
+            locktime: 0,
+        };
+        let mk_block = |stake: &Tx| Block {
+            version: 1,
+            prev_hash: [1u8; 32],
+            merkle_root: [0u8; 32],
+            time: stake.time,
+            bits: 0x207f_ffff,
+            nonce: 0,
+            vtx: vec![
+                {
+                    let mut cb = stake.clone();
+                    cb.vin = vec![Vin {
+                        prev_hash: [0u8; 32],
+                        prev_n: u32::MAX,
+                        script_sig: vec![1],
+                        sequence: u32::MAX,
+                    }];
+                    cb.vout = vec![Vout {
+                        value: 0,
+                        script_pubkey: vec![],
+                    }];
+                    cb
+                },
+                stake.clone(),
+            ],
+            block_sig: vec![],
+        };
+        let meta = utxos.get(&(txid, 1)).expect("tracked funding output");
+        let expected = |block_time: u32| {
+            stake_kernel_hash(
+                get_kernel_stake_modifier(&idx, meta.height).expect("modifier walk"),
+                idx.entries[meta.height].time,
+                meta.tx_offset,
+                meta.tx_time,
+                1,
+                block_time,
+            )
+        };
+        // 1800 s < nStakeMinAge 3600: the era guard rejects the block ...
+        let young = mk_block(&coinstake(t_fund + 1800));
+        let err = check_proof_of_stake(&idx, &young, &utxos, 0x207f_ffff, 0).unwrap_err();
+        assert!(err.contains("min age violation"), "got: {}", err);
+        // ... but the index proof is still the real kernel hash, not zero.
+        let via_index =
+            stake_kernel_hash_for_index(&idx, &utxos, (txid, 1), young.time).expect("index hash");
+        assert_eq!(via_index, expected(young.time));
+        assert_ne!(
+            via_index, [0u8; 32],
+            "an era-guard error must not zero the stored index proof"
+        );
+        // Past the guard the validator's own hash is the same function.
+        let mature = mk_block(&coinstake(t_fund + 7200));
+        let res = check_proof_of_stake(&idx, &mature, &utxos, 0x207f_ffff, 0).expect("guards pass");
+        let via_index_mature =
+            stake_kernel_hash_for_index(&idx, &utxos, (txid, 1), mature.time).expect("index hash");
+        assert_eq!(via_index_mature, res.hash_proof_of_stake);
+        assert_eq!(via_index_mature, expected(mature.time));
+        // An unresolvable input is still an error (caller falls back to 0).
+        assert!(stake_kernel_hash_for_index(&idx, &utxos, ([9u8; 32], 0), mature.time).is_err());
     }
 }
