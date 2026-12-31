@@ -272,6 +272,8 @@ pub struct Tri7App {
     msg_tab: MsgTab,
     msg_selected: Option<usize>,
     exchange: super::exchange_flow::Inspector,
+    market_input: String,
+    market_snapshot: Option<Result<super::market_snapshot::Snapshot, &'static str>>,
     tx_selected: Option<usize>,
     tx_search: String,
     /// Transactions date order: true = newest first (default), false =
@@ -2728,6 +2730,8 @@ impl Tri7App {
         // into another panel; transaction history lives under Transactions)
         self.overview_balance(ui);
         ui.add_space(8.0);
+        self.overview_market(ui);
+        ui.add_space(8.0);
         self.overview_wallet_actions(ui);
         ui.add_space(8.0);
         self.overview_network_details(ui);
@@ -3011,6 +3015,92 @@ impl Tri7App {
     }
 
     /// Wallet actions card (backup) — spec §10.1.
+    /// Explicit local import only; this panel never fetches a market feed.
+    /// Imported metadata is not proof of settlement or chain/network activity.
+    fn overview_market(&mut self, ui: &mut egui::Ui) {
+        use super::market_snapshot::{Freshness, Network, Snapshot, MAX_SNAPSHOT_BYTES};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .unwrap_or(-1);
+        th::card_titled(ui, "TRI market — mainnet snapshot preview", |ui| {
+            th::text_meta(ui, "Imported quotes per 1 TRI; not a live feed, not wallet valuation.");
+            egui::CollapsingHeader::new("Import local market snapshot")
+                .default_open(false)
+                .show(ui, |ui| {
+                    th::text_meta(ui, "Paste TRI-MARKET/1 JSON and import. All source and trade claims are unverified.");
+                    if ui.add(egui::TextEdit::multiline(&mut self.market_input)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(MAX_SNAPSHOT_BYTES)).changed()
+                    {
+                        self.market_snapshot = None;
+                    }
+                    ui.horizontal(|ui| {
+                        if th::secondary_button(ui, "Import snapshot").clicked() {
+                            self.market_snapshot = Some(Snapshot::parse_at(
+                                &self.market_input, Network::Mainnet, now
+                            ));
+                        }
+                        if th::ghost_button(ui, "Clear").clicked() {
+                            self.market_input.clear();
+                            self.market_snapshot = None;
+                        }
+                    });
+                });
+            let snapshot = match &self.market_snapshot {
+                Some(Ok(s)) => Some(s),
+                Some(Err(e)) => {
+                    th::inline_notice(ui, th::Notice::Error, "Import rejected", e);
+                    None
+                }
+                None => None,
+            };
+            let fresh = snapshot.map(|s| s.freshness_at(now));
+            if let Some(s) = snapshot {
+                ui.label(format!("Imported as-of (Unix seconds): {}", s.as_of()));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                match fresh {
+                    Some(Freshness::Stale) => {
+                        th::inline_notice(ui, th::Notice::Warning, "Stale snapshot",
+                            "Quotes older than one hour are not shown as current.");
+                    }
+                    Some(Freshness::InvalidClock) => {
+                        th::inline_notice(ui, th::Notice::Warning, "Clock mismatch",
+                            "Quotes are unavailable until the local clock and timestamp agree.");
+                    }
+                    _ => {}
+                }
+            }
+            egui::Grid::new("market_snapshot_quotes")
+                .num_columns(2)
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    for asset in ["USDT", "BTC", "ETH"] {
+                        ui.label(format!("TRI/{asset}"));
+                        let q = if fresh == Some(Freshness::Current) {
+                            snapshot.and_then(|s| s.quote(asset))
+                        } else {
+                            None
+                        };
+                        if let Some(q) = q {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(format!("{} {asset}", q.price())).monospace());
+                                th::text_meta(ui, &format!("{}; reported trades: {}", q.source().label(), q.trade_count()));
+                            });
+                        } else {
+                            ui.label("Unavailable");
+                        }
+                        ui.end_row();
+                    }
+                });
+            if snapshot.is_none() {
+                th::text_meta(ui, "No valid snapshot imported.");
+            }
+        });
+    }
+
     fn overview_wallet_actions(&mut self, ui: &mut egui::Ui) {
         th::card_titled(ui, "Wallet actions", |ui| {
             ui.horizontal(|ui| {
@@ -8096,6 +8186,8 @@ pub fn run(cfg: UiConfig, start_minimized: bool) {
             msg_tab: MsgTab::Inbox,
             msg_selected: None,
             exchange: super::exchange_flow::Inspector::default(),
+            market_input: String::new(),
+            market_snapshot: None,
             tx_selected: None,
             tx_search: String::new(),
             tx_sort_desc: true,
