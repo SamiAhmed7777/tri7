@@ -54,5 +54,7 @@ instead (never two).
   keeps every OS path out of the generated configs (the torrc backslash
   bug class cannot arise) and makes the `.b32.i2p` address stable across
   restarts.
-- AVG blocks i2pd exes on COPY but not in-place execution — run the
-  extracted payload from its install dir (the installer layout does).
+- If a security product blocks the installer or daemon, stop and retain the
+  detection details and hashes for vendor review. Do not execute quarantined
+  files, add exclusions, disable scanning or work around the detection. A
+  source/provenance match is not by itself a clean security verdict.
