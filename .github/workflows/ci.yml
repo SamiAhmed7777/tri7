@@ -196,7 +196,12 @@ jobs:
           tar -xzf $tgz -C $src
           New-Item -ItemType Directory -Force -Path deploy\windows\tor-bundle | Out-Null
           Copy-Item (Join-Path $src 'tor\tor.exe') deploy\windows\tor-bundle\tor.exe
-          Write-Host "tor.exe sha256:" (Get-FileHash deploy\windows\tor-bundle\tor.exe -Algorithm SHA256).Hash
+          # Independently pin the extracted executable as well as the archive.
+          # Update both pins together only after upstream provenance review.
+          $wantExe = '67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43'
+          $gotExe = (Get-FileHash deploy\windows\tor-bundle\tor.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotExe -ne $wantExe) { throw "tor.exe SHA256 MISMATCH: got $gotExe want $wantExe" }
+          Write-Host "tor.exe sha256: $gotExe"
       # I2P IS FIRST-CLASS (Sami, standing; the fleet is dual-network): the
       # wallet SHIPS the real i2pd daemon beside tor, fetched from the
       # official PurpleI2P release, PINNED by version AND sha256 — the job
@@ -231,7 +236,12 @@ jobs:
           Copy-Item (Join-Path $src 'i2pd.exe') deploy\windows\i2pd-bundle\i2pd.exe
           Copy-Item (Join-Path $src 'contrib\certificates\*') deploy\windows\i2pd-bundle\certificates\ -Recurse -Force
           Copy-Item deploy\windows\i2pd-bundle\README.md deploy\windows\i2pd-bundle\I2PD-LICENSE.txt
-          Write-Host "i2pd.exe sha256:" (Get-FileHash deploy\windows\i2pd-bundle\i2pd.exe -Algorithm SHA256).Hash
+          # Independently pin the extracted executable as well as the archive.
+          # Update both pins together only after upstream provenance review.
+          $wantExe = '6f501e1f4625ad5f3f1075e2fd4f4096aaf664386b04c526cee9b05a7301c2a2'
+          $gotExe = (Get-FileHash deploy\windows\i2pd-bundle\i2pd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotExe -ne $wantExe) { throw "i2pd.exe SHA256 MISMATCH: got $gotExe want $wantExe" }
+          Write-Host "i2pd.exe sha256: $gotExe"
       - name: Run tests
         run: cargo test --release --lib
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
