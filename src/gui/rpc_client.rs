@@ -630,6 +630,19 @@ fn embedded_call(method: &str, params: &[Value]) -> RpcAnswer {
 }
 
 pub fn rpc_call(addr: &str, method: &str, params: &[Value]) -> Result<Value, String> {
+    rpc_call_inner(addr, method, params, false)
+}
+
+/// The signing gate needs a newly executed read, never a cached status
+/// answer. Restrict this synchronous path to the two short chain queries.
+pub(super) fn signing_tip_rpc(addr: &str, method: &str) -> Result<Value, String> {
+    if !matches!(method, "gettip" | "getsyncinfo") {
+        return Err("not a signing tip query".into());
+    }
+    rpc_call_inner(addr, method, &[], true)
+}
+
+fn rpc_call_inner(addr: &str, method: &str, params: &[Value], fresh: bool) -> Result<Value, String> {
     if !is_allowed(method) {
         return Err(format!(
             "method \"{}\" is not on the GUI read-only allow list",
@@ -646,6 +659,9 @@ pub fn rpc_call(addr: &str, method: &str, params: &[Value]) -> Result<Value, Str
     // the warmup never handed over, while the daemon served getbalance
     // 250.0 externally).
     if crate::node_embedded::local_rpc_ready() {
+        if fresh {
+            return crate::node_embedded::local_rpc(method, params).map_err(humanize_error);
+        }
         return embedded_call(method, params);
     }
     // (2026-11-28) no in-process dispatcher: no embedded run is answering.
@@ -755,6 +771,31 @@ mod tests {
         let v = rpc_call(&format!("127.0.0.1:{}", port), "getconnectioncount", &[])
             .expect("canned call must parse");
         assert_eq!(v["connections"], 1);
+    }
+
+    #[test]
+    fn signing_tip_rpc_bypasses_embedded_read_cache() {
+        if crate::testsupport::child_process(
+            "signing-tip-fresh",
+            "gui::rpc_client::tests::signing_tip_rpc_bypasses_embedded_read_cache",
+        ).is_some() {
+            return;
+        }
+        let _serial = serial();
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        crate::node_embedded::set_local_rpc(Box::new(move |method, _params| {
+            assert_eq!(method, "gettip");
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(serde_json::json!({"height":8, "blockhash": if n == 0 {"11"} else {"22"}}))
+        }));
+        let shown = rpc_call("127.0.0.1:1", "gettip", &[]).unwrap();
+        assert_eq!(shown["blockhash"], "11");
+        let fresh = signing_tip_rpc("127.0.0.1:1", "gettip").unwrap();
+        assert_eq!(fresh["blockhash"], "22");
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(signing_tip_rpc("127.0.0.1:1", "sendrawtransaction").is_err());
+        crate::node_embedded::clear_local_rpc();
     }
 
     #[test]

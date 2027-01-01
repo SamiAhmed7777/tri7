@@ -1937,6 +1937,13 @@ fn offline_selfcheck_refuses_to_migrate_a_legacy_file() {
 
 #[test]
 fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
+    // The online checks below use a process-global embedded RPC fixture.
+    if crate::testsupport::child_process(
+        "interactive-send-coverage",
+        "gui::tests::offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged",
+    ).is_some() {
+        return;
+    }
     let dir = gui_test_dir("selfcheck-funded");
     let mut cfg = offline_selfcheck_config(&dir);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1979,6 +1986,58 @@ fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
 
     assert!(crate::gui::app_state::remembered_wallet_path(&cfg.profile_dir).is_none());
 
+    // Exercise the ordinary Send action on the same public synthetic wallet.
+    // No actual RPC or broadcast is allowed.
+    let mut ui = crate::gui::app_state::AppState::new(cfg.clone());
+    ui.allow_wallet_writes = false;
+    ui.load_wallet_action().unwrap();
+    ui.send.from = payload_to_address(&payload);
+    let dest = spend::synthetic_key("interactive/offline/recipient").1;
+    ui.send.dest = crate::wallet::pubkey_to_address(&dest);
+    ui.send.amount = format_tri(2_500_000);
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Ok(_))));
+    // A failed configured online connection may not fall back to local files.
+    ui.cfg.rpc_addr = Some("127.0.0.1:0".into());
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Err(e)) if e.contains("node tip")));
+    // A matching embedded daemon is accepted, but a same-height change
+    // between the first and final tip checks must discard the signed result.
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    crate::node_embedded::set_local_rpc(Box::new(move |method, _| {
+        match method {
+            "getsyncinfo" => Ok(serde_json::json!({"height":2201090, "syncing":false, "network_height":2201090})),
+            "gettip" => {
+                let call = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(serde_json::json!({"height":2201090, "blockhash": if call < 3 {"11".repeat(32)} else {"22".repeat(32)}}))
+            }
+            _ => Err(format!("unexpected fixture method {method}")),
+        }
+    }));
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Ok(_))));
+    ui.build_send_action(1_700_000_100);
+    let refused = matches!(&ui.send_result, Some(Err(e)) if e.contains("different tip"));
+    crate::node_embedded::clear_local_rpc();
+    assert!(refused);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 4);
+    ui.cfg.rpc_addr = None;
+    std::fs::remove_file(cfg.tipstate_path()).unwrap();
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Err(_))));
+    std::fs::write(cfg.tipstate_path(), tip.to_string()).unwrap();
+    // A failed wallet reload invalidates its previous signing authority even
+    // when tipstate stays unchanged.
+    std::fs::write(cfg.utxo_dump_path(), "invalid json").unwrap();
+    assert!(ui.load_wallet_action().is_err());
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Err(e)) if e.contains("reload")));
+    std::fs::write(cfg.utxo_dump_path(), snapshot.to_string()).unwrap();
+    ui.load_wallet_action().unwrap();
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Ok(_))));
+
     // Each invocation reopens the same wallet and reads the files from disk.
     // Simulate a restart after the tip changed but before the snapshot caught up.
     let mut tip = tip;
@@ -1989,6 +2048,14 @@ fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
         tip["height"] = serde_json::json!(height);
         tip["window_base"] = serde_json::json!(height);
         std::fs::write(cfg.tipstate_path(), tip.to_string()).unwrap();
+        // Same-height replacement and rollback both reject an already-open
+        // wallet and a fresh reload, while retaining the historical balance.
+        ui.build_send_action(1_700_000_100);
+        assert!(matches!(&ui.send_result, Some(Err(_))));
+        ui.load_wallet_action().unwrap();
+        assert_eq!(ui.derived.as_ref().unwrap().balances.total_sats, 5_000_000);
+        ui.build_send_action(1_700_000_100);
+        assert!(matches!(&ui.send_result, Some(Err(e)) if e.contains("snapshot")));
         assert_eq!(crate::gui::app_state::run_selfcheck(&cfg, report.to_str()), 1);
         let failed: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
@@ -1997,11 +2064,43 @@ fn offline_selfcheck_builds_a_spend_and_leaves_the_wallet_unchanged() {
         assert!(failed.get("send").is_none());
     }
 
+    // An advanced tip with no cached tail cannot authorize signing either.
+    let mut advanced = tip.clone();
+    advanced["height"] = serde_json::json!(2201091);
+    std::fs::write(cfg.tipstate_path(), advanced.to_string()).unwrap();
+    ui.load_wallet_action().unwrap();
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Err(e)) if e.contains("snapshot")));
+    std::fs::write(cfg.tipstate_path(), tip.to_string()).unwrap();
     snapshot["height"] = tip["height"].clone();
     snapshot["covered_tip_hash"] = serde_json::json!(replacement.to_uppercase());
     std::fs::write(cfg.utxo_dump_path(), snapshot.to_string()).unwrap();
+    ui.load_wallet_action().unwrap();
+    ui.build_send_action(1_700_000_100);
+    assert!(matches!(&ui.send_result, Some(Ok(_))));
     assert_eq!(crate::gui::app_state::run_selfcheck(&cfg, report.to_str()), 0);
     assert_eq!(std::fs::read(&cfg.wallet_path).unwrap(), before);
+}
+
+#[test]
+fn send_node_requires_exact_tip_and_sync_identity() {
+    use crate::gui::app_state::verify_send_node;
+    let hash = "ab".repeat(32);
+    let sync = serde_json::json!({"height":8,"syncing":false,"network_height":8});
+    let tip = serde_json::json!({"height":8,"blockhash":hash.to_uppercase()});
+    assert!(verify_send_node(8, &hash, &sync, &tip).is_ok());
+    assert!(verify_send_node(8, &"11".repeat(32), &sync, &tip).is_err());
+    for bad in [
+        serde_json::json!({"height":8,"syncing":true}),
+        serde_json::json!({"height":8,"syncing":false,"network_height":9}),
+        serde_json::json!({"height":8,"syncing":false,"network_height":"8"}),
+        serde_json::json!({"height":8,"syncing":false,"body":{"target_height":9}}),
+        serde_json::json!({"height":7,"syncing":false}),
+        serde_json::json!({}),
+    ] {
+        assert!(verify_send_node(8, &hash, &bad, &tip).is_err(), "{bad}");
+    }
+    assert!(verify_send_node(8, &hash, &sync, &serde_json::json!({"height":9,"blockhash":hash})).is_err());
 }
 
 #[test]
