@@ -4869,6 +4869,8 @@ struct Session {
     dec: tri7_core::p2p::MessageDecoder,
     /// messages SENT on this session (per-peer counter for getpeerinfo)
     sent_msgs: u64,
+    // Classic hashContinue belongs to one connection only.
+    continue_after: Option<Hash>,
 }
 
 impl Session {
@@ -4883,6 +4885,7 @@ impl Session {
             stream,
             dec: tri7_core::p2p::MessageDecoder::new(),
             sent_msgs: 0,
+            continue_after: None,
         })
     }
 
@@ -4922,6 +4925,7 @@ impl Session {
             stream,
             dec: tri7_core::p2p::MessageDecoder::new(),
             sent_msgs: 0,
+            continue_after: None,
         })
     }
 
@@ -9913,6 +9917,38 @@ fn collect_headers(
     locator: &[Hash],
     stop: &Hash,
 ) -> Vec<Block> {
+    collect_range(store, recent, locator, stop, false)
+}
+
+const GETBLOCKS_PAGE: usize = 500;
+
+fn getblocks_page(
+    store: &Arc<BlockStore>,
+    recent: &RecentBlocks,
+    payload: &[u8],
+) -> Result<Vec<(u32, Hash)>, String> {
+    // Both messages use a serialized CBlockLocator followed by hashStop.
+    let (mut locator, stop) = parse_getheaders(payload)?;
+    // Classic falls back to genesis for an unrecognized locator.
+    if let Some(g) = store.chain_slot_hash(0).or_else(|| store.canonical_hash_at_height(0)) {
+        if locator.last() != Some(&g) {
+            locator.push(g);
+        }
+    }
+    Ok(collect_range(store, recent, &locator, &stop, true)
+        .iter()
+        .map(|b| (tri7_core::p2p::MSG_BLOCK, b.hash()))
+        .collect())
+}
+
+fn collect_range(
+    store: &Arc<BlockStore>,
+    recent: &RecentBlocks,
+    locator: &[Hash],
+    stop: &Hash,
+    inventory: bool,
+) -> Vec<Block> {
+    let mut previous = [0u8; 32];
     // deepest known height among the locator hashes. ONLY a body our live
     // chain actually holds at that height may anchor the serve: a raced body
     // APPENDED to our store must not resolve a locator to a height our chain
@@ -9964,6 +10000,7 @@ fn collect_headers(
         };
         if let Some(hgt) = height {
             // locator[0] is the most recent — the first match is the deepest
+            previous = *h;
             start_h = Some(hgt);
             break;
         }
@@ -9972,7 +10009,8 @@ fn collect_headers(
         return Vec::new();
     };
     let mut out = Vec::new();
-    while out.len() < 2000 {
+    let limit = if inventory { GETBLOCKS_PAGE } else { 2000 };
+    while out.len() < limit {
         h += 1;
         let next = match store.block_by_height(h) {
             Ok(Some(hit)) => hit.block,
@@ -10002,6 +10040,20 @@ fn collect_headers(
             }
         };
         let stop_hit = *stop != [0u8; 32] && next.hash() == *stop;
+        // Classic excludes hashStop from inv but includes it in headers.
+        if inventory {
+            if stop_hit || next.prev_hash != previous {
+                break;
+            }
+            previous = next.hash();
+            if let Some(tip) = store.chain_slot_tip() {
+                if h > tip || store.chain_slot_hash(h)
+                    .or_else(|| store.canonical_hash_at_height(h)) != Some(previous)
+                {
+                    break;
+                }
+            }
+        }
         out.push(next);
         if stop_hit {
             break;
@@ -17109,12 +17161,28 @@ fn handle_message(
                     Some(raw) => {
                         stats.getdata_served += 1;
                         peer.sess.send("block", &raw, stats)?;
+                        if peer.sess.continue_after == Some(hash) {
+                            peer.sess.continue_after = None;
+                            let tip = [(tri7_core::p2p::MSG_BLOCK, st.tip_hash)];
+                            peer.sess.send("inv", &tri7_core::p2p::build_inv(&tip), stats)?;
+                        }
                     }
                     None => missed += 1,
                 }
             }
             if missed > 0 {
                 note_getdata_miss(&peer.label, store_ready, &status_txt);
+            }
+            Ok(())
+        }
+        "getblocks" => {
+            let page = getblocks_page(store, recent, &msg.payload)?;
+            peer.sess.continue_after = None;
+            if !page.is_empty() {
+                peer.sess.send("inv", &tri7_core::p2p::build_inv(&page), stats)?;
+                if page.len() == GETBLOCKS_PAGE {
+                    peer.sess.continue_after = page.last().map(|entry| entry.1);
+                }
             }
             Ok(())
         }
@@ -17360,7 +17428,7 @@ fn handle_message(
         // resolve_onion_address is acted on. Classic processes the
         // unsolicited form through HandleWalletAddrResponse; tri7 does not,
         // so a peer cannot inject an address into our view unsolicited.)
-        "getblocks" | "mempool" | "getsnap" | "getsnapchunk" | "walletaddr" | "seeder"
+        "mempool" | "getsnap" | "getsnapchunk" | "walletaddr" | "seeder"
         | "getseederlist" | "seederlist" | "cmpctblock" | "sendcmpct" | "sendheaders" => Ok(()),
         c if c.starts_with("smsg") => {
             // smsg wire engine: ping/pong/inv/show/have/want/msg/match/ignore
@@ -22801,6 +22869,7 @@ fn accept_handshake(
         stream,
         dec: tri7_core::p2p::MessageDecoder::new(),
         sent_msgs: 0,
+        continue_after: None,
     };
     // messages decoded while completing the server handshake are buffered and
     // replayed by the main loop (never discarded)
@@ -27565,6 +27634,136 @@ mod tests {
         }
     }
 
+    #[test]
+    fn classic_getblocks_continues_past_known_page_and_excludes_stop() {
+        use tri7_core::p2p::{build_getblocks, build_inv, parse_inv, MSG_BLOCK};
+        let dir = crate::testsupport::test_dir("tri7-getblocks");
+        let path = dir.join("blk.dat");
+        let mut frames = Vec::new();
+        let mut hashes = Vec::new();
+        let mut prev = [0; 32];
+        for i in 0..=503 {
+            let block = bin_block(prev, i as u8);
+            frames.extend_from_slice(&bin_frame(&block));
+            prev = block.hash();
+            hashes.push(prev);
+        }
+        std::fs::write(&path, frames).unwrap();
+        let store = BlockStore::new(Some(path), Some(dir.join("idx")));
+        store.spawn_build(Some(tri7_core::blockindex::BuildOracle {
+            base: 0,
+            hashes: hashes.clone(),
+            tip: 503,
+        }));
+        wait_store_ready(&store);
+        store.set_chain_slot(503, hashes[503]);
+        let recent = RecentBlocks::new();
+        let page = |anchor, stop| {
+            let request = build_getblocks(&[anchor], &stop);
+            let inv = getblocks_page(&store, &recent, &request).unwrap();
+            parse_inv(&build_inv(&inv)).unwrap()
+        };
+        let first = page(hashes[0], [0; 32]);
+        assert_eq!(first.len(), 500);
+        for (i, item) in first.iter().enumerate() {
+            assert_eq!(*item, (MSG_BLOCK, hashes[i + 1]));
+        }
+        let second = page(first[499].1, [0; 32]);
+        assert_eq!(second.len(), 3);
+        assert_eq!(second[2], (MSG_BLOCK, hashes[503]));
+        assert_eq!(page(hashes[500], hashes[502]), vec![(MSG_BLOCK, hashes[501])]);
+        assert_eq!(page([9; 32], hashes[2]), vec![(MSG_BLOCK, hashes[1])]);
+        assert!(page(hashes[503], [0; 32]).is_empty());
+        assert!(getblocks_page(&store, &recent, &[0; 5]).is_err());
+        assert_eq!(collect_headers(&store, &recent, &[hashes[0]], &hashes[2]).len(), 2);
+
+        // Send through the actual handler and decode framed replies on a
+        // separate loopback socket. Exercise the getdata continuation too.
+        use tri7_core::p2p::{build_getdata, RawMessage};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = Session::connect(&listener.local_addr().unwrap().to_string()).unwrap();
+        let mut peer = i2p_test_peer(listener.accept().unwrap().0);
+        peer.label = "classic-getblocks-loopback".into();
+        let mut stg = synthetic_chain(0, 503);
+        stg.tip_hash = hashes[503];
+        let rpc = Rpc::new("127.0.0.1", 1, "", "");
+        let mut outstanding: HashMap<Hash, u64> = HashMap::new();
+        let mut body_tries: HashMap<Hash, BodyTries> = HashMap::new();
+        let mut reinject: Vec<tri7_core::p2p::RawMessage> = Vec::new();
+        let mut pending_from_headers: VecDeque<(Hash, u64)> = VecDeque::new();
+        let mut recent = RecentBlocks::new();
+        let gap = std::sync::Arc::new(std::sync::Mutex::new(GapState::default()));
+        let no_smsg: Option<std::sync::Arc<tri7_core::smsg_net::SmsgEngine>> = None;
+        let mut pool = tri7_core::txpool::TxPool::new(1000, 600);
+        let wl: SharedWalletLive = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let announce: TxAnnounce =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let mut pending_tx_getdata: HashMap<Hash, (Instant, String)> = HashMap::new();
+        let mut recon = ReconAcc::default();
+        let mut stats = Stats::default();
+        let cfg = gate_test_cfg();
+
+        let mut drive = |msg: tri7_core::p2p::RawMessage| {
+            handle_message(
+                &mut peer,
+                &mut stg,
+                &rpc,
+                &mut stats,
+                &cfg,
+                msg,
+                &mut outstanding,
+                &mut body_tries,
+                &mut reinject,
+                &mut pending_from_headers,
+                &store,
+                &mut recent,
+                &gap,
+                &no_smsg,
+                &mut pool,
+                &wl,
+                &announce,
+                &mut pending_tx_getdata,
+                &mut recon,
+            )
+        };
+
+        let mut receive = |count| {
+            let mut messages = Vec::new();
+            for _ in 0..20 {
+                messages.extend(client.pump().unwrap());
+                if messages.len() >= count {
+                    break;
+                }
+            }
+            assert_eq!(messages.len(), count);
+            messages
+        };
+        drive(RawMessage {
+            command: "getblocks".into(),
+            payload: build_getblocks(&[hashes[0]], &[0; 32]),
+        }).unwrap();
+        let reply = receive(1);
+        assert_eq!(reply[0].command, "inv");
+        assert_eq!(parse_inv(&reply[0].payload).unwrap(), first);
+        drive(RawMessage {
+            command: "getdata".into(),
+            payload: build_getdata(&[first[499]]),
+        }).unwrap();
+        let reply = receive(2);
+        assert_eq!(reply[0].command, "block");
+        assert_eq!(Block::read(&mut Reader::new(&reply[0].payload)).unwrap().hash(), hashes[500]);
+        assert_eq!(reply[1].command, "inv");
+        assert_eq!(parse_inv(&reply[1].payload).unwrap(), vec![(MSG_BLOCK, hashes[503])]);
+        drive(RawMessage {
+            command: "getblocks".into(),
+            payload: build_getblocks(&[hashes[500]], &[0; 32]),
+        }).unwrap();
+        let reply = receive(1);
+        assert_eq!(parse_inv(&reply[0].payload).unwrap(), second);
+        assert_eq!(peer.sess.continue_after, None);
+        assert_eq!(stg.tip_hash, hashes[503]);
+    }
+
     fn bin_block(prev: Hash, seed: u8) -> Block {
         let mut b = Block {
             version: 2,
@@ -31351,6 +31550,7 @@ addnode=host:notaport
                 stream,
                 dec: tri7_core::p2p::MessageDecoder::new(),
                 sent_msgs: 0,
+                continue_after: None,
             },
             last_traffic: Instant::now(),
             connected_at: Instant::now(),
@@ -31443,6 +31643,7 @@ addnode=host:notaport
                 stream,
                 dec: tri7_core::p2p::MessageDecoder::new(),
                 sent_msgs: 0,
+                continue_after: None,
             },
             last_traffic,
             connected_at: Instant::now(),
